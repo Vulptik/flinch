@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="en" class="h-full antialiased">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="robots" content="noindex" />
+    <title>Page not found | Flinch</title>
+    <meta
+      name="description"
+      content="This page could not be found. Return to Flinch or report a broken link."
+    />
+    <meta name="theme-color" content="#111113" />
+    <!-- GitHub Pages serves this for any missing path, so every URL here is absolute. -->
+    <link rel="icon" href="/flinch/favicon.ico" sizes="any" />
+    <link rel="icon" href="/flinch/icon.png" type="image/png" />
+    <script>
+      document.documentElement.classList.add("js");
+    </script>
+    <link rel="stylesheet" href="/flinch/site.css" />
+    <script defer src="/flinch/site.js"></script>
+  </head>
+  <body class="flex min-h-full flex-col font-sans">
+    <a href="#main-content" class="skip-link">Skip to content</a>
+    <main id="main-content" tabindex="-1" class="flex-1">
+      <section class="grid min-h-[72vh] place-items-center overflow-hidden px-6 py-20 text-center">
+        <div>
+          <h1
+            class="font-display text-[clamp(6rem,20vw,13rem)] font-bold leading-none tracking-[-0.03em]"
+            aria-label="404, page not found"
+          >
+            <span class="sel" data-selected
+              >404<span class="sel-corners" aria-hidden="true"></span
+              ><span class="sel-badge" aria-hidden="true"></span
+            ></span>
+          </h1>
+          <p class="mt-8 text-lg text-zinc-300">Nothing to capture here.</p>
+          <div class="mt-8 flex flex-col items-center gap-4">
+            <a
+              href="/flinch/"
+              class="rounded-sm bg-red-brand px-6 py-3 text-sm font-semibold text-white transition-opacity hover:opacity-80"
+              >Back to homepage</a
+            >
+            <a
+              href="https://github.com/Vulptik/flinch/issues/new?template=bug_report.yml"
+              class="text-link text-xs text-zinc-400"
+              >Report a broken link</a
+            >
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <footer class="border-t border-zinc-800 bg-[#0c0c0d]">
+      <div class="mx-auto max-w-6xl px-6 py-8 xl:max-w-7xl 2xl:max-w-[1600px] 2xl:px-10">
+        <div class="flex flex-col gap-5 sm:flex-row sm:items-center sm:justify-between">
+          <div class="flex items-center gap-5">
+            <a
+              href="/flinch/"
+              class="nav-link flex items-center gap-2.5 text-sm font-semibold text-zinc-200"
+            >
+              <img src="/flinch/brand-logo.svg" alt="" width="22" height="22" />
+              Flinch
+            </a>
+            <a
+              href="https://slint.dev/"
+              class="shrink-0 opacity-80 transition-opacity hover:opacity-100"
+            >
+              <img src="/flinch/made-with-slint.svg" alt="Made with Slint" class="h-10 w-auto" />
+            </a>
+          </div>
+          <div class="flex flex-wrap items-center gap-x-6 gap-y-3 text-xs">
+            <a
+              href="https://github.com/Vulptik/flinch/issues/new?template=feature_request.yml"
+              class="nav-link text-zinc-200"
+              >Feedback</a
+            >
+            <a
+              href="https://github.com/Vulptik/flinch/issues/new?template=bug_report.yml"
+              class="nav-link text-zinc-200"
+              >Report a bug</a
+            >
+            <a href="https://github.com/Vulptik/flinch" class="nav-link text-zinc-200">GitHub</a>
+            <a href="/flinch/privacy/" class="nav-link text-zinc-200">Privacy Policy</a>
+          </div>
+        </div>
+        <div
+          class="mt-6 flex flex-col gap-3 border-t border-zinc-800/60 pt-4 text-xs leading-relaxed text-zinc-400 sm:flex-row sm:items-baseline sm:justify-between sm:gap-8"
+        >
+          <p>© 2026 Vulptik. No cookies or tracking.</p>
+          <p class="shrink-0">
+            by
+            <a
+              href="https://vulptik.dev"
+              target="_blank"
+              rel="noopener noreferrer"
+              class="nav-link text-zinc-200"
+              >Vulptik</a
+            >
+          </p>
+        </div>
+      </div>
+    </footer>
+  </body>
+</html>

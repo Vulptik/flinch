@@ -25,6 +25,17 @@ pub enum Tool {
 
 /// A highlighter stroke is this many times as thick as a pen stroke of the same chosen width.
 pub const HIGHLIGHTER_SCALE: i32 = 3;
+/// The stroke widths the size picker offers.
+pub const WIDTHS: [i32; 3] = [3, 6, 10];
+/// A highlighter snapped to a line of text takes that line's height, up to this width (a 300 px
+/// band), so it is the one drawing whose width may differ from `WIDTHS`.
+pub const MAX_HIGHLIGHTER_WIDTH: i32 = 100;
+
+/// Whether `width` is valid for a drawing made with `tool`.
+pub fn valid_width(tool: Tool, width: i32) -> bool {
+  WIDTHS.contains(&width)
+    || (tool == Tool::Highlighter && (1..=MAX_HIGHLIGHTER_WIDTH).contains(&width))
+}
 
 impl Tool {
   /// Pen and Highlighter share freehand geometry: sampled points, path transforms and nodes.

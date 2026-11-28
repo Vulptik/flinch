@@ -1469,7 +1469,7 @@ async fn perform_action(app: AppHandle, action: &str) -> Result<Option<Config>, 
       .await?
     },
     "privacy" => {
-      crate::commands::open_path(app, "https://flinch.vulptik.dev/privacy".into()).await?
+      crate::commands::open_path(app, "https://vulptik.github.io/flinch/privacy/".into()).await?
     },
     "notification" => {
       let config = Config::current(&app);

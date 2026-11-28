@@ -3,6 +3,7 @@
 //! Images never leave this process. Models are parsed per job and dropped with
 //! it, so the idle tray app does not keep them resident.
 
+use std::ops::Range;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
@@ -116,15 +117,17 @@ pub(crate) fn recognize(
   }
   let model = Model::load_static_slice(RECOGNIZE_MODEL).context("Load text recognition model")?;
   let keys: Vec<&str> = KEYS.lines().collect();
-  let mut lines = Vec::with_capacity(regions.len());
-  for region in regions {
-    limits.check()?;
-    let (text, confidence) = read_line(&model, &image, region, &keys)?;
-    if let Some(text) = clean(&text, confidence) {
-      lines.push(Line { region, text });
-    }
-  }
-  Ok(reading_order(lines))
+  // One line is too small to keep every core busy, so lines are read side by side.
+  use rayon::prelude::*;
+  let lines: Vec<Option<Line>> = regions
+    .into_par_iter()
+    .map(|region| {
+      limits.check()?;
+      let (text, confidence) = read_line(&model, &image, region, &keys)?;
+      Ok(clean(&text, confidence).map(|text| Line { region, text }))
+    })
+    .collect::<Result<_, OcrError>>()?;
+  Ok(reading_order(lines.into_iter().flatten().collect()))
 }
 
 /// A detected text line's upright bounds in image pixels.
@@ -495,8 +498,39 @@ fn read_line(
   region: Region,
   keys: &[&str],
 ) -> anyhow::Result<(String, f32)> {
+  Ok(match line_logits(model, image, region)? {
+    Some(output) => decode(&output.logits, output.steps, output.classes, keys),
+    None => (String::new(), 0.0),
+  })
+}
+
+/// The recognizer's output for one line, and how its time steps map back onto the line.
+struct LineLogits {
+  logits: Vec<f32>,
+  steps: usize,
+  classes: usize,
+  /// Line pixels per time step.
+  step_length: f32,
+  /// Where the line crop's left edge sits along the line, measured from its center.
+  origin: f32,
+}
+
+/// Where `line_image`'s crop starts along the line, measured from the line's center.
+fn crop_origin(region: Region) -> f32 {
+  if region.axis == HORIZONTAL {
+    (region.center.0 - region.length / 2.0).max(0.0) as u32 as f32 - region.center.0
+  } else {
+    -(region.length.ceil().max(1.0)) / 2.0
+  }
+}
+
+fn line_logits(
+  model: &Model,
+  image: &RgbImage,
+  region: Region,
+) -> anyhow::Result<Option<LineLogits>> {
   let Some(crop) = line_image(image, region) else {
-    return Ok((String::new(), 0.0));
+    return Ok(None);
   };
   let (width, height) = crop.dimensions();
   let target =
@@ -517,10 +551,149 @@ fn read_line(
     return Err(anyhow!("Unexpected text recognition output {shape:?}"));
   };
   anyhow::ensure!(
-    classes > 0 && logits.len() >= steps * classes,
+    classes > 0 && steps > 0 && logits.len() >= steps * classes,
     "Unexpected text recognition output {shape:?}"
   );
-  Ok(decode(&logits, steps, classes, keys))
+  Ok(Some(LineLogits {
+    logits,
+    steps,
+    classes,
+    step_length: padded as f32 / steps as f32 * width as f32 / target as f32,
+    origin: crop_origin(region),
+  }))
+}
+
+/// One read line, with where each character sits along it, so part of a line can be covered.
+#[derive(Debug)]
+pub(crate) struct ReadLine {
+  region: Region,
+  /// The recognized characters; controls and private-use glyphs read as spaces, so every
+  /// character keeps its place.
+  pub(crate) text: Vec<char>,
+  /// Each character's start and end along the line, measured from its center.
+  places: Vec<(f32, f32)>,
+}
+
+impl ReadLine {
+  /// Upright bounds of the characters in `range`, reaching halfway to the characters beside them
+  /// and to the line's end at either edge, so nothing between covered characters shows.
+  pub(crate) fn cover(&self, range: Range<usize>, width: u32, height: u32) -> Option<TextBox> {
+    let (first, last) = (
+      *self.places.get(range.start)?,
+      *self.places.get(range.end.checked_sub(1)?)?,
+    );
+    if range.is_empty() {
+      return None;
+    }
+    let half = self.region.length / 2.0;
+    let start = match range
+      .start
+      .checked_sub(1)
+      .and_then(|at| self.places.get(at))
+    {
+      Some(previous) => (previous.1 + first.0) / 2.0,
+      None => -half,
+    }
+    .min(first.0);
+    let end = match self.places.get(range.end) {
+      Some(next) => (last.1 + next.0) / 2.0,
+      None => half,
+    }
+    .max(last.1);
+    let middle = (start + end) / 2.0;
+    let (center, axis) = (self.region.center, self.region.axis);
+    let part = Region {
+      center: (center.0 + axis.0 * middle, center.1 + axis.1 * middle),
+      axis,
+      length: end - start,
+      thickness: self.region.thickness,
+    };
+    upright(&part, width, height)
+  }
+}
+
+/// Reads every line with where its characters sit, for redacting sensitive text. Nothing is
+/// dropped as noise, so a misread line still offers its characters to the caller.
+pub(crate) fn read_lines(
+  rgba: &[u8],
+  width: u32,
+  height: u32,
+  limits: &OcrLimits,
+) -> Result<Vec<ReadLine>, OcrError> {
+  let image = rgb_image(rgba, width, height)?;
+  limits.check()?;
+  let regions = {
+    let model = Model::load_static_slice(DETECT_MODEL).context("Load text detection model")?;
+    detect(&model, &image)?
+  };
+  limits.check()?;
+  if regions.is_empty() {
+    return Ok(Vec::new());
+  }
+  let model = Model::load_static_slice(RECOGNIZE_MODEL).context("Load text recognition model")?;
+  let keys: Vec<&str> = KEYS.lines().collect();
+  // One line is too small to keep every core busy, so lines are read side by side.
+  use rayon::prelude::*;
+  let lines: Vec<Option<ReadLine>> = regions
+    .into_par_iter()
+    .map(|region| {
+      limits.check()?;
+      let Some(output) = line_logits(&model, &image, region)? else {
+        return Ok(None);
+      };
+      let (text, places) = decode_places(&output, &keys).into_iter().unzip();
+      Ok(Some(ReadLine {
+        region,
+        text,
+        places,
+      }))
+    })
+    .collect::<Result<_, OcrError>>()?;
+  Ok(lines.into_iter().flatten().collect())
+}
+
+/// Greedy CTC decoding that keeps each character's place: a character spans the time steps of its
+/// run, mapped back onto the line.
+fn decode_places(output: &LineLogits, keys: &[&str]) -> Vec<(char, (f32, f32))> {
+  let mut characters: Vec<(char, usize, usize)> = Vec::new();
+  let mut last = 0;
+  for (step, row) in output
+    .logits
+    .chunks_exact(output.classes)
+    .take(output.steps)
+    .enumerate()
+  {
+    let best = row
+      .iter()
+      .enumerate()
+      .fold((0, f32::MIN), |top, (class, value)| {
+        if *value > top.1 { (class, *value) } else { top }
+      })
+      .0;
+    if best != 0 && best == last {
+      if let Some(character) = characters.last_mut() {
+        character.2 = step;
+      }
+    } else if best != 0 {
+      let key = keys.get(best - 1).copied().unwrap_or(" ");
+      for character in key.chars() {
+        let character = if character.is_control() || is_private_use(character) {
+          ' '
+        } else {
+          character
+        };
+        characters.push((character, step, step));
+      }
+    }
+    last = best;
+  }
+  characters
+    .into_iter()
+    .map(|(character, first, last)| {
+      let along = |step: usize| output.origin + step as f32 * output.step_length;
+      (character, (along(first), along(last + 1)))
+    })
+    .collect()
 }
 
 /// Greedy CTC decoding. Class 0 is blank; the class after the keys is a space.

@@ -684,7 +684,7 @@ pub(super) fn paint_blur<'a>(
   let Some(frozen) = frozen else {
     return Ok(None);
   };
-  let Some(mut layer) = crate::screenshot::blur::layer(
+  let Some(layer) = crate::screenshot::blur::preview_layer(
     &frozen.rgba,
     frozen.width,
     frozen.height,
@@ -699,7 +699,6 @@ pub(super) fn paint_blur<'a>(
     right: layer.left + layer.width,
     bottom: layer.top + layer.height,
   };
-  layer.into_opaque_bgra();
   let info = BITMAPINFO {
     bmiHeader: BITMAPINFOHEADER {
       biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
@@ -725,7 +724,7 @@ pub(super) fn paint_blur<'a>(
       0,
       0,
       layer.height as u32,
-      layer.rgba.as_ptr().cast(),
+      layer.pixels.as_ptr().cast(),
       &info,
       DIB_RGB_COLORS,
     )

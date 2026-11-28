@@ -1,0 +1,462 @@
+/*
+ * Source for site.css. After changing classes in the pages or site.js, rebuild from the repository
+ * root with: npx @tailwindcss/cli@4 -i website/tailwind.css -o website/site.css --minify
+ */
+@import "tailwindcss" source(none);
+@source "./**/*.html";
+@source "./site.js";
+
+@font-face {
+  font-family: "Bricolage Grotesque";
+  font-style: normal;
+  font-weight: 200 800;
+  font-stretch: 100%;
+  font-display: swap;
+  src: url("fonts/bricolage-grotesque.latin.woff2") format("woff2");
+  unicode-range:
+    U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329,
+    U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+
+/* Arial tuned to Bricolage's metrics, so the swap doesn't shift the layout. */
+@font-face {
+  font-family: "Bricolage Grotesque Fallback";
+  src: local(Arial);
+  ascent-override: 88.21%;
+  descent-override: 25.61%;
+  line-gap-override: 0%;
+  size-adjust: 105.43%;
+}
+
+:root {
+  --background: #111113;
+  --foreground: #f5f5f5;
+  --red: #d92f2f;
+  color-scheme: dark;
+}
+
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-red-brand: var(--red);
+  --font-sans: "Segoe UI", Arial, sans-serif;
+  --font-mono: Consolas, monospace;
+  --font-display: "Bricolage Grotesque", "Bricolage Grotesque Fallback", "Segoe UI", sans-serif;
+}
+
+body {
+  background: var(--background);
+  color: var(--foreground);
+}
+
+:focus-visible {
+  outline: 2px solid #f87171;
+  outline-offset: 4px;
+}
+
+.skip-link {
+  position: absolute;
+  left: 1rem;
+  top: 1rem;
+  transform: translateY(-200%);
+  z-index: 100;
+  padding: 0.75rem 1rem;
+  background: #141414;
+  color: white;
+}
+.skip-link:focus {
+  transform: translateY(0);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation: none !important;
+    transition: none !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+/* Links in sentences stay underlined. Standalone links gain the underline on hover. */
+.text-link,
+.nav-link {
+  text-decoration-line: underline;
+  text-underline-offset: 4px;
+  transition:
+    color 150ms ease-out,
+    text-decoration-color 150ms ease-out;
+}
+
+.nav-link {
+  text-decoration-color: transparent;
+}
+
+.text-link:hover,
+.nav-link:hover {
+  color: #fff;
+  text-decoration-color: var(--red);
+}
+
+/* Fades in with CSS, so content never waits on JavaScript. Below the fold, site.js holds it
+   (data-waiting) until it scrolls into view. */
+.reveal {
+  animation: reveal-in 700ms cubic-bezier(0.22, 1, 0.36, 1) var(--reveal-delay, 0s) backwards;
+}
+
+.reveal[data-waiting] {
+  opacity: 0;
+  animation: none;
+}
+
+@keyframes reveal-in {
+  from {
+    opacity: 0;
+    transform: translateY(var(--reveal-y, 32px));
+  }
+}
+
+/* Hero backdrop */
+.hero-dots {
+  position: absolute;
+  inset: 0;
+  background-image: radial-gradient(circle, rgb(255 255 255 / 9%) 1px, transparent 1.6px);
+  background-size: 24px 24px;
+  mask-image: radial-gradient(ellipse 75% 55% at 50% 25%, #000 25%, transparent 80%);
+  pointer-events: none;
+}
+
+/* Without JavaScript the hero logo shows settled instead of waiting for its strike-in. */
+html:not(.js) .logo-part {
+  opacity: 1;
+  transform: none;
+}
+
+/* A word framed like a Flinch selection, labelled with its real rendered size. */
+.sel {
+  position: relative;
+  display: inline-block;
+  padding: 0 0.12em;
+  margin: 0 -0.02em;
+}
+
+/* Four L-shaped corners drawn from one element with gradients. */
+.sel-corners {
+  position: absolute;
+  inset: -0.04em -0.02em;
+  --c: var(--red);
+  --l: 0.32em;
+  --t: 3px;
+  background:
+    linear-gradient(var(--c), var(--c)) top left / var(--l) var(--t),
+    linear-gradient(var(--c), var(--c)) top left / var(--t) var(--l),
+    linear-gradient(var(--c), var(--c)) top right / var(--l) var(--t),
+    linear-gradient(var(--c), var(--c)) top right / var(--t) var(--l),
+    linear-gradient(var(--c), var(--c)) bottom left / var(--l) var(--t),
+    linear-gradient(var(--c), var(--c)) bottom left / var(--t) var(--l),
+    linear-gradient(var(--c), var(--c)) bottom right / var(--l) var(--t),
+    linear-gradient(var(--c), var(--c)) bottom right / var(--t) var(--l);
+  background-repeat: no-repeat;
+  outline: 1px solid rgb(217 47 47 / 35%);
+  outline-offset: -1px;
+  pointer-events: none;
+  opacity: 0;
+  transform: scale(1.25);
+  transition:
+    opacity 260ms ease-out 200ms,
+    transform 520ms cubic-bezier(0.22, 1, 0.36, 1) 200ms;
+}
+
+.sel-badge {
+  position: absolute;
+  bottom: calc(100% + 0.35rem);
+  left: 50%;
+  padding: 0.2rem 0.45rem;
+  border: 1px solid #2e2e33;
+  border-radius: 0.4rem;
+  background: #141416;
+  color: #fafafa;
+  font-family: "Segoe UI", system-ui, sans-serif;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0;
+  line-height: 1.2;
+  white-space: nowrap;
+  opacity: 0;
+  transform: translate(-50%, 4px);
+  transition:
+    opacity 240ms ease-out 620ms,
+    transform 240ms ease-out 620ms;
+}
+
+.sel-badge:empty {
+  display: none;
+}
+
+.sel[data-shown] .sel-corners {
+  opacity: 1;
+  transform: none;
+}
+
+.sel[data-shown] .sel-badge {
+  opacity: 1;
+  transform: translate(-50%, 0);
+}
+
+/* Closing headline: one word changes under a fixed line. */
+.ready-title {
+  font-family: var(--font-display);
+  font-size: clamp(26px, 8vw, 56px);
+  font-weight: 700;
+  line-height: 1.15;
+  letter-spacing: -0.03em;
+}
+
+.ready-word {
+  display: block;
+  color: #ef4444;
+}
+
+.ready-word[data-changed] {
+  animation: word-in 260ms ease-out;
+}
+
+@keyframes word-in {
+  from {
+    opacity: 0;
+    transform: translateY(0.2em);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+/* Settings pages cascaded like windows on a desktop. */
+.stack {
+  position: relative;
+  width: 100%;
+  max-width: 34rem;
+  margin-inline: auto;
+  aspect-ratio: 1 / 0.96;
+}
+
+.stack-card {
+  position: absolute;
+  width: 80%;
+  overflow: hidden;
+  border: 1px solid #3f3f46;
+  border-radius: 14px;
+  box-shadow: 0 20px 40px rgb(0 0 0 / 50%);
+}
+
+.stack-back {
+  top: 0;
+  left: 0;
+  filter: brightness(0.55);
+}
+
+.stack-middle {
+  top: 8%;
+  left: 10%;
+  filter: brightness(0.75);
+}
+
+.stack-front {
+  top: 16%;
+  left: 20%;
+}
+
+/* Shortcut deck. Base styles are the finished state; animations fill backwards so reduced motion
+   lands there. */
+.deck-key {
+  display: inline-flex;
+  min-width: 2rem;
+  height: 2rem;
+  align-items: center;
+  justify-content: center;
+  padding: 0 0.6rem;
+  border: 1px solid #3f3f46;
+  border-radius: 0.45rem;
+  background: #232326;
+  box-shadow: 0 3px 0 #3f3f46;
+  color: #fafafa;
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  transition:
+    transform 80ms,
+    box-shadow 80ms,
+    border-color 80ms,
+    background 80ms;
+}
+
+.deck-key[data-pressed] {
+  transform: translateY(3px);
+  border-color: var(--red);
+  background: #3b1416;
+  box-shadow: 0 0 0 #3f3f46;
+}
+
+.deck-press {
+  animation: deck-press 380ms ease-out;
+}
+
+.deck-word {
+  min-width: 0;
+  padding: 0;
+  border-color: transparent;
+  background: none;
+  box-shadow: none;
+  color: #71717a;
+  font-weight: 500;
+}
+
+.deck-body {
+  display: grid;
+  grid-template-rows: 0fr;
+  transition: grid-template-rows 300ms;
+}
+
+[aria-pressed="true"] > .deck-body {
+  grid-template-rows: 1fr;
+}
+
+.deck-timer {
+  position: absolute;
+  bottom: 0;
+  left: 0;
+  width: 100%;
+  height: 2px;
+  background: var(--red);
+  transform-origin: left;
+  animation-name: deck-fill;
+  animation-timing-function: linear;
+  animation-fill-mode: forwards;
+}
+
+.deck-timer[data-paused] {
+  animation-play-state: paused;
+}
+
+.deck-scene {
+  font-family: "Segoe UI", system-ui, sans-serif;
+}
+
+.deck-veil {
+  opacity: 0.5;
+  animation: deck-fade-in 250ms backwards;
+}
+
+.deck-grow {
+  transform-box: fill-box;
+  transform-origin: top left;
+  animation: deck-grow 900ms 250ms cubic-bezier(0.65, 0, 0.35, 1) backwards;
+}
+
+.deck-badge {
+  animation: deck-fade-in 300ms 1150ms backwards;
+}
+
+.deck-draw,
+.deck-draw2,
+.deck-draw3 {
+  stroke-dasharray: 1;
+  animation: deck-draw 600ms 300ms ease-out backwards;
+}
+
+.deck-draw2 {
+  animation-delay: 1000ms;
+}
+
+.deck-draw3 {
+  animation-duration: 200ms;
+  animation-delay: 1550ms;
+}
+
+.deck-type {
+  animation: deck-fade-in 400ms 1900ms backwards;
+}
+
+.deck-pop {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: deck-pop 420ms 2400ms cubic-bezier(0.34, 1.56, 0.64, 1) backwards;
+}
+
+.deck-rise {
+  animation: deck-rise 400ms 100ms backwards;
+}
+
+.deck-flash {
+  opacity: 0;
+  animation: deck-flash 600ms 150ms ease-out backwards;
+}
+
+.deck-fade {
+  animation: deck-fade-in 400ms 500ms backwards;
+}
+
+@keyframes deck-press {
+  40% {
+    transform: translateY(3px);
+    border-color: var(--red);
+    background: #3b1416;
+    box-shadow: 0 0 0 #3f3f46;
+  }
+}
+
+@keyframes deck-fill {
+  from {
+    transform: scaleX(0);
+  }
+  to {
+    transform: scaleX(1);
+  }
+}
+
+@keyframes deck-fade-in {
+  from {
+    opacity: 0;
+  }
+}
+
+@keyframes deck-grow {
+  from {
+    transform: scale(0.02);
+  }
+}
+
+@keyframes deck-draw {
+  from {
+    stroke-dashoffset: 1;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
+@keyframes deck-pop {
+  from {
+    transform: scale(0);
+  }
+}
+
+@keyframes deck-rise {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+}
+
+@keyframes deck-flash {
+  0% {
+    opacity: 0;
+  }
+  12% {
+    opacity: 0.9;
+  }
+  100% {
+    opacity: 0;
+  }
+}

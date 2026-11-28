@@ -276,11 +276,13 @@ impl AnnotationEditor {
 
 mod cursor;
 mod document;
+mod highlight;
 mod input;
 mod layout;
 mod objects;
 mod redact;
 mod render;
+mod sensitive;
 mod text;
 mod toolbar;
 mod tooltip;

@@ -8,7 +8,7 @@ use super::objects::shortcut_tool;
 use super::{AnnotationEditor, COLORS, DrawingLimit, FONT_SIZES, ObjectMove, TOOLS};
 use crate::overlay::selection::{HitResult, hit_test};
 use crate::overlay::selection_core::SelectionControllerState;
-use crate::screenshot::annotations::{Annotation, MAX_ANNOTATIONS, TextAppearance, Tool};
+use crate::screenshot::annotations::{Annotation, MAX_ANNOTATIONS, TextAppearance, Tool, WIDTHS};
 use windows::Win32::Foundation::{HWND, LPARAM};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
   GetCapture, GetKeyState, ReleaseCapture, SetCapture,
@@ -302,8 +302,8 @@ impl AnnotationEditor {
         }
         self.edit_selected_style();
       } else if let Some(index) = (0..3).find(|index| contains(width_row(panel, *index, m), pos)) {
-        self.width = [3, 6, 10][index as usize];
-        self.edit_selected_style();
+        self.width = WIDTHS[index as usize];
+        self.edit_selected_width();
         self.width_open = false;
       }
       self.toolbar_press = true;
@@ -336,6 +336,9 @@ impl AnnotationEditor {
             };
             self.object_mode = false;
             self.selected = None;
+            if self.tool == Tool::Highlighter {
+              self.prefetch_redaction(controller, hwnd);
+            }
           },
           12 => {
             self.object_mode = true;
@@ -360,6 +363,9 @@ impl AnnotationEditor {
             self.color_open = !self.color_open;
             self.width_open = false;
             self.text_style_open = false;
+          },
+          11 if self.blur_mode() && controller.modifiers.shift => {
+            self.redact_sensitive_text(controller, hwnd)
           },
           11 if self.blur_mode() => self.redact_all_text(controller, hwnd),
           11 if !self.marker_mode() => {
@@ -433,7 +439,9 @@ impl AnnotationEditor {
           })
           .collect();
         self.scene_cache.invalidate();
-        self.width = before.width;
+        if WIDTHS.contains(&before.width) {
+          self.width = before.width;
+        }
         if let Some(color) = COLORS.iter().position(|color| *color == before.color) {
           self.color = color;
         }
@@ -455,7 +463,9 @@ impl AnnotationEditor {
       self.selected = Some(before.id);
       self.group_selection.clear();
       self.group_move.clear();
-      self.width = before.width;
+      if WIDTHS.contains(&before.width) {
+        self.width = before.width;
+      }
       if let Some(color) = COLORS.iter().position(|color| *color == before.color) {
         self.color = color;
       }
@@ -517,6 +527,10 @@ impl AnnotationEditor {
           color: COLORS[self.color],
           width: self.width,
         });
+        // A new crop has no lines yet; most strokes outlast finding them.
+        if self.tool == Tool::Highlighter {
+          self.prefetch_redaction(controller, hwnd);
+        }
       }
     } else {
       // A press outside the crop starts a new one with every tool; crop movement and handles
@@ -611,6 +625,7 @@ impl AnnotationEditor {
       return false;
     }
     self.update_draft(controller);
+    self.snap_highlight(controller);
     self.update_move(controller);
     self.finish_gesture();
     self.toolbar_press = false;
@@ -675,7 +690,7 @@ impl AnnotationEditor {
       return true;
     }
     if vk == 0x1b && self.redaction.busy() {
-      // Esc stops a waiting Redact All Text, not the overlay.
+      // Esc stops a waiting redaction, not the overlay.
       self.redaction.cancel();
       invalidate(hwnd);
       return true;
@@ -738,8 +753,8 @@ impl AnnotationEditor {
       invalidate(hwnd);
       return true;
     }
-    if !ctrl
-      && !alt
+    // Shift+B redacts all text; Ctrl+Shift+B only sensitive text.
+    if !alt
       && controller.modifiers.shift
       && vk == 0x42
       && self.draft.is_none()
@@ -751,7 +766,11 @@ impl AnnotationEditor {
       self.group_selection.clear();
       self.object_mode = false;
       self.selected = None;
-      self.redact_all_text(controller, hwnd);
+      if ctrl {
+        self.redact_sensitive_text(controller, hwnd);
+      } else {
+        self.redact_all_text(controller, hwnd);
+      }
       invalidate(hwnd);
       return true;
     }
@@ -783,7 +802,8 @@ impl AnnotationEditor {
       self.object_mode = false;
       self.selected = None;
       self.width_open = false;
-      if tool == Tool::Blur {
+      // Blur covers the crop's lines and the Highlighter snaps to them; finding them starts now.
+      if matches!(tool, Tool::Blur | Tool::Highlighter) {
         self.prefetch_redaction(controller, hwnd);
       }
       invalidate(hwnd);

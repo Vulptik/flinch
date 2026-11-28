@@ -320,7 +320,7 @@ fn object_moves_cancel_or_commit_once_and_style_undo_updates_controls() {
   editor.redo();
   assert_eq!(editor.annotations[0].points[0], (150, 140));
   editor.width = 10;
-  editor.edit_selected_style();
+  editor.edit_selected_width();
   editor.undo();
   assert_eq!(editor.width, 3);
   editor.redo();

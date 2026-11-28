@@ -296,7 +296,7 @@ fn cached_damage_paints_match_reference_through_editing_and_crop_changes() {
       11 => {
         editor.width = 10;
         editor.color = 2;
-        editor.edit_selected_style();
+        editor.edit_selected_width();
       },
       12 => editor.undo(),
       13 => editor.redo(),
@@ -1133,7 +1133,7 @@ fn blur_regions_paint_the_frozen_capture_inside_the_clip_only() {
   let at = |x: usize, y: usize| &output[(y * 64 + x) * 4..(y * 64 + x) * 4 + 3];
   let expected = |x: usize, y: usize| {
     let index = ((y - layer.top as usize) * layer.width as usize + x - layer.left as usize) * 4;
-    &layer.rgba[index..index + 3]
+    &layer.pixels[index..index + 3]
   };
   assert_eq!(at(22, 22), expected(22, 22));
   assert_eq!(at(31, 43), expected(31, 43));

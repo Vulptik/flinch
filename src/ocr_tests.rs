@@ -271,6 +271,122 @@ fn ctc_decoding_collapses_repeats_and_maps_blank_and_space() {
 }
 
 #[test]
+fn places_follow_each_character_run_along_the_line() {
+  let keys = ["a", "b"];
+  let classes = 4;
+  let step = |class: usize| {
+    let mut row = vec![0f32; classes];
+    row[class] = 1.0;
+    row
+  };
+  // "a", blank, "b b" with a space between, and a repeat that extends the last "b".
+  let logits = [
+    step(1),
+    step(1),
+    step(0),
+    step(2),
+    step(3),
+    step(2),
+    step(2),
+  ]
+  .concat();
+  let output = LineLogits {
+    logits,
+    steps: 7,
+    classes,
+    step_length: 10.0,
+    origin: -35.0,
+  };
+  assert_eq!(
+    decode_places(&output, &keys),
+    [
+      ('a', (-35.0, -15.0)),
+      ('b', (-5.0, 5.0)),
+      (' ', (5.0, 15.0)),
+      ('b', (15.0, 35.0)),
+    ]
+  );
+}
+
+#[test]
+fn crops_start_where_line_images_begin() {
+  let level = level(10.5, 20.0, 110.5, 40.0, "").region;
+  assert_eq!(crop_origin(level), 10.0 - 60.5);
+  let edge = tilted((5.0, 5.0), 0.0, 40.0, 10.0, "").region;
+  assert_eq!(
+    crop_origin(edge),
+    -5.0,
+    "clamped at the image edge like the crop"
+  );
+  let turned = tilted((200.0, 200.0), 30.0, 99.5, 20.0, "").region;
+  assert_eq!(crop_origin(turned), -50.0);
+}
+
+#[test]
+fn covers_reach_halfway_to_neighbours_and_to_the_line_ends() {
+  let line = ReadLine {
+    region: level(100.0, 10.0, 200.0, 30.0, "").region,
+    text: "ab cd".chars().collect(),
+    places: vec![
+      (-48.0, -40.0),
+      (-36.0, -28.0),
+      (-20.0, -12.0),
+      (4.0, 12.0),
+      (16.0, 24.0),
+    ],
+  };
+  let bounds = |range| line.cover(range, 500, 500).map(|b| (b.left, b.right));
+  // The first word reaches the line's start and halfway into the space after it.
+  assert_eq!(bounds(0..2), Some((100, 126)));
+  // The second word, from halfway after the space to the line's end.
+  assert_eq!(bounds(3..5), Some((146, 200)));
+  assert_eq!(bounds(1..1), None);
+  assert_eq!(bounds(4..9), None);
+  let top = line.cover(0..5, 500, 500).map(|b| (b.top, b.bottom));
+  assert_eq!(top, Some((10, 30)));
+}
+
+#[test]
+fn real_lines_are_read_with_their_characters_in_order() {
+  let image = fixture();
+  let (width, height) = image.dimensions();
+  let lines = read_lines(image.as_raw(), width, height, &limits()).expect("lines");
+  assert!(lines.len() >= 10);
+  let text: Vec<String> = lines
+    .iter()
+    .map(|line| line.text.iter().collect())
+    .collect();
+  assert!(
+    text.iter().any(|line| line.contains("PrintScreen")),
+    "{text:?}"
+  );
+  for line in &lines {
+    assert_eq!(line.text.len(), line.places.len());
+    assert!(line.places.windows(2).all(|pair| pair[0].0 <= pair[1].0));
+    let half = line.region.length / 2.0 + line.region.thickness;
+    assert!(
+      line
+        .places
+        .iter()
+        .all(|(start, end)| -half <= *start && end <= &half),
+      "{line:?}"
+    );
+  }
+  let blank = vec![255; 200 * 100 * 4];
+  assert!(
+    read_lines(&blank, 200, 100, &limits())
+      .expect("lines")
+      .is_empty()
+  );
+  let cancelled = limits();
+  cancelled.cancel.store(true, Ordering::Release);
+  assert!(matches!(
+    read_lines(image.as_raw(), width, height, &cancelled),
+    Err(OcrError::Cancelled)
+  ));
+}
+
+#[test]
 fn keys_match_the_recognizer_classes() {
   let keys: Vec<&str> = KEYS.lines().collect();
   assert_eq!(keys.len(), 18708);
@@ -441,4 +557,39 @@ fn detection_stage_timing() {
   let t = Instant::now();
   let found = regions(&map, shape[3], shape[2], 2560, 1440);
   println!("regions {} {:?}", found.len(), t.elapsed());
+}
+
+/// Copy Text's full read of a 640×200 selection, the fixture and a 2560×1440 screen of it.
+/// `cargo test --release --lib recognition_timing -- --ignored --nocapture`
+#[test]
+#[ignore = "timing measurement"]
+fn recognition_timing() {
+  let image = fixture();
+  let mut screen = image::RgbaImage::new(2560, 1440);
+  for y in (0..1440).step_by(image.height() as usize) {
+    for x in (0..2560).step_by(image.width() as usize) {
+      imageops::replace(&mut screen, &image, i64::from(x), i64::from(y));
+    }
+  }
+  let small = imageops::crop_imm(&image, 0, 0, 640, 200).to_image();
+  for (name, picture) in [
+    ("640x200", &small),
+    ("fixture", &image),
+    ("2560x1440", &screen),
+  ] {
+    let mut times = Vec::new();
+    for _ in 0..5 {
+      let started = Instant::now();
+      let text = recognize(
+        picture.as_raw(),
+        picture.width(),
+        picture.height(),
+        &limits(),
+      );
+      assert!(text.is_ok_and(|text| !text.is_empty()));
+      times.push(started.elapsed().as_secs_f64() * 1000.0);
+    }
+    times.sort_by(f64::total_cmp);
+    println!("{name}: median {:.1} ms, min {:.1} ms", times[2], times[0]);
+  }
 }

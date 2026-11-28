@@ -10,7 +10,7 @@
 [![License: GPL-3.0](https://img.shields.io/github/license/Vulptik/flinch)](LICENSE)
 
 <a href="https://apps.microsoft.com/detail/9MVHXWLW9N69"><img src="https://get.microsoft.com/images/en-us%20dark.svg" height="48" alt="Get it from Microsoft"></a>&nbsp;
-<a href="https://flinch.vulptik.dev/download"><img src="docs/assets/readme/download-installer.svg" height="48" alt="Download the Installer"></a>
+<a href="https://github.com/Vulptik/flinch/releases/latest"><img src="docs/assets/readme/download-installer.svg" height="48" alt="Download the Installer"></a>
 
 <img src="docs/assets/readme/editor.png" alt="Flinch's screenshot editor open over a web page on a Windows 11 desktop, with an arrow, an ellipse and a text note">
 
@@ -23,7 +23,7 @@
 Flinch runs on Windows 10 version 2004 or later and Windows 11 (x64).
 
 - **Microsoft Store:** installs and updates automatically.
-- **Installer** from [flinch.vulptik.dev](https://flinch.vulptik.dev/download): installs
+- **Installer** from [GitHub Releases](https://github.com/Vulptik/flinch/releases/latest): installs
   for your account by default and adds Microsoft's Visual C++ runtime only if it's missing.
   Settings shows a link when a new version is out.
 

@@ -1,0 +1,749 @@
+<!doctype html>
+<html lang="en" class="h-full antialiased">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Flinch: screenshots, screen recording and GIFs for Windows</title>
+    <meta
+      name="description"
+      content="Take screenshots, mark them up, record your screen and make GIFs on Windows. Your captures stay on your PC."
+    />
+    <meta name="application-name" content="Flinch" />
+    <meta name="theme-color" content="#111113" />
+    <link rel="canonical" href="https://vulptik.github.io/flinch/" />
+    <link rel="icon" href="favicon.ico" sizes="any" />
+    <link rel="icon" href="icon.png" type="image/png" />
+    <meta property="og:type" content="website" />
+    <meta property="og:locale" content="en_US" />
+    <meta property="og:site_name" content="Flinch" />
+    <meta
+      property="og:title"
+      content="Flinch: screenshots, screen recording and GIFs for Windows"
+    />
+    <meta
+      property="og:description"
+      content="Take screenshots, mark them up, record your screen and make GIFs on Windows. Your captures stay on your PC."
+    />
+    <meta property="og:url" content="https://vulptik.github.io/flinch/" />
+    <meta property="og:image" content="https://vulptik.github.io/flinch/og.jpg" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta
+      property="og:image:alt"
+      content="The Flinch logo above the words Screenshots, recordings and GIFs for Windows."
+    />
+    <meta name="twitter:card" content="summary_large_image" />
+    <script>
+      document.documentElement.classList.add("js");
+    </script>
+    <link
+      rel="preload"
+      href="fonts/bricolage-grotesque.latin.woff2"
+      as="font"
+      type="font/woff2"
+      crossorigin
+    />
+    <link rel="stylesheet" href="site.css" />
+    <script defer src="site.js"></script>
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@type": "SoftwareApplication",
+        "name": "Flinch",
+        "description": "Take screenshots, mark them up, record your screen and make GIFs on Windows. Your captures stay on your PC.",
+        "applicationCategory": "MultimediaApplication",
+        "operatingSystem": "Windows",
+        "softwareVersion": "1.2.1",
+        "license": "https://www.gnu.org/licenses/gpl-3.0.html",
+        "url": "https://vulptik.github.io/flinch/",
+        "codeRepository": "https://github.com/Vulptik/flinch",
+        "downloadUrl": "https://apps.microsoft.com/detail/9MVHXWLW9N69",
+        "author": { "@type": "Organization", "name": "Vulptik", "url": "https://vulptik.dev" }
+      }
+    </script>
+  </head>
+  <body class="flex min-h-full flex-col font-sans">
+    <a href="#main-content" class="skip-link">Skip to content</a>
+    <main id="main-content" tabindex="-1" class="flex-1">
+      <!-- Hero -->
+      <section class="relative overflow-hidden border-b border-zinc-700/70 bg-[#19191c]">
+        <div class="hero-dots" aria-hidden="true"></div>
+        <div
+          class="relative mx-auto grid w-full max-w-6xl items-center gap-10 px-6 pb-36 pt-16 sm:pb-44 sm:pt-24 lg:grid-cols-[1.15fr_1fr] 2xl:max-w-7xl"
+        >
+          <div class="reveal" style="--reveal-y: 24px">
+            <h1
+              class="font-display text-[clamp(3rem,6.5vw,5.75rem)] font-bold leading-[0.98] tracking-[-0.03em]"
+            >
+              <span class="block">Capture in</span>
+              <span class="block">a <span class="text-[var(--red)]">F</span>linch.</span>
+            </h1>
+            <p class="mt-6 max-w-md text-lg leading-relaxed text-zinc-300">
+              Take screenshots, mark them up, record your screen and make GIFs on Windows.
+            </p>
+            <div class="mt-8 flex flex-wrap items-center gap-x-5 gap-y-3">
+              <div class="inline-flex flex-wrap items-start justify-center gap-4">
+                <div class="inline-flex flex-col items-center gap-2" data-installer hidden>
+                  <a
+                    href="https://github.com/Vulptik/flinch/releases/latest"
+                    data-installer-link
+                    class="inline-flex h-[55px] w-[200px] items-center gap-3 rounded-md border border-zinc-600 bg-[#1f1f22] px-4 text-left transition-colors hover:border-zinc-400"
+                  >
+                    <img src="brand-logo.svg" alt="" width="30" height="30" />
+                    <span class="leading-tight">
+                      <span class="block text-[11px] text-zinc-300">Download the</span>
+                      <span class="block text-lg font-semibold text-white">Installer</span>
+                    </span>
+                  </a>
+                  <span class="text-xs text-zinc-400" data-installer-size></span>
+                  <a
+                    href="https://github.com/Vulptik/flinch/releases"
+                    class="text-link text-xs text-zinc-400"
+                    >All installer versions</a
+                  >
+                </div>
+                <div class="inline-flex flex-col items-center gap-2">
+                  <a
+                    href="https://apps.microsoft.com/detail/9MVHXWLW9N69"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    aria-label="Get Flinch on Microsoft Store (opens in a new tab)"
+                    data-store
+                    class="inline-flex rounded-md transition-opacity hover:opacity-80"
+                  >
+                    <img
+                      src="https://get.microsoft.com/images/en-us%20dark.svg"
+                      alt="Get it from Microsoft"
+                      width="161"
+                      height="44"
+                      class="h-auto w-[200px]"
+                    />
+                  </a>
+                  <a
+                    href="https://apps.microsoft.com/detail/9MVHXWLW9N69"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    aria-label="View Flinch in your browser (opens in a new tab)"
+                    data-store-browser
+                    hidden
+                    class="text-link text-xs text-zinc-400"
+                    >View in browser</a
+                  >
+                </div>
+              </div>
+              <span class="text-xs text-zinc-500" data-version>v1.2.1</span>
+            </div>
+          </div>
+          <!-- The installer's strike-in (crates/installer/src/motion.rs); site.js animates it. -->
+          <svg
+            viewBox="0 0 256 256"
+            overflow="visible"
+            aria-hidden="true"
+            data-logo
+            class="mx-auto block size-[clamp(170px,23vw,310px)] max-lg:order-first"
+          >
+            <path
+              class="logo-part"
+              d="M137 20 42 139h64l-24 97L184 112h-66z"
+              fill="#ff202b"
+              opacity="0"
+              transform="translate(78 -130)"
+            />
+            <path
+              class="logo-part"
+              d="m170 49 64 67a17 17 0 0 1 0 24l-64 67 13-53 27-26-27-26z"
+              fill="#9ba3ad"
+              opacity="0"
+              transform="translate(-62 0) translate(200 128) scale(0.72 1) translate(-200 -128)"
+            />
+            <path
+              d="M137 20 42 139h64l-24 97L184 112h-66z"
+              fill="none"
+              stroke="#ffd0d3"
+              stroke-width="2.5"
+              stroke-linejoin="round"
+              stroke-linecap="round"
+              stroke-dasharray="140.0734 496.6240"
+              stroke-dashoffset="636.69745"
+              opacity="0"
+            />
+          </svg>
+        </div>
+      </section>
+
+      <!-- Trailer -->
+      <section class="bg-[#0a0a0b] pb-20 sm:pb-28">
+        <div
+          class="reveal relative z-10 mx-auto -mt-24 w-full max-w-6xl px-6 sm:-mt-28 2xl:max-w-7xl"
+          style="--reveal-delay: 0.25s"
+        >
+          <div
+            class="rounded-2xl border border-zinc-800 bg-[#0c0c0d] p-2 shadow-2xl shadow-black/70"
+          >
+            <div class="overflow-hidden rounded-xl">
+              <!-- Real Flinch footage (cargo xtask promo:trailer). Plays muted while visible;
+                   reduced motion shows the poster with controls instead. -->
+              <div class="relative" data-trailer>
+                <video
+                  class="block aspect-video h-auto w-full bg-[#11151d]"
+                  poster="trailer/poster.webp"
+                  width="1920"
+                  height="1080"
+                  muted
+                  loop
+                  playsinline
+                  controls
+                  preload="metadata"
+                  aria-label="Flinch freezes a film, a game, a web page and code editors to capture them: it draws an arrow on a game, blurs a name on a form, copies an error message's text, picks a color in Blender, records gameplay and makes a GIF, then opens Recent Captures from the tray."
+                >
+                  <source
+                    src="trailer/flinch-trailer-720.mp4"
+                    type="video/mp4"
+                    media="(max-width: 767px)"
+                  />
+                  <source src="trailer/flinch-trailer.mp4" type="video/mp4" />
+                </video>
+                <button
+                  type="button"
+                  data-trailer-toggle
+                  hidden
+                  aria-label="Pause the trailer"
+                  class="absolute bottom-3 right-3 grid size-9 cursor-pointer place-items-center rounded-full border border-white/15 bg-black/60 text-zinc-200 transition-colors hover:border-white/35 hover:text-white"
+                >
+                  <svg viewBox="0 0 16 16" class="size-3.5" fill="currentColor" aria-hidden="true">
+                    <path d="M4 2.5h2.8v11H4zM9.2 2.5H12v11H9.2z" />
+                  </svg>
+                </button>
+              </div>
+            </div>
+          </div>
+          <p class="mt-4 text-center text-xs leading-relaxed text-zinc-500">
+            Film:
+            <a href="https://studio.blender.org/projects/charge/" class="text-link">Charge</a>,
+            (CC) Blender Foundation | studio.blender.org, licensed
+            <a href="https://creativecommons.org/licenses/by/4.0/" class="text-link">CC BY 4.0</a>,
+            cropped to 16:9. Gameplay: <a href="https://xonotic.org/" class="text-link">Xonotic</a>.
+          </p>
+        </div>
+      </section>
+
+      <!-- Shortcuts -->
+      <section class="border-t border-zinc-800/80">
+        <div class="mx-auto w-full max-w-6xl px-6 py-20 sm:py-28 2xl:max-w-7xl">
+          <div class="reveal">
+            <h2 class="font-display text-4xl font-bold tracking-[-0.02em] sm:text-5xl">
+              One
+              <span class="sel" data-selected
+                >key<span class="sel-corners" aria-hidden="true"></span
+                ><span class="sel-badge" aria-hidden="true"></span></span
+              >
+              away.
+            </h2>
+            <p class="mt-5 max-w-xl text-lg leading-relaxed text-zinc-400">
+              Flinch waits in the system tray until you need it. These are the defaults.
+            </p>
+          </div>
+          <div class="reveal mt-12" style="--reveal-delay: 0.1s">
+            <div class="grid items-center gap-8 lg:grid-cols-[1fr_1.15fr] lg:gap-14" data-deck>
+              <div class="flex flex-col gap-2" role="group" aria-label="Default capture shortcuts">
+                <button
+                  type="button"
+                  aria-pressed="true"
+                  data-row="area"
+                  class="group relative cursor-pointer overflow-hidden rounded-xl border px-5 py-4 text-left transition-colors border-zinc-700 bg-[#18181b]"
+                >
+                  <span class="flex flex-wrap items-center justify-between gap-3">
+                    <span
+                      data-row-title
+                      class="text-lg font-semibold transition-colors text-white"
+                      >Area</span
+                    >
+                    <span class="flex items-center gap-1.5">
+                      <kbd class="deck-key deck-press" style="animation-delay: 120ms">Ctrl</kbd>
+                      <kbd class="deck-key deck-press" style="animation-delay: 260ms">PrtSc</kbd>
+                    </span>
+                  </span>
+                  <span class="deck-body">
+                    <span class="overflow-hidden">
+                      <span class="block pt-2 text-sm leading-relaxed text-zinc-400"
+                        >Drag over what matters, or click a window to take all of it. The size
+                        shows as you go.</span
+                      >
+                    </span>
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  aria-pressed="false"
+                  data-row="annotate"
+                  class="group relative cursor-pointer overflow-hidden rounded-xl border px-5 py-4 text-left transition-colors border-transparent hover:border-zinc-800 hover:bg-[#151517]"
+                >
+                  <span class="flex flex-wrap items-center justify-between gap-3">
+                    <span
+                      data-row-title
+                      class="text-lg font-semibold transition-colors text-zinc-400 group-hover:text-zinc-200"
+                      >Annotate first</span
+                    >
+                    <span class="flex items-center gap-1.5">
+                      <kbd class="deck-key deck-word" style="animation-delay: 120ms">Hold</kbd>
+                      <kbd class="deck-key" style="animation-delay: 260ms">Alt</kbd>
+                    </span>
+                  </span>
+                  <span class="deck-body">
+                    <span class="overflow-hidden">
+                      <span class="block pt-2 text-sm leading-relaxed text-zinc-400"
+                        >Hold Alt as you let go, then add arrows, boxes, text and numbered markers
+                        before saving.</span
+                      >
+                    </span>
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  aria-pressed="false"
+                  data-row="full"
+                  class="group relative cursor-pointer overflow-hidden rounded-xl border px-5 py-4 text-left transition-colors border-transparent hover:border-zinc-800 hover:bg-[#151517]"
+                >
+                  <span class="flex flex-wrap items-center justify-between gap-3">
+                    <span
+                      data-row-title
+                      class="text-lg font-semibold transition-colors text-zinc-400 group-hover:text-zinc-200"
+                      >Full screen</span
+                    >
+                    <span class="flex items-center gap-1.5">
+                      <kbd class="deck-key" style="animation-delay: 120ms">Shift</kbd>
+                      <kbd class="deck-key" style="animation-delay: 260ms">PrtSc</kbd>
+                    </span>
+                  </span>
+                  <span class="deck-body">
+                    <span class="overflow-hidden">
+                      <span class="block pt-2 text-sm leading-relaxed text-zinc-400"
+                        >Everything on the screen, saved in one press.</span
+                      >
+                    </span>
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  aria-pressed="false"
+                  data-row="window"
+                  class="group relative cursor-pointer overflow-hidden rounded-xl border px-5 py-4 text-left transition-colors border-transparent hover:border-zinc-800 hover:bg-[#151517]"
+                >
+                  <span class="flex flex-wrap items-center justify-between gap-3">
+                    <span
+                      data-row-title
+                      class="text-lg font-semibold transition-colors text-zinc-400 group-hover:text-zinc-200"
+                      >Active window</span
+                    >
+                    <span class="flex items-center gap-1.5">
+                      <kbd class="deck-key" style="animation-delay: 120ms">Alt</kbd>
+                      <kbd class="deck-key" style="animation-delay: 260ms">PrtSc</kbd>
+                    </span>
+                  </span>
+                  <span class="deck-body">
+                    <span class="overflow-hidden">
+                      <span class="block pt-2 text-sm leading-relaxed text-zinc-400"
+                        >Just the window you’re working in, nothing around it.</span
+                      >
+                    </span>
+                  </span>
+                </button>
+                <p class="mt-3 hidden px-5 text-xs text-zinc-500 pointer-fine:block">
+                  Try them on your keyboard. Capture shortcuts can be changed in settings.
+                </p>
+              </div>
+              <div
+                class="overflow-hidden rounded-2xl border border-zinc-800 bg-[#0c0c0d] p-2 shadow-2xl shadow-black/50"
+                aria-hidden="true"
+                data-scene
+              >
+                <!-- SCENE:area (the same markup site.js draws for the Area row) -->
+                <svg viewBox="0 0 480 300" class="deck-scene block h-auto w-full rounded-xl"><defs><mask id="mini-area"><rect width="480" height="300" fill="#fff"/><rect x="38" y="52" width="186" height="154" class="deck-grow" fill="#000"/></mask></defs><rect width="480" height="300" fill="#1b1b1e"/><g><rect x="24" y="22" width="300" height="214" rx="6" fill="#f1f5f9"/><rect x="24" y="22" width="300" height="20" rx="6" fill="#fff"/><circle cx="36" cy="32" r="3" fill="#cbd5e1"/><rect x="48" y="62" width="120" height="10" rx="3" fill="#1e293b"/><rect x="48" y="80" width="80" height="6" rx="3" fill="#94a3b8"/><rect x="48" y="108" width="48" height="40" rx="5" fill="#fff" stroke="#94a3b8"/><rect x="106" y="108" width="48" height="40" rx="5" fill="#fff" stroke="#94a3b8"/><rect x="164" y="108" width="48" height="40" rx="5" fill="#fff" stroke="#94a3b8"/><path d="M96 128h10M154 128h10" stroke="#64748b" stroke-width="2"/><rect x="48" y="170" width="76" height="6" rx="3" fill="#cbd5e1"/><rect x="48" y="184" width="60" height="6" rx="3" fill="#cbd5e1"/><rect x="48" y="198" width="70" height="6" rx="3" fill="#cbd5e1"/><rect x="48" y="212" width="48" height="6" rx="3" fill="#cbd5e1"/></g><g><rect x="232" y="92" width="220" height="170" rx="6" fill="#fafafa"/><rect x="232" y="92" width="220" height="20" rx="6" fill="#e4e4e7"/><rect x="246" y="126" width="120" height="22" rx="11" fill="#e4e4e7"/><rect x="318" y="158" width="120" height="22" rx="11" fill="#d92f2f"/><rect x="246" y="190" width="96" height="22" rx="11" fill="#e4e4e7"/><rect x="242" y="232" width="200" height="20" rx="10" fill="#fff" stroke="#e4e4e7"/></g><rect y="284" width="480" height="16" fill="#0f0f11"/><rect x="226" y="288" width="28" height="8" rx="2" fill="#3f3f46"/><rect width="480" height="300" fill="#000" mask="url(#mini-area)" class="deck-veil"/><g><rect x="38" y="52" width="186" height="154" fill="none" stroke="#ef4444" stroke-width="1.5" vector-effect="non-scaling-stroke" class="deck-grow"/><g class="deck-badge" transform="translate(131 22)"><rect x="-42" width="84" height="22" rx="6" fill="#141416" stroke="#2e2e33"/><text y="15" font-size="11" font-weight="600" fill="#fff" text-anchor="middle">558 × 462</text></g></g></svg>
+                <!-- /SCENE -->
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Captures -->
+      <section class="border-t border-zinc-800/80 bg-[#0c0c0d]">
+        <div class="mx-auto w-full max-w-6xl px-6 py-20 sm:py-28 2xl:max-w-7xl">
+          <div class="reveal">
+            <h2 class="font-display text-4xl font-bold tracking-[-0.02em] sm:text-5xl">
+              Still,
+              <span class="sel" data-selected
+                >moving<span class="sel-corners" aria-hidden="true"></span
+                ><span class="sel-badge" aria-hidden="true"></span></span
+              >
+              or looping.
+            </h2>
+          </div>
+          <div class="reveal mt-12" style="--reveal-delay: 0.1s">
+            <!-- Each card plays its real flow while hovered. -->
+            <div class="grid gap-6 sm:grid-cols-3">
+              <article
+                data-capture-card
+                class="group overflow-hidden rounded-2xl border border-zinc-800 bg-[#141416] transition-colors hover:border-zinc-600"
+              >
+                <div class="relative aspect-video overflow-hidden bg-[#0c0c0d]">
+                  <img
+                    src="screenshots/gallery/screenshot.jpg"
+                    alt="Flinch annotating a paint-splattered robot: a yellow box around its glowing eye, a curved arrow, a numbered marker and the note Weak spot."
+                    loading="lazy"
+                    decoding="async"
+                    class="absolute inset-0 h-full w-full object-cover"
+                  />
+                  <video
+                    class="absolute inset-0 h-full w-full object-cover opacity-0 transition-opacity duration-200 group-hover:opacity-100"
+                    src="screenshots/gallery/screenshot.mp4"
+                    poster="screenshots/gallery/screenshot.jpg"
+                    muted
+                    loop
+                    playsinline
+                    preload="none"
+                    aria-hidden="true"
+                  ></video>
+                </div>
+                <div class="p-5">
+                  <h3 class="font-display text-xl font-bold tracking-tight">Screenshot</h3>
+                  <p class="mt-1.5 text-sm leading-relaxed text-zinc-400">
+                    Select an area, mark it up, save. PNG, JPG or WebP.
+                  </p>
+                </div>
+              </article>
+              <article
+                data-capture-card
+                class="group overflow-hidden rounded-2xl border border-zinc-800 bg-[#141416] transition-colors hover:border-zinc-600"
+              >
+                <div class="relative aspect-video overflow-hidden bg-[#0c0c0d]">
+                  <img
+                    src="screenshots/gallery/video.jpg"
+                    alt="Flinch recording an area of a robot fight, with the small bar showing the timer, Pause and Stop."
+                    loading="lazy"
+                    decoding="async"
+                    class="absolute inset-0 h-full w-full object-cover"
+                  />
+                  <video
+                    class="absolute inset-0 h-full w-full object-cover opacity-0 transition-opacity duration-200 group-hover:opacity-100"
+                    src="screenshots/gallery/video.mp4"
+                    poster="screenshots/gallery/video.jpg"
+                    muted
+                    loop
+                    playsinline
+                    preload="none"
+                    aria-hidden="true"
+                  ></video>
+                </div>
+                <div class="p-5">
+                  <h3 class="font-display text-xl font-bold tracking-tight">Video</h3>
+                  <p class="mt-1.5 text-sm leading-relaxed text-zinc-400">
+                    Record your screen, with sound if you want it. Uses your graphics card when it
+                    can.
+                  </p>
+                </div>
+              </article>
+              <article
+                data-capture-card
+                class="group overflow-hidden rounded-2xl border border-zinc-800 bg-[#141416] transition-colors hover:border-zinc-600"
+              >
+                <div class="relative aspect-video overflow-hidden bg-[#0c0c0d]">
+                  <img
+                    src="screenshots/gallery/gif.jpg"
+                    alt="Flinch recording a GIF of a paint can bursting, with the bar showing the timer against its limit."
+                    loading="lazy"
+                    decoding="async"
+                    class="absolute inset-0 h-full w-full object-cover"
+                  />
+                  <video
+                    class="absolute inset-0 h-full w-full object-cover opacity-0 transition-opacity duration-200 group-hover:opacity-100"
+                    src="screenshots/gallery/gif.mp4"
+                    poster="screenshots/gallery/gif.jpg"
+                    muted
+                    loop
+                    playsinline
+                    preload="none"
+                    aria-hidden="true"
+                  ></video>
+                </div>
+                <div class="p-5">
+                  <h3 class="font-display text-xl font-bold tracking-tight">GIF</h3>
+                  <p class="mt-1.5 text-sm leading-relaxed text-zinc-400">
+                    Pick an area and go. It stops itself at the length you set.
+                  </p>
+                </div>
+              </article>
+            </div>
+          </div>
+          <p class="mt-6 text-xs leading-relaxed text-zinc-500">
+            Film frames from
+            <a href="https://studio.blender.org/projects/charge/" class="text-link">Charge</a>,
+            (CC) Blender Foundation | studio.blender.org, licensed
+            <a href="https://creativecommons.org/licenses/by/4.0/" class="text-link">CC BY 4.0</a>,
+            cropped to 16:9.
+          </p>
+        </div>
+      </section>
+
+      <!-- Native -->
+      <section class="border-t border-zinc-800/80">
+        <div class="mx-auto w-full max-w-6xl px-6 py-20 sm:py-28 2xl:max-w-7xl">
+          <div class="reveal">
+            <h2 class="font-display text-4xl font-bold tracking-[-0.02em] sm:text-5xl">
+              Built
+              <span class="sel" data-selected
+                >native<span class="sel-corners" aria-hidden="true"></span
+                ><span class="sel-badge" aria-hidden="true"></span></span
+              >.
+            </h2>
+            <p class="mt-5 max-w-xl text-lg leading-relaxed text-zinc-400">
+              Rust, with its own capture engine. No Electron, no FFmpeg.
+            </p>
+          </div>
+          <div class="reveal mt-12" style="--reveal-delay: 0.1s">
+            <ul class="grid gap-8 sm:grid-cols-2 lg:grid-cols-4">
+              <li class="border-t border-zinc-800 pt-4">
+                <h3 class="font-semibold">Survives crashes</h3>
+                <p class="mt-1.5 text-sm leading-relaxed text-zinc-400">
+                  If Flinch stops mid-recording, even in a power cut, the next launch saves what it
+                  got.
+                </p>
+              </li>
+              <li class="border-t border-zinc-800 pt-4">
+                <h3 class="font-semibold">Light enough to forget</h3>
+                <p class="mt-1.5 text-sm leading-relaxed text-zinc-400">
+                  Leave it recording while you play. You won’t notice it’s there.
+                </p>
+              </li>
+              <li class="border-t border-zinc-800 pt-4">
+                <h3 class="font-semibold">HDR support</h3>
+                <p class="mt-1.5 text-sm leading-relaxed text-zinc-400">Works on HDR screens too.</p>
+              </li>
+              <li class="border-t border-zinc-800 pt-4">
+                <h3 class="font-semibold">Privacy first</h3>
+                <p class="mt-1.5 text-sm leading-relaxed text-zinc-400">
+                  No account, no analytics, no tracking.
+                </p>
+              </li>
+            </ul>
+          </div>
+        </div>
+      </section>
+
+      <!-- Settings -->
+      <section class="overflow-hidden border-t border-zinc-800/80 bg-[#0c0c0d]">
+        <div
+          class="mx-auto grid w-full max-w-6xl items-center gap-12 px-6 py-20 sm:py-28 lg:grid-cols-[0.8fr_1.2fr] lg:gap-16 2xl:max-w-7xl"
+        >
+          <div class="reveal">
+            <h2 class="font-display text-4xl font-bold tracking-[-0.02em] sm:text-5xl">
+              Set it up
+              <span class="sel" data-selected
+                >once<span class="sel-corners" aria-hidden="true"></span
+                ><span class="sel-badge" aria-hidden="true"></span></span
+              >.
+            </h2>
+            <p class="mt-5 max-w-md text-lg leading-relaxed text-zinc-400">
+              One small settings window. Press Ctrl+F to find anything.
+            </p>
+          </div>
+          <div class="reveal" style="--reveal-delay: 0.1s">
+            <div class="stack">
+              <div class="stack-card stack-back">
+                <img
+                  src="screenshots/settings/notifications.png"
+                  alt="Flinch settings on the Notifications page."
+                  width="640"
+                  height="640"
+                  loading="lazy"
+                  decoding="async"
+                  class="block h-auto w-full"
+                />
+              </div>
+              <div class="stack-card stack-middle">
+                <img
+                  src="screenshots/settings/video.png"
+                  alt="Flinch settings on the Videos page."
+                  width="640"
+                  height="640"
+                  loading="lazy"
+                  decoding="async"
+                  class="block h-auto w-full"
+                />
+              </div>
+              <div class="stack-card stack-front">
+                <img
+                  src="screenshots/settings/screenshots.png"
+                  alt="Flinch settings on the Screenshots page."
+                  width="640"
+                  height="640"
+                  loading="lazy"
+                  decoding="async"
+                  class="block h-auto w-full"
+                />
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Download -->
+      <section
+        id="download"
+        class="scroll-mt-8 overflow-hidden border-t-2 border-[var(--red)] bg-[#0c0c0d]"
+      >
+        <div
+          class="reveal mx-auto flex max-w-4xl flex-col items-center gap-8 px-6 py-20 text-center sm:py-28 2xl:max-w-5xl"
+        >
+          <h2 class="ready-title" aria-label="Ready to capture your best play." data-ready>
+            <span class="block">Ready to capture your</span>
+            <span class="ready-word" aria-hidden="true">clip.</span>
+          </h2>
+          <div class="inline-flex flex-wrap items-start justify-center gap-4">
+            <div class="inline-flex flex-col items-center gap-2" data-installer hidden>
+              <a
+                href="https://github.com/Vulptik/flinch/releases/latest"
+                data-installer-link
+                class="inline-flex h-[55px] w-[200px] items-center gap-3 rounded-md border border-zinc-600 bg-[#1f1f22] px-4 text-left transition-colors hover:border-zinc-400"
+              >
+                <img src="brand-logo.svg" alt="" width="30" height="30" />
+                <span class="leading-tight">
+                  <span class="block text-[11px] text-zinc-300">Download the</span>
+                  <span class="block text-lg font-semibold text-white">Installer</span>
+                </span>
+              </a>
+              <span class="text-xs text-zinc-400" data-installer-size></span>
+              <a href="https://github.com/Vulptik/flinch/releases" class="text-link text-xs text-zinc-400"
+                >All installer versions</a
+              >
+            </div>
+            <div class="inline-flex flex-col items-center gap-2">
+              <a
+                href="https://apps.microsoft.com/detail/9MVHXWLW9N69"
+                target="_blank"
+                rel="noopener noreferrer"
+                aria-label="Get Flinch on Microsoft Store (opens in a new tab)"
+                data-store
+                class="inline-flex rounded-md transition-opacity hover:opacity-80"
+              >
+                <img
+                  src="https://get.microsoft.com/images/en-us%20dark.svg"
+                  alt="Get it from Microsoft"
+                  width="161"
+                  height="44"
+                  loading="lazy"
+                  class="h-auto w-[200px]"
+                />
+              </a>
+              <a
+                href="https://apps.microsoft.com/detail/9MVHXWLW9N69"
+                target="_blank"
+                rel="noopener noreferrer"
+                aria-label="View Flinch in your browser (opens in a new tab)"
+                data-store-browser
+                hidden
+                class="text-link text-xs text-zinc-400"
+                >View in browser</a
+              >
+            </div>
+          </div>
+          <!-- Resolves to the Store listing while it's the only winget match for "flinch". If
+               another package ever matches, switch to
+               "winget install --id 9MVHXWLW9N69 --source msstore", which can't be ambiguous. -->
+          <p
+            class="flex flex-wrap items-center justify-center gap-x-3 gap-y-1 text-xs text-zinc-400"
+          >
+            <span>Or with winget</span>
+            <code
+              class="select-all rounded border border-zinc-700 bg-[#1f1f22] px-2 py-1 font-mono text-zinc-300"
+              >winget install flinch</code
+            >
+            <button
+              type="button"
+              data-copy="winget install flinch"
+              aria-label="Copy winget command"
+              class="text-link cursor-pointer text-zinc-300"
+            >
+              <span aria-live="polite">Copy</span>
+            </button>
+          </p>
+          <div class="max-w-xl space-y-2 text-xs leading-relaxed text-zinc-400" data-installer hidden>
+            <p>
+              <span class="block">The Microsoft Store version is signed and updates automatically.</span>
+              <span class="block"
+                >Windows may warn about the direct installer because it isn’t code-signed.</span
+              >
+            </p>
+            <p
+              class="flex flex-wrap items-center justify-center gap-x-3 gap-y-1"
+              data-installer-hash
+              hidden
+            >
+              <span>SHA-256</span>
+              <code class="font-mono text-zinc-300" data-installer-hash-short></code>
+              <button
+                type="button"
+                data-copy=""
+                aria-label="Copy SHA-256 checksum"
+                class="text-link cursor-pointer text-zinc-300"
+              >
+                <span aria-live="polite">Copy</span>
+              </button>
+            </p>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <footer class="border-t border-zinc-800 bg-[#0c0c0d]">
+      <div class="mx-auto max-w-6xl px-6 py-8 xl:max-w-7xl 2xl:max-w-[1600px] 2xl:px-10">
+        <div class="flex flex-col gap-5 sm:flex-row sm:items-center sm:justify-between">
+          <div class="flex items-center gap-5">
+            <a
+              href="./"
+              class="nav-link flex items-center gap-2.5 text-sm font-semibold text-zinc-200"
+            >
+              <img src="brand-logo.svg" alt="" width="22" height="22" />
+              Flinch
+            </a>
+            <a
+              href="https://slint.dev/"
+              class="shrink-0 opacity-80 transition-opacity hover:opacity-100"
+            >
+              <img src="made-with-slint.svg" alt="Made with Slint" class="h-10 w-auto" />
+            </a>
+          </div>
+          <div class="flex flex-wrap items-center gap-x-6 gap-y-3 text-xs">
+            <a
+              href="https://github.com/Vulptik/flinch/issues/new?template=feature_request.yml"
+              class="nav-link text-zinc-200"
+              >Feedback</a
+            >
+            <a
+              href="https://github.com/Vulptik/flinch/issues/new?template=bug_report.yml"
+              class="nav-link text-zinc-200"
+              >Report a bug</a
+            >
+            <a href="https://github.com/Vulptik/flinch" class="nav-link text-zinc-200">GitHub</a>
+            <a href="privacy/" class="nav-link text-zinc-200">Privacy Policy</a>
+          </div>
+        </div>
+        <div
+          class="mt-6 flex flex-col gap-3 border-t border-zinc-800/60 pt-4 text-xs leading-relaxed text-zinc-400 sm:flex-row sm:items-baseline sm:justify-between sm:gap-8"
+        >
+          <p>© 2026 Vulptik. No cookies or tracking.</p>
+          <p class="shrink-0">
+            by
+            <a
+              href="https://vulptik.dev"
+              target="_blank"
+              rel="noopener noreferrer"
+              class="nav-link text-zinc-200"
+              >Vulptik</a
+            >
+          </p>
+        </div>
+      </div>
+    </footer>
+  </body>
+</html>

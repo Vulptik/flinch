@@ -12,8 +12,8 @@ fork for the official app.
 - Saying truthfully that your project is based on or forked from Flinch, for example
   "MyCapture, a fork of Flinch".
 - Writing about, reviewing, teaching or linking to Flinch by name.
-- Sharing unmodified official builds from the Microsoft Store, https://flinch.vulptik.dev or this
-  repository's GitHub Releases, under their original name.
+- Sharing unmodified official builds from the Microsoft Store or this repository's GitHub
+  Releases, under their original name.
 - Building and running modified versions for your own private use.
 
 ## Not allowed without written permission

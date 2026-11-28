@@ -141,7 +141,7 @@ impl History {
         "Cannot commit an empty drawing"
       );
       ensure!(
-        matches!(after.width, 3 | 6 | 10),
+        crate::screenshot::annotations::valid_width(after.tool, after.width),
         "Invalid drawing stroke width"
       );
       ensure!(

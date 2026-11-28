@@ -4,7 +4,7 @@ use super::{AnnotationEditor, COLORS, DrawingLimit};
 use crate::overlay::screenshot::{history, pen};
 use crate::overlay::selection::Rect;
 use crate::overlay::selection_core::SelectionControllerState;
-use crate::screenshot::annotations::{Annotation, Label, Tool, text_data};
+use crate::screenshot::annotations::{Annotation, Label, Tool, WIDTHS, text_data};
 
 impl AnnotationEditor {
   pub(super) fn refresh_nodes(&mut self) {
@@ -37,7 +37,10 @@ impl AnnotationEditor {
       .iter()
       .find(|drawing| Some(drawing.id) == self.selected)
     {
-      self.width = drawing.width;
+      // A highlighter snapped to text keeps its own width; the picker keeps the chosen one.
+      if WIDTHS.contains(&drawing.width) {
+        self.width = drawing.width;
+      }
       if let Some(Label::Text(data)) = &drawing.label {
         self.text_size = data.size;
         self.text_appearance = data.appearance;
@@ -343,6 +346,15 @@ impl AnnotationEditor {
   }
 
   pub(super) fn edit_selected_style(&mut self) {
+    self.restyle_selected(false);
+  }
+
+  /// The size picker's choice applies to the selected drawing, a snapped highlighter band too.
+  pub(super) fn edit_selected_width(&mut self) {
+    self.restyle_selected(true);
+  }
+
+  fn restyle_selected(&mut self, width_chosen: bool) {
     if self.text_edit.is_some() {
       return;
     }
@@ -353,7 +365,12 @@ impl AnnotationEditor {
     {
       let before = self.annotations[index].clone();
       let after = Annotation {
-        width: self.width,
+        // Only a size pick changes the width, so a band snapped to text keeps its height.
+        width: if width_chosen {
+          self.width
+        } else {
+          before.width
+        },
         color: COLORS[self.color],
         ..before.clone()
       };
@@ -568,7 +585,22 @@ impl AnnotationEditor {
         rect,
       );
     }
-    if draft.tool.freehand() {
+    if draft.tool == Tool::Highlighter
+      && controller.modifiers.shift
+      && let Some(&start) = draft.points.first()
+    {
+      // Shift draws a straight highlighter stroke, level or upright, whichever is nearer.
+      let end = if (point.0 - start.0).abs() >= (point.1 - start.1).abs() {
+        (point.0, start.1)
+      } else {
+        (start.0, point.1)
+      };
+      draft.points = if end == start {
+        vec![start]
+      } else {
+        vec![start, end]
+      };
+    } else if draft.tool.freehand() {
       if !pen::append(&mut draft.points, point, &mut self.pen_compactions) {
         if !matches!(self.limited, Some(DrawingLimit::Stroke)) {
           tracing::warn!("Screenshot annotation point limit reached after bounded compaction");

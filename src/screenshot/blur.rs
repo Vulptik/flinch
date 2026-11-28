@@ -4,7 +4,10 @@
 
 use super::annotations::{Annotation, Tool};
 use crate::overlay::Selection;
-pub(crate) use flinch_blur::{Layer, Patch, SOFT_EDGE};
+use flinch_blur::Order;
+#[cfg(test)]
+pub(crate) use flinch_blur::Patch;
+pub(crate) use flinch_blur::{Layer, SOFT_EDGE};
 
 /// The region a blur drawing covers; other drawings have none.
 fn region(annotation: &Annotation) -> Option<flinch_blur::Region> {
@@ -18,6 +21,8 @@ fn region(annotation: &Annotation) -> Option<flinch_blur::Region> {
   })
 }
 
+/// One region's whole patch, soft edge in alpha; painting goes through `apply` and the layers.
+#[cfg(test)]
 pub(crate) fn patch(
   source: &[u8],
   source_width: u32,
@@ -40,20 +45,20 @@ pub(crate) fn apply(
   if crop.len() != crop_width as usize * crop_height as usize * 4 {
     return;
   }
-  for patch in annotations
-    .iter()
-    .filter_map(|drawing| patch(source, source_width, source_height, drawing))
-  {
-    flinch_blur::blend(
+  for region in annotations.iter().filter_map(region) {
+    flinch_blur::paint(
       crop,
       (selection.x as i32, selection.y as i32),
       crop_width,
-      &patch,
+      Order::Rgba,
+      (source, source_width, source_height),
+      region,
     );
   }
 }
 
-/// Builds the smallest preview layer holding every blur region inside `clip`.
+/// Builds the smallest layer holding every blur region inside `clip`, in RGBA.
+#[cfg(test)]
 pub(crate) fn layer<'a>(
   source: &[u8],
   source_width: u32,
@@ -67,6 +72,25 @@ pub(crate) fn layer<'a>(
     source_height,
     drawings.filter_map(region),
     clip,
+    Order::Rgba,
+  )
+}
+
+/// The same layer in the opaque BGRA the overlay's GDI device takes.
+pub(crate) fn preview_layer<'a>(
+  source: &[u8],
+  source_width: u32,
+  source_height: u32,
+  drawings: impl Iterator<Item = &'a Annotation>,
+  clip: (i32, i32, i32, i32),
+) -> Option<Layer> {
+  flinch_blur::layer(
+    source,
+    source_width,
+    source_height,
+    drawings.filter_map(region),
+    clip,
+    Order::OpaqueBgra,
   )
 }
 
@@ -202,7 +226,7 @@ mod tests {
       for x in 32..64 {
         let exported = &crop[((y - 32) * 32 + x - 32) as usize * 4..][..3];
         let shown = ((y - preview.top) * preview.width + x - preview.left) as usize * 4;
-        assert_eq!(exported, &preview.rgba[shown..shown + 3], "{x},{y}");
+        assert_eq!(exported, &preview.pixels[shown..shown + 3], "{x},{y}");
       }
     }
   }
@@ -226,7 +250,7 @@ mod tests {
     .expect("layer");
     let pixel = |layer: &Layer, x: i32, y: i32| {
       let at = ((y - layer.top) * layer.width + x - layer.left) as usize * 4;
-      layer.rgba[at]
+      layer.pixels[at]
     };
     // Inside the first region and the second's soft edge: still blur, never stripes.
     let (a, b) = (pixel(&both, 98, 50), pixel(&both, 99, 50));
@@ -241,7 +265,7 @@ mod tests {
     let clipped = layer(&source, 64, 64, std::iter::once(&region), (0, 0, 32, 200)).expect("layer");
     assert_eq!((clipped.left, clipped.top), (0, 0));
     assert_eq!((clipped.width, clipped.height), (32, 64));
-    assert_eq!(clipped.rgba.len(), 32 * 64 * 4);
+    assert_eq!(clipped.pixels.len(), 32 * 64 * 4);
     assert!(layer(&source, 64, 64, std::iter::once(&region), (70, 70, 90, 90)).is_none());
     assert!(layer(&source, 64, 64, std::iter::empty(), (0, 0, 64, 64)).is_none());
   }

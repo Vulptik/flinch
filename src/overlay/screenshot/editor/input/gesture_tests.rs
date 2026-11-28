@@ -700,3 +700,123 @@ fn pointer_popovers_apply_styles_dismiss_without_drawing_and_failed_grip_capture
     "failed capture is not owned"
   )));
 }
+
+#[test]
+fn the_redact_button_covers_all_text_and_shift_click_only_sensitive_text() {
+  use crate::overlay::screenshot::editor::redact::Mode;
+  let window = Window::new();
+  let mut state = controller();
+  let mut editor = AnnotationEditor::new("en".into()).with_frozen_pixels(
+    crate::overlay::screenshot::editor::FrozenPixels {
+      rgba: std::sync::Arc::new(vec![255; 1000 * 800 * 4]),
+      width: 1000,
+      height: 800,
+    },
+  );
+  editor.monitors.clear();
+  editor.tool = Tool::Blur;
+  action(&mut editor, &mut state, window.hwnd, 11);
+  assert_eq!(editor.redaction.waiting_for(), Some(Mode::All));
+  editor.redaction.cancel();
+  state.modifiers.shift = true;
+  action(&mut editor, &mut state, window.hwnd, 11);
+  assert_eq!(editor.redaction.waiting_for(), Some(Mode::Sensitive));
+  state.modifiers.shift = false;
+  editor.redaction.cancel();
+}
+
+#[test]
+fn highlighter_strokes_along_text_snap_shift_draws_straight_and_alt_keeps_freehand() {
+  let image = image::load_from_memory(include_bytes!(
+    "../../../../../tests/fixtures/ocr/en-hotkeys.png"
+  ))
+  .expect("fixture")
+  .to_rgba8();
+  let (width, height) = image.dimensions();
+  let window = Window::new();
+  let mut state = SelectionControllerState::new(width, height, 0, 0);
+  state.interaction = SelectionInteraction::Confirmed {
+    rect: Rect {
+      x: 0.,
+      y: 0.,
+      w: width as f64,
+      h: height as f64,
+    },
+    from_snap: false,
+    moving: None,
+    resizing: None,
+  };
+  let mut editor = AnnotationEditor::new("en".into()).with_frozen_pixels(
+    crate::overlay::screenshot::editor::FrozenPixels {
+      rgba: std::sync::Arc::new(image.as_raw().clone()),
+      width,
+      height,
+    },
+  );
+  editor.monitors.clear();
+  let chosen = editor.width;
+  // H starts finding the crop's lines in the background.
+  assert!(editor.keydown(&state, window.hwnd, 0x48));
+  assert_eq!(editor.tool, Tool::Highlighter);
+  let crop = editor.redaction_crop(&state).expect("crop");
+  let started = std::time::Instant::now();
+  while editor.redaction.lines_in(crop).is_none() {
+    assert!(started.elapsed() < std::time::Duration::from_secs(60));
+    std::thread::sleep(std::time::Duration::from_millis(10));
+  }
+  let lines = editor.redaction.lines_in(crop).expect("lines");
+  let line = lines
+    .iter()
+    .filter(|line| line.bottom - line.top <= 40)
+    .max_by_key(|line| line.right - line.left)
+    .copied()
+    .expect("a level line");
+  assert!(line.right - line.left >= 60, "{line:?}");
+  let middle = (line.top + line.bottom) / 2;
+  let drag =
+    |editor: &mut AnnotationEditor, state: &mut SelectionControllerState, path: &[(i32, i32)]| {
+      state.cursor_pos = (path[0].0 as f64, path[0].1 as f64);
+      assert!(editor.pointer_down_with(state, window.hwnd, |_| true));
+      for &(x, y) in &path[1..] {
+        assert!(editor.pointer_move(state, window.hwnd, position(x, y)));
+      }
+      assert!(editor.pointer_up_with(state, window.hwnd, || Ok(())));
+      editor.annotations.last().expect("stroke").clone()
+    };
+  let along = [
+    (line.left + 4, middle + 2),
+    ((line.left + line.right) / 2, middle - 2),
+    (line.right - 4, middle + 1),
+  ];
+  let band = drag(&mut editor, &mut state, &along);
+  let height = line.bottom - line.top;
+  assert_eq!(band.points.len(), 2, "{band:?}");
+  assert_eq!(band.points[0].1, band.points[1].1, "level");
+  assert_eq!(band.points[0].1, middle);
+  assert_eq!(band.width, (height + 2) / 3);
+  assert!(band.stroke_width() >= height);
+  // Selecting the band keeps the size picker's own width for the next drawing.
+  assert_eq!(editor.selected, Some(band.id));
+  assert_eq!(editor.width, chosen);
+
+  // Alt keeps the hand-drawn stroke; the band goes first, or pressing on it would move it.
+  editor.undo();
+  editor.selected = None;
+  state.modifiers.alt = true;
+  let free = drag(&mut editor, &mut state, &along);
+  state.modifiers.alt = false;
+  assert!(free.points.len() > 2);
+  assert_eq!(free.width, chosen);
+
+  // Shift draws a straight stroke, level or upright, wherever it goes; with Alt it stays
+  // where it was drawn even across text (without Alt, a straight stroke along text snaps too).
+  editor.selected = None;
+  state.modifiers.shift = true;
+  state.modifiers.alt = true;
+  let straight = drag(&mut editor, &mut state, &[(20, 20), (60, 28), (140, 31)]);
+  assert_eq!(straight.points, [(20, 20), (140, 20)]);
+  let upright = drag(&mut editor, &mut state, &[(30, 30), (36, 90), (33, 160)]);
+  assert_eq!(upright.points, [(30, 30), (30, 160)]);
+  state.modifiers.shift = false;
+  state.modifiers.alt = false;
+}

@@ -337,6 +337,205 @@ fn redact_all_text_covers_real_interface_text_from_a_background_job() {
   assert!(!editor.annotations.is_empty());
 }
 
+/// Dark text on white, one label per row, and where each row's text starts and its label ends.
+fn rendered(rows: &[(&str, &str)]) -> (image::RgbaImage, Vec<(i32, i32, i32)>) {
+  use crate::overlay::chrome::{Renderer, Scene, TextStyle};
+  use crate::overlay::gdi::bitmap::ScreenshotBitmap;
+  use windows::Win32::Foundation::RECT;
+  let style = TextStyle {
+    size: 26.0,
+    semibold: false,
+    leading: false,
+  };
+  let (width, row_height, left) = (900, 60, 30);
+  let height = row_height * rows.len() as i32;
+  let mut renderer = Renderer::default();
+  let mut scene = Scene::default();
+  let mut places = Vec::new();
+  for (row, (label, value)) in rows.iter().enumerate() {
+    let top = row as i32 * row_height + 12;
+    let text = format!("{label}{value}");
+    // Chrome text is centered in its rectangle, so the rectangle hugs the text.
+    let text_width = renderer.measure_text(&text, style).expect("measure").ceil() as i32;
+    scene
+      .styled_text(
+        RECT {
+          left,
+          top,
+          right: left + text_width,
+          bottom: top + 40,
+        },
+        &text,
+        style,
+        [20, 20, 24],
+      )
+      .expect("text");
+    let label_end = left + renderer.measure_text(label, style).expect("measure") as i32;
+    places.push((top, left, label_end));
+  }
+  let mut bitmap = ScreenshotBitmap::from_rgba(
+    &[255, 255, 255, 255].repeat((width * height) as usize),
+    width as u32,
+    height as u32,
+  )
+  .expect("bitmap");
+  renderer
+    .render(
+      bitmap.dc,
+      RECT {
+        left: 0,
+        top: 0,
+        right: width,
+        bottom: height,
+      },
+      &scene,
+    )
+    .expect("render");
+  let rgba = bitmap.to_rgba().expect("pixels");
+  (
+    image::RgbaImage::from_raw(width as u32, height as u32, rgba).expect("image"),
+    places,
+  )
+}
+
+/// Waits for the sensitive-text job, then delivers its message as the overlay thread would.
+fn deliver_sensitive(
+  editor: &mut AnnotationEditor,
+  controller: &SelectionControllerState,
+  hwnd: HWND,
+) {
+  let started = Instant::now();
+  while editor.redaction.outcome(Mode::Sensitive).is_none() {
+    assert!(
+      started.elapsed() < Duration::from_secs(60),
+      "reading never finished"
+    );
+    std::thread::sleep(Duration::from_millis(10));
+  }
+  let id = editor.redaction.sensitive.as_ref().expect("job").id;
+  editor.redaction_ready(controller, hwnd, id);
+}
+
+#[test]
+fn sensitive_redaction_covers_only_the_matches_and_keeps_labels_readable() {
+  let rows = [
+    ("Email: ", "jane.doe@example.com"),
+    ("Phone: ", "+33 6 12 34 56 78"),
+    ("Server ", "192.168.10.24"),
+    ("", "Capture and Edit"),
+  ];
+  let (image, places) = rendered(&rows);
+  let window = Hidden::new();
+  let rect = Rect {
+    x: 0.0,
+    y: 0.0,
+    w: image.width() as f64,
+    h: image.height() as f64,
+  };
+  let controller = confirmed(rect, image.width() as i32, image.height() as i32);
+  let mut editor = editor_over(&image);
+  editor.tool = Tool::Blur;
+  editor.redact_sensitive_text(&controller, window.0);
+  assert!(editor.redaction.busy(), "waits for the background job");
+  deliver_sensitive(&mut editor, &controller, window.0);
+  assert!(!editor.redaction.busy());
+  assert!(editor.annotations.iter().all(|a| a.tool == Tool::Blur));
+  let covers: Vec<Bounds> = editor.annotations.iter().filter_map(blur_bounds).collect();
+  let in_row = |top: i32| {
+    covers
+      .iter()
+      .filter(move |cover| cover[1] < top + 40 && cover[3] > top)
+      .copied()
+      .collect::<Vec<_>>()
+  };
+  for ((label, value), (top, left, label_end)) in rows.iter().zip(&places) {
+    let found = in_row(*top);
+    if label.is_empty() {
+      assert!(found.is_empty(), "{value} was covered: {found:?}");
+      continue;
+    }
+    assert_eq!(found.len(), 1, "{label}{value}: {found:?}");
+    let cover = found[0];
+    // The value is covered; the label in front of it stays readable.
+    assert!(cover[0] > left + 10, "{label} hidden by {cover:?}");
+    assert!(
+      cover[0] <= label_end + 4,
+      "{value} starts uncovered: {cover:?}"
+    );
+    assert!(
+      cover[2] >= label_end + 120,
+      "{value} ends uncovered: {cover:?}"
+    );
+  }
+
+  // Every-line redaction is a separate job on the same crop, and it covers the plain row too.
+  editor.undo();
+  assert!(editor.annotations.is_empty());
+  editor.redact_all_text(&controller, window.0);
+  deliver(&mut editor, &controller, window.0);
+  let plain = places[3].0;
+  assert!(
+    editor
+      .annotations
+      .iter()
+      .filter_map(blur_bounds)
+      .any(|cover| cover[1] < plain + 40 && cover[3] > plain),
+    "every-line redaction skipped the plain row"
+  );
+}
+
+#[test]
+fn sensitive_redaction_reports_when_nothing_matches() {
+  let (image, _) = rendered(&[("", "Capture and Edit"), ("", "Set shortcut")]);
+  let window = Hidden::new();
+  let rect = Rect {
+    x: 0.0,
+    y: 0.0,
+    w: image.width() as f64,
+    h: image.height() as f64,
+  };
+  let controller = confirmed(rect, image.width() as i32, image.height() as i32);
+  let mut editor = editor_over(&image);
+  editor.redact_sensitive_text(&controller, window.0);
+  deliver_sensitive(&mut editor, &controller, window.0);
+  assert!(editor.annotations.is_empty());
+  assert_eq!(
+    editor.redact_notice,
+    Some("annotation_error_redact_none_sensitive")
+  );
+  // Esc while reading cancels only what is waiting.
+  editor.redact_notice = None;
+  let other = Rect {
+    w: rect.w / 2.0,
+    ..rect
+  };
+  let half = confirmed(other, image.width() as i32, image.height() as i32);
+  editor.redact_sensitive_text(&half, window.0);
+  assert!(editor.redaction.busy());
+  editor.redaction.cancel();
+  assert!(!editor.redaction.busy());
+  assert!(editor.redaction.sensitive.is_none());
+}
+
+#[test]
+fn sensitive_detection_reports_crops_outside_the_capture_and_stops_when_cancelled() {
+  let limits = OcrLimits {
+    cancel: Arc::new(AtomicBool::new(false)),
+    deadline: Instant::now() + DEADLINE,
+  };
+  let pixels = vec![255u8; 8 * 8 * 4];
+  assert_eq!(
+    detect_sensitive(&pixels, 8, [0, 0, 16, 8], &limits),
+    Some(Err(Failure::Failed))
+  );
+  assert_eq!(
+    detect_sensitive(&pixels, 8, [0, 0, 8, 8], &limits),
+    Some(Ok(Vec::new()))
+  );
+  limits.cancel.store(true, Ordering::Release);
+  assert_eq!(detect_sensitive(&pixels, 8, [0, 0, 8, 8], &limits), None);
+}
+
 #[test]
 fn a_new_crop_restarts_detection_and_cancelling_adds_nothing() {
   let image = image::load_from_memory(include_bytes!(
@@ -411,7 +610,8 @@ fn detection_reports_images_too_large_and_crops_outside_the_capture() {
   assert_eq!(detect(&pixels, 8, [0, 0, 8, 8], &limits), None);
 }
 
-/// Detection time for a small and a 2560×1440 selection; run on demand with `--ignored`.
+/// Every-line and sensitive-text time for a small and a 2560×1440 selection; run on demand
+/// with `--ignored`.
 #[test]
 #[ignore = "timing measurement"]
 fn redaction_detection_timing() {
@@ -427,10 +627,13 @@ fn redaction_detection_timing() {
     }
   }
   let small = image::imageops::crop_imm(&image, 0, 0, 640, 200).to_image();
-  for (name, picture) in [
-    ("640x200", &small),
-    ("fixture", &image),
-    ("2560x1440", &screen),
+  for (name, picture, sensitive) in [
+    ("640x200", &small, false),
+    ("fixture", &image, false),
+    ("2560x1440", &screen, false),
+    ("640x200 sensitive", &small, true),
+    ("fixture sensitive", &image, true),
+    ("2560x1440 sensitive", &screen, true),
   ] {
     let mut times = Vec::new();
     let mut found = 0;
@@ -441,7 +644,7 @@ fn redaction_detection_timing() {
       };
       let started = Instant::now();
       let (width, height) = picture.dimensions();
-      found = detect(
+      found = (if sensitive { detect_sensitive } else { detect })(
         picture.as_raw(),
         width,
         [0, 0, width as i32, height as i32],
@@ -453,7 +656,7 @@ fn redaction_detection_timing() {
     }
     times.sort_by(f64::total_cmp);
     println!(
-      "{name}: {found} lines, median {:.1} ms, min {:.1} ms",
+      "{name}: {found} covers, median {:.1} ms, min {:.1} ms",
       times[2], times[0]
     );
   }
