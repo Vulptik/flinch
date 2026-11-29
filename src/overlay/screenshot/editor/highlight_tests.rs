@@ -36,6 +36,43 @@ fn the_nearest_line_wins_and_short_texts_become_one_dot() {
 }
 
 #[test]
+fn bands_on_overlapping_lines_meet_without_stacking() {
+  // Detected boxes reaching 5 px into each other, as tall glyphs and parentheses make them.
+  let above = [100, 30, 400, 55];
+  let below = [100, 75, 400, 100];
+  let lines = [above, LINE, below];
+  let band = |stroke: &[(i32, i32)]| {
+    let (points, width) = snap(stroke, &lines).expect("snapped");
+    let half = width * HIGHLIGHTER_SCALE;
+    (points[0].1 * 2 - half, points[0].1 * 2 + half)
+  };
+  // Edges in half pixels, so odd heights are exact.
+  let (top_a, bottom_a) = band(&[(130, 42), (380, 43)]);
+  let (top_l, bottom_l) = band(&[(130, 66), (380, 64)]);
+  let (top_b, bottom_b) = band(&[(130, 88), (380, 87)]);
+  assert!(
+    bottom_a <= top_l,
+    "above and middle overlap: {bottom_a} > {top_l}"
+  );
+  assert!(
+    bottom_l <= top_b,
+    "middle and below overlap: {bottom_l} > {top_b}"
+  );
+  // They still cover nearly all of each line between the midpoints of the overlaps.
+  assert!(top_l <= 53 * 2 + 2 * HIGHLIGHTER_SCALE && bottom_l >= 77 * 2 - 2 * HIGHLIGHTER_SCALE);
+  assert!(
+    top_a <= 31 * 2 && bottom_b >= 99 * 2,
+    "outer edges stay free"
+  );
+  // A neighbour beside the stroke, not above or below it, leaves the band alone.
+  let aside = [500, 30, 700, 60];
+  assert_eq!(
+    snap(&[(130, 66), (380, 64)], &[LINE, aside]),
+    snap(&[(130, 66), (380, 64)], &[LINE])
+  );
+}
+
+#[test]
 fn strokes_that_are_not_along_text_stay_freehand() {
   // A circle around a word wanders beyond the line's height.
   let circle = [
@@ -116,21 +153,28 @@ fn only_highlighters_take_widths_beyond_the_picker() {
 
 /// Exports a capture with hand-drawn strokes snapped to its text, through the production export.
 /// `FLINCH_HIGHLIGHT_PREVIEW_OUTPUT=<dir> cargo test --lib snapped_band_preview -- --ignored`
+/// `FLINCH_HIGHLIGHT_PREVIEW_INPUT=<png>` highlights every line of another capture instead, to
+/// check bands on dense text.
 #[test]
 #[ignore = "exports a snapped highlighter preview"]
 fn snapped_band_preview() {
   use crate::screenshot::annotations::Annotation;
   let output =
     std::env::var_os("FLINCH_HIGHLIGHT_PREVIEW_OUTPUT").expect("preview output directory");
-  let image = image::load_from_memory(include_bytes!(
-    "../../../../tests/fixtures/ocr/en-hotkeys.png"
-  ))
-  .expect("fixture")
+  let input = std::env::var_os("FLINCH_HIGHLIGHT_PREVIEW_INPUT");
+  let image = match &input {
+    Some(path) => image::open(path).expect("input"),
+    None => image::load_from_memory(include_bytes!(
+      "../../../../tests/fixtures/ocr/en-hotkeys.png"
+    ))
+    .expect("fixture"),
+  }
   .to_rgba8();
   let (width, height) = image.dimensions();
   let limits = crate::ocr::OcrLimits {
     cancel: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
     deadline: std::time::Instant::now() + std::time::Duration::from_secs(60),
+    text_scale: 1.0,
   };
   let lines: Vec<Bounds> = crate::ocr::detect_lines(image.as_raw(), width, height, &limits)
     .expect("lines")
@@ -140,7 +184,7 @@ fn snapped_band_preview() {
   let drawings: Vec<Annotation> = lines
     .iter()
     .filter(|line| line[3] - line[1] <= 40 && line[2] - line[0] >= 40)
-    .take(6)
+    .take(if input.is_some() { usize::MAX } else { 6 })
     .enumerate()
     .filter_map(|(index, line)| {
       let middle = (line[1] + line[3]) / 2;

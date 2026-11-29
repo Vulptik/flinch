@@ -104,6 +104,7 @@ async fn read_capture(capture: CaptureResult, cancel: Arc<AtomicBool>) -> Option
   let limits = OcrLimits {
     cancel,
     deadline: Instant::now() + TIME_LIMIT,
+    text_scale: capture.text_scale,
   };
   read(capture.rgba, capture.width, capture.height, limits).await
 }
@@ -156,6 +157,7 @@ mod tests {
     OcrLimits {
       cancel: Arc::new(AtomicBool::new(cancelled)),
       deadline: Instant::now() + time,
+      text_scale: 1.0,
     }
   }
 
@@ -202,6 +204,7 @@ mod tests {
       quality: 100,
       source_app: None,
       pin: None,
+      text_scale: 1.0,
     }
   }
 

@@ -34,6 +34,7 @@ fn render_copy_text_panel() {
     let limits = crate::ocr::OcrLimits {
       cancel: Arc::new(AtomicBool::new(false)),
       deadline: std::time::Instant::now() + Duration::from_secs(60),
+      text_scale: 1.0,
     };
     let text = crate::ocr::recognize(capture.as_raw(), width, height, &limits).expect("recognize");
     assert!(!text.trim().is_empty(), "the capture must contain text");

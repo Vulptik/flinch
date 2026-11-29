@@ -468,11 +468,11 @@
     for (const link of document.querySelectorAll("[data-store-browser]")) link.hidden = false;
   }
 
-  // The direct installer appears only once the latest GitHub release carries one. Until then,
-  // or when GitHub can't be reached, the Store stays the download.
-  if (document.querySelector("[data-installer]")) void showLatestInstaller();
+  // The Installer button always opens GitHub Releases. Once the latest release carries an
+  // installer, its size, checksum and version are added; until then the button stands alone.
+  if (document.querySelector("[data-installer-size]")) void describeLatestInstaller();
 
-  async function showLatestInstaller() {
+  async function describeLatestInstaller() {
     let release;
     try {
       const response = await fetch("https://api.github.com/repos/Vulptik/flinch/releases/latest", {
@@ -502,9 +502,6 @@
     const sha256 = /^sha256:[0-9a-f]{64}$/.test(digest) ? digest.slice("sha256:".length) : null;
     const size = `${(installer.size / 1024 / 1024).toFixed(1)} MB, not code-signed`;
 
-    for (const link of document.querySelectorAll("[data-installer-link]")) {
-      link.href = installer.browser_download_url;
-    }
     for (const label of document.querySelectorAll("[data-installer-size]")) {
       label.textContent = size;
     }
@@ -522,6 +519,5 @@
         label.textContent = release.tag_name;
       }
     }
-    for (const slot of document.querySelectorAll("[data-installer]")) slot.hidden = false;
   }
 })();

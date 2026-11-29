@@ -93,6 +93,7 @@ mod tests {
       quality: 100,
       source_app: None,
       pin: None,
+      text_scale: 1.0,
     }
   }
 

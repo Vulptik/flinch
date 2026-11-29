@@ -5,8 +5,12 @@
 //! marks the pixel a selection would start from. During a drag or resize it marks the last
 //! selected pixel at the active edge or corner: right and bottom boundaries are exclusive,
 //! so the marked pixel is the one the capture keeps, not the one past it.
+//!
+//! Like the toolbar, the lens takes the display scaling of the monitor under its focus: every
+//! length and the zoom grow with it, so a 150% monitor shows the same capture pixels at the same
+//! apparent size as a 100% one.
 
-use std::sync::OnceLock;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{COLORREF, RECT};
@@ -25,12 +29,14 @@ use crate::overlay::selection::{Handle, SelectionInteraction};
 use crate::overlay::selection_core::SelectionControllerState;
 use crate::overlay::theme;
 
-/// Odd scales keep the marked pixel exactly centered in the image.
+/// Odd scales keep the marked pixel exactly centered in the image. At 100% display scaling.
 const ZOOM_LEVELS: [i32; 6] = [3, 5, 7, 9, 13, 17];
 const DEFAULT_ZOOM_LEVEL: usize = 1;
 const WHEEL_NOTCH: i32 = 120;
+// Lengths below are physical pixels at 100% display scaling; `Metrics` scales them.
 const IMAGE_SIZE: i32 = 125;
 const PANEL_INSET: i32 = 5;
+#[cfg(test)]
 const LENS_SIZE: i32 = IMAGE_SIZE + PANEL_INSET * 2;
 /// The Color Picker's row under the image: a swatch of the marked pixel and its HEX.
 const SWATCH_ROW: i32 = 20;
@@ -49,6 +55,8 @@ const GRID_MIN_ZOOM: i32 = 5;
 /// Concentric with the panel corner around it.
 const IMAGE_RADIUS: f32 = 9.0;
 const RISE: i32 = 4;
+/// The largest display scaling the lens follows, as for the toolbar.
+const MAX_SCALE: f32 = 5.0;
 const FADE_IN: Duration = Duration::from_millis(140);
 const FADE_OUT: Duration = Duration::from_millis(100);
 const GLIDE: Duration = Duration::from_millis(120);
@@ -57,12 +65,85 @@ const OUTSIDE_COLOR: COLORREF = theme::colorref(theme::SURFACE);
 const CROSSHAIR_COLOR: COLORREF = theme::colorref(theme::ACCENT);
 const CROSSHAIR_OUTLINE: COLORREF = COLORREF(0x0000_0000);
 
+/// The lens's lengths in physical pixels at one display scaling.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Metrics {
+  scale: f32,
+  /// Odd, so every odd zoom centers the marked pixel.
+  image: i32,
+  inset: i32,
+  swatch_row: i32,
+  swatch_size: i32,
+  swatch_gap: i32,
+  pointer_gap: i32,
+  hysteresis: i32,
+  tick: i32,
+  /// Width of the crosshair, grid and swatch ring lines.
+  line: i32,
+  radius: f32,
+  rise: i32,
+  zooms: [i32; ZOOM_LEVELS.len()],
+}
+
+/// The nearest odd whole number.
+fn odd(value: f32) -> i32 {
+  ((value - 1.0) / 2.0).round() as i32 * 2 + 1
+}
+
+impl Metrics {
+  fn new(scale: f32) -> Self {
+    let scale = if scale.is_finite() {
+      scale.clamp(1.0, MAX_SCALE)
+    } else {
+      1.0
+    };
+    let px = |value: i32| (value as f32 * scale).round() as i32;
+    // Rounding to odd could join two neighbouring levels; each stays at least one step apart.
+    let mut zooms = ZOOM_LEVELS.map(|zoom| odd(zoom as f32 * scale));
+    for index in 1..zooms.len() {
+      zooms[index] = zooms[index].max(zooms[index - 1] + 2);
+    }
+    Self {
+      scale,
+      image: odd(IMAGE_SIZE as f32 * scale),
+      inset: px(PANEL_INSET),
+      swatch_row: px(SWATCH_ROW),
+      swatch_size: px(SWATCH_SIZE),
+      swatch_gap: px(SWATCH_GAP),
+      pointer_gap: px(POINTER_GAP),
+      hysteresis: px(EDGE_HYSTERESIS),
+      tick: px(TICK_LENGTH),
+      line: (scale.round() as i32).max(1),
+      radius: IMAGE_RADIUS * scale,
+      rise: px(RISE),
+      zooms,
+    }
+  }
+
+  fn lens(&self) -> i32 {
+    self.image + self.inset * 2
+  }
+
+  /// Grid lines show from the level that is 5× at 100%.
+  fn grid(&self, zoom: i32) -> bool {
+    zoom as f32 >= (GRID_MIN_ZOOM - 1) as f32 * self.scale
+  }
+
+  /// Distinguishes cached layers; display scalings are a few fixed values per desktop.
+  fn key(&self) -> u32 {
+    self.scale.to_bits()
+  }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Lens {
   pub focus: (i32, i32),
   pub rect: RECT,
   pub alpha: u8,
+  /// Physical pixels per capture pixel.
   pub zoom: i32,
+  /// The display scaling the lens is drawn at.
+  pub scale: f32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -77,6 +158,7 @@ struct Layers {
   image: ScreenshotBitmap,
   overlay: ScreenshotBitmap,
   zoom: i32,
+  size: i32,
 }
 
 /// Toggle, placement and transition state for one selection.
@@ -86,7 +168,7 @@ pub(crate) struct Magnifier {
   shown: bool,
   animating: bool,
   sides: Sides,
-  placed: Option<(i32, i32, RECT)>,
+  placed: Option<(i32, i32, RECT, Metrics)>,
   fade: Tween,
   glide: Tween,
   glide_from: (i32, i32),
@@ -94,8 +176,8 @@ pub(crate) struct Magnifier {
   wheel_remainder: i32,
   lens: Option<Lens>,
   layers: Option<Layers>,
-  /// This overlay's copy of the process-wide lens panel ([`panel_pixels`]).
-  panel: Option<LayeredBitmap>,
+  /// This overlay's copy of the process-wide lens panel ([`panel_pixels`]), and its scaling.
+  panel: Option<(u32, LayeredBitmap)>,
   /// Direct2D chrome for the Color Picker's swatch row; the plain lens never creates it.
   chrome: Renderer,
   /// The Color Picker's lens, with its swatch and HEX row.
@@ -139,10 +221,11 @@ impl Magnifier {
     }
   }
 
-  fn size(&self) -> (i32, i32) {
+  fn size(&self, metrics: &Metrics) -> (i32, i32) {
+    let lens = metrics.lens();
     (
-      LENS_SIZE,
-      LENS_SIZE + if self.swatch { SWATCH_ROW } else { 0 },
+      lens,
+      lens + if self.swatch { metrics.swatch_row } else { 0 },
     )
   }
 
@@ -184,11 +267,12 @@ impl Magnifier {
     self.lens.filter(|_| !self.failed)
   }
 
-  /// Places the lens for this moment and returns the areas to repaint.
+  /// Places the lens for this moment and returns the areas to repaint. `monitor_at` gives the
+  /// bounds and display scaling of the monitor showing a point.
   pub fn update(
     &mut self,
     controller: &SelectionControllerState,
-    monitor_at: impl FnOnce((i32, i32)) -> RECT,
+    monitor_at: impl FnOnce((i32, i32)) -> (RECT, f32),
     toolbar: Option<RECT>,
     now: Instant,
     animate: bool,
@@ -202,15 +286,18 @@ impl Magnifier {
         let label =
           selection.map(|rect| selection_label_bounds(rect, controller.width, controller.height));
         let obstacles = [label, toolbar];
+        let (monitor, scale) = monitor_at(focus);
+        let metrics = Metrics::new(scale);
         let (rect, sides) = place_sized(
           focus,
           self.sides,
           selection,
           &obstacles,
-          monitor_at(focus),
-          self.size(),
+          monitor,
+          self.size(&metrics),
+          &metrics,
         );
-        (focus, rect, sides)
+        (focus, rect, sides, metrics)
       });
 
     let shown = target.is_some();
@@ -221,7 +308,7 @@ impl Magnifier {
       fade.target(f32::from(u8::from(shown)), now, animate);
       self.fade = fade;
     }
-    if let Some((focus, rect, sides)) = target {
+    if let Some((focus, rect, sides, metrics)) = target {
       if sides != self.sides
         && animate
         && let Some(previous) = previous
@@ -232,32 +319,34 @@ impl Magnifier {
         self.glide = glide;
       }
       self.sides = sides;
-      self.placed = Some((focus.0, focus.1, rect));
+      self.placed = Some((focus.0, focus.1, rect, metrics));
     }
 
     let opacity = self.fade.value(now);
     self.animating = !self.failed && (self.fade.active(now) || self.glide.active(now));
     let glide = self.glide.value(now);
-    self.lens = self
-      .placed
-      .filter(|_| opacity > 0.0 && !self.failed)
-      .map(|(x, y, rect)| {
-        let room_below = (controller.height - rect.bottom).max(0);
-        let rise = (((1.0 - opacity) * RISE as f32).round() as i32).min(room_below);
-        let dx = (self.glide_from.0 as f32 * glide).round() as i32;
-        let dy = (self.glide_from.1 as f32 * glide).round() as i32 + rise;
-        Lens {
-          focus: (x, y),
-          rect: RECT {
-            left: rect.left + dx,
-            top: rect.top + dy,
-            right: rect.right + dx,
-            bottom: rect.bottom + dy,
-          },
-          alpha: (opacity * 255.0).round() as u8,
-          zoom: ZOOM_LEVELS[self.zoom_level],
-        }
-      });
+    self.lens =
+      self
+        .placed
+        .filter(|_| opacity > 0.0 && !self.failed)
+        .map(|(x, y, rect, metrics)| {
+          let room_below = (controller.height - rect.bottom).max(0);
+          let rise = (((1.0 - opacity) * metrics.rise as f32).round() as i32).min(room_below);
+          let dx = (self.glide_from.0 as f32 * glide).round() as i32;
+          let dy = (self.glide_from.1 as f32 * glide).round() as i32 + rise;
+          Lens {
+            focus: (x, y),
+            rect: RECT {
+              left: rect.left + dx,
+              top: rect.top + dy,
+              right: rect.right + dx,
+              bottom: rect.bottom + dy,
+            },
+            alpha: (opacity * 255.0).round() as u8,
+            zoom: metrics.zooms[self.zoom_level],
+            scale: metrics.scale,
+          }
+        });
     if previous == self.lens && !self.animating {
       return [None, None];
     }
@@ -285,8 +374,9 @@ impl Magnifier {
     if lens.alpha < u8::MAX && !contains(damage, lens.rect) {
       return Ok(());
     }
+    let metrics = Metrics::new(lens.scale);
     if self.swatch {
-      let mut scene = Scene::default();
+      let mut scene = Scene::scaled(metrics.scale).map_err(|error| error.to_rich_string())?;
       scene
         .panel(lens.rect)
         .map_err(|error| error.to_rich_string())?;
@@ -294,29 +384,38 @@ impl Magnifier {
       let label = hex(color);
       let width = self
         .chrome
-        .measure_text(&label, SWATCH_LABEL)
+        .measure_text(&label, SWATCH_LABEL.scaled(metrics.scale))
         .map_err(|error| error.to_rich_string())?;
-      swatch_row(&mut scene, lens.rect, color, &label, width)
+      swatch_row(&mut scene, lens.rect, color, &label, width, &metrics)
         .map_err(|error| error.to_rich_string())?;
       self
         .chrome
         .render_with_opacity(dc, lens.rect, &scene, lens.alpha)
         .map_err(|error| error.to_rich_string())?;
     } else {
-      self.paint_panel(dc, lens)?;
+      self.paint_panel(dc, lens, &metrics)?;
     }
     if self
       .layers
       .as_ref()
-      .is_none_or(|layers| layers.zoom != lens.zoom)
+      .is_none_or(|layers| layers.zoom != lens.zoom || layers.size != metrics.image)
     {
-      self.layers = Some(Layers::new(lens.zoom)?);
+      self.layers = Some(Layers::new(lens.zoom, &metrics)?);
     }
     let Some(layers) = &self.layers else {
       return Err("Magnifier layers unavailable".into());
     };
     // SAFETY: the layer and shot DCs are live memory DCs owned by this overlay thread.
-    unsafe { compose(layers, shot_dc, capture_width, capture_height, lens.focus) }?;
+    unsafe {
+      compose(
+        layers,
+        shot_dc,
+        capture_width,
+        capture_height,
+        lens.focus,
+        &metrics,
+      )
+    }?;
     let blend = BLENDFUNCTION {
       BlendOp: AC_SRC_OVER as u8,
       BlendFlags: 0,
@@ -327,15 +426,15 @@ impl Magnifier {
     let blended = unsafe {
       AlphaBlend(
         dc,
-        lens.rect.left + PANEL_INSET,
-        lens.rect.top + PANEL_INSET,
-        IMAGE_SIZE,
-        IMAGE_SIZE,
+        lens.rect.left + metrics.inset,
+        lens.rect.top + metrics.inset,
+        metrics.image,
+        metrics.image,
         layers.image.dc,
         0,
         0,
-        IMAGE_SIZE,
-        IMAGE_SIZE,
+        metrics.image,
+        metrics.image,
         blend,
       )
     };
@@ -349,13 +448,20 @@ impl Magnifier {
 impl Magnifier {
   /// The plain lens's panel: the same pixels and blend Direct2D chrome would produce, copied from
   /// the process-wide render, so an overlay never sets up Direct2D before its first frame.
-  fn paint_panel(&mut self, dc: HDC, lens: Lens) -> Result<(), String> {
-    if self.panel.is_none() {
-      let mut panel = LayeredBitmap::new(LENS_SIZE, LENS_SIZE)?;
-      panel.pixels_mut().copy_from_slice(panel_pixels()?);
-      self.panel = Some(panel);
+  fn paint_panel(&mut self, dc: HDC, lens: Lens, metrics: &Metrics) -> Result<(), String> {
+    let size = metrics.lens();
+    if self
+      .panel
+      .as_ref()
+      .is_none_or(|(key, _)| *key != metrics.key())
+    {
+      let mut panel = LayeredBitmap::new(size, size)?;
+      panel
+        .pixels_mut()
+        .copy_from_slice(panel_pixels(metrics)?.as_ref());
+      self.panel = Some((metrics.key(), panel));
     }
-    let Some(panel) = &self.panel else {
+    let Some((_, panel)) = &self.panel else {
       return Err("Magnifier panel unavailable".into());
     };
     let blend = BLENDFUNCTION {
@@ -370,13 +476,13 @@ impl Magnifier {
         dc,
         lens.rect.left,
         lens.rect.top,
-        LENS_SIZE,
-        LENS_SIZE,
+        size,
+        size,
         panel.dc,
         0,
         0,
-        LENS_SIZE,
-        LENS_SIZE,
+        size,
+        size,
         blend,
       )
     };
@@ -387,28 +493,70 @@ impl Magnifier {
   }
 }
 
-/// The plain lens's panel as premultiplied BGRA, rendered once per process by Direct2D chrome.
-/// Its size and palette never change, and plain bytes can be shared by every overlay thread.
-static PANEL: OnceLock<Vec<u8>> = OnceLock::new();
+/// Pixels computed once per process and shared by every overlay thread, keyed by what they
+/// depend on. A desktop has a few display scalings, so the list stays short.
+struct Cache<K> {
+  entries: Mutex<Vec<(K, Arc<[u8]>)>>,
+}
 
-fn panel_pixels() -> Result<&'static [u8], String> {
-  if let Some(pixels) = PANEL.get() {
-    return Ok(pixels);
+impl<K: PartialEq + Copy> Cache<K> {
+  const fn new() -> Self {
+    Self {
+      entries: Mutex::new(Vec::new()),
+    }
   }
-  let rendered = render_panel()?;
-  Ok(PANEL.get_or_init(|| rendered))
+
+  fn find(&self, key: K) -> Option<Arc<[u8]>> {
+    let entries = self.entries.lock().ok()?;
+    entries
+      .iter()
+      .find(|(found, _)| *found == key)
+      .map(|(_, pixels)| Arc::clone(pixels))
+  }
+
+  /// Renders outside the lock, so a slow render never holds up a lookup for another key.
+  fn get_or_try_insert<E>(
+    &self,
+    key: K,
+    render: impl FnOnce() -> Result<Vec<u8>, E>,
+  ) -> Result<Arc<[u8]>, E> {
+    if let Some(pixels) = self.find(key) {
+      return Ok(pixels);
+    }
+    let pixels: Arc<[u8]> = render()?.into();
+    match self.entries.lock() {
+      Ok(mut entries) => match entries.iter().find(|(found, _)| *found == key) {
+        Some((_, existing)) => Ok(Arc::clone(existing)),
+        None => {
+          entries.push((key, Arc::clone(&pixels)));
+          Ok(pixels)
+        },
+      },
+      // A poisoned cache still serves this render; the next lookup renders again.
+      Err(_) => Ok(pixels),
+    }
+  }
+}
+
+/// The plain lens's panel as premultiplied BGRA, rendered once per display scaling by Direct2D
+/// chrome. Its palette never changes, and plain bytes can be shared by every overlay thread.
+static PANELS: Cache<u32> = Cache::new();
+
+fn panel_pixels(metrics: &Metrics) -> Result<Arc<[u8]>, String> {
+  PANELS.get_or_try_insert(metrics.key(), || render_panel(metrics))
 }
 
 /// Chrome composites onto a transparent surface unchanged, so these are its own pixels.
-fn render_panel() -> Result<Vec<u8>, String> {
-  let mut surface = LayeredBitmap::new(LENS_SIZE, LENS_SIZE)?;
+fn render_panel(metrics: &Metrics) -> Result<Vec<u8>, String> {
+  let size = metrics.lens();
+  let mut surface = LayeredBitmap::new(size, size)?;
   let rect = RECT {
     left: 0,
     top: 0,
-    right: LENS_SIZE,
-    bottom: LENS_SIZE,
+    right: size,
+    bottom: size,
   };
-  let mut scene = Scene::default();
+  let mut scene = Scene::scaled(metrics.scale).map_err(|error| error.to_rich_string())?;
   scene.panel(rect).map_err(|error| error.to_rich_string())?;
   Renderer::default()
     .render_with_opacity(surface.dc, rect, &scene, u8::MAX)
@@ -416,18 +564,19 @@ fn render_panel() -> Result<Vec<u8>, String> {
   Ok(surface.pixels_mut().to_vec())
 }
 
-/// Grid and corner layers per zoom level, computed once per process.
-static OVERLAYS: [OnceLock<Vec<u8>>; ZOOM_LEVELS.len()] =
-  [const { OnceLock::new() }; ZOOM_LEVELS.len()];
+/// Grid and corner layers per display scaling and zoom, computed once per process.
+static OVERLAYS: Cache<(u32, i32)> = Cache::new();
 
-fn cached_overlay_pixels(zoom: i32) -> Vec<u8> {
-  match ZOOM_LEVELS.iter().position(|level| *level == zoom) {
-    Some(index) => OVERLAYS[index].get_or_init(|| overlay_pixels(zoom)).clone(),
-    None => overlay_pixels(zoom),
+fn cached_overlay_pixels(zoom: i32, metrics: &Metrics) -> Arc<[u8]> {
+  let rendered: Result<_, std::convert::Infallible> =
+    OVERLAYS.get_or_try_insert((metrics.key(), zoom), || Ok(overlay_pixels(zoom, metrics)));
+  match rendered {
+    Ok(pixels) => pixels,
+    Err(never) => match never {},
   }
 }
 
-/// Renders the shared lens panel and the default zoom's layer at launch, off the overlay path, so
+/// Renders each monitor's lens panel and default zoom layer at launch, off the overlay path, so
 /// even the first selection after launch skips that work. Idempotent; a failure is logged and the
 /// first lens renders them itself.
 pub fn warm_up() {
@@ -436,10 +585,25 @@ pub fn warm_up() {
     let spawned = std::thread::Builder::new()
       .name("flinch-magnifier-warmup".into())
       .spawn(|| {
-        if let Err(error) = panel_pixels() {
-          tracing::warn!(%error, "Magnifier panel warm-up failed; the first lens renders it");
+        let mut scales: Vec<f32> = crate::monitors::list_monitors()
+          .iter()
+          .map(|monitor| Metrics::new(monitor.dpi_scale as f32).scale)
+          .collect();
+        scales.sort_by(f32::total_cmp);
+        scales.dedup();
+        if scales.is_empty() {
+          scales.push(1.0);
         }
-        drop(cached_overlay_pixels(ZOOM_LEVELS[DEFAULT_ZOOM_LEVEL]));
+        for scale in scales {
+          let metrics = Metrics::new(scale);
+          if let Err(error) = panel_pixels(&metrics) {
+            tracing::warn!(%error, scale, "Magnifier panel warm-up failed; the first lens renders it");
+          }
+          drop(cached_overlay_pixels(
+            metrics.zooms[DEFAULT_ZOOM_LEVEL],
+            &metrics,
+          ));
+        }
       });
     if let Err(error) = spawned {
       tracing::warn!(%error, "Magnifier warm-up thread failed to start");
@@ -448,12 +612,13 @@ pub fn warm_up() {
 }
 
 impl Layers {
-  fn new(zoom: i32) -> Result<Self, String> {
-    let size = IMAGE_SIZE as u32;
+  fn new(zoom: i32, metrics: &Metrics) -> Result<Self, String> {
+    let size = metrics.image as u32;
     Ok(Self {
       image: ScreenshotBitmap::from_rgba(&vec![0u8; (size * size * 4) as usize], size, size)?,
-      overlay: ScreenshotBitmap::from_rgba(&cached_overlay_pixels(zoom), size, size)?,
+      overlay: ScreenshotBitmap::from_rgba(&cached_overlay_pixels(zoom, metrics), size, size)?,
       zoom,
+      size: metrics.image,
     })
   }
 }
@@ -479,54 +644,63 @@ fn pixel_color(shot_dc: HDC, focus: (i32, i32)) -> Result<[u8; 3], String> {
 
 /// The swatch and its HEX, centered together under the image and midway between it and the
 /// panel's bottom edge. The swatch's outline is a ring painted under it, so the two never
-/// disagree at the corners.
+/// disagree at the corners. `label_width` is measured at the scene's scaling.
 fn swatch_row(
   scene: &mut Scene,
   lens: RECT,
   color: [u8; 3],
   label: &str,
   label_width: f32,
+  metrics: &Metrics,
 ) -> anyhow::Result<()> {
-  let image_bottom = lens.top + PANEL_INSET + IMAGE_SIZE;
+  let image_bottom = lens.top + metrics.inset + metrics.image;
   let middle = image_bottom + (lens.bottom - image_bottom) / 2;
   let label_width = label_width.ceil() as i32;
-  let group = SWATCH_SIZE + SWATCH_GAP + label_width;
+  let swatch = metrics.swatch_size;
+  let group = swatch + metrics.swatch_gap + label_width;
   let left = lens.left + (lens.right - lens.left - group) / 2;
   let ring = RECT {
     left,
-    top: middle - SWATCH_SIZE / 2,
-    right: left + SWATCH_SIZE,
-    bottom: middle - SWATCH_SIZE / 2 + SWATCH_SIZE,
+    top: middle - swatch / 2,
+    right: left + swatch,
+    bottom: middle - swatch / 2 + swatch,
   };
-  scene.rounded(ring, 3.5, theme::OUTLINE, u8::MAX)?;
+  scene.rounded(ring, 3.5 * metrics.scale, theme::OUTLINE, u8::MAX)?;
+  let line = metrics.line;
   let fill = RECT {
-    left: ring.left + 1,
-    top: ring.top + 1,
-    right: ring.right - 1,
-    bottom: ring.bottom - 1,
+    left: ring.left + line,
+    top: ring.top + line,
+    right: ring.right - line,
+    bottom: ring.bottom - line,
   };
-  scene.rounded(fill, 2.5, color, u8::MAX)?;
+  scene.rounded(
+    fill,
+    (3.5 * metrics.scale - line as f32).max(0.0),
+    color,
+    u8::MAX,
+  )?;
   let text = RECT {
-    left: ring.right + SWATCH_GAP,
-    top: middle - SWATCH_ROW / 2,
-    right: ring.right + SWATCH_GAP + label_width + 2,
-    bottom: middle + SWATCH_ROW / 2,
+    left: ring.right + metrics.swatch_gap,
+    top: middle - metrics.swatch_row / 2,
+    right: ring.right + metrics.swatch_gap + label_width + 2 * line,
+    bottom: middle + metrics.swatch_row / 2,
   };
   scene.styled_text(text, label, SWATCH_LABEL, theme::TEXT)
 }
 
-/// Offset of the marked pixel's cell inside the image.
-fn center_cell(zoom: i32) -> i32 {
-  (IMAGE_SIZE - zoom) / 2
+/// Offset of the marked pixel's cell inside an image `size` wide.
+fn center_cell(zoom: i32, size: i32) -> i32 {
+  (size - zoom) / 2
 }
 
 /// How much of this pixel the rounded image covers, antialiased at its corners.
-fn image_coverage(x: i32, y: i32) -> f32 {
+fn image_coverage(x: i32, y: i32, metrics: &Metrics) -> f32 {
+  let radius = metrics.radius;
   let edge = |value: i32| {
     let center = value as f32 + 0.5;
-    let far = IMAGE_SIZE as f32 - IMAGE_RADIUS;
-    if center < IMAGE_RADIUS {
-      IMAGE_RADIUS - center
+    let far = metrics.image as f32 - radius;
+    if center < radius {
+      radius - center
     } else if center > far {
       center - far
     } else {
@@ -537,15 +711,17 @@ fn image_coverage(x: i32, y: i32) -> f32 {
   if dx == 0.0 || dy == 0.0 {
     return 1.0;
   }
-  (IMAGE_RADIUS - dx.hypot(dy) + 0.5).clamp(0.0, 1.0)
+  (radius - dx.hypot(dy) + 0.5).clamp(0.0, 1.0)
 }
 
 /// Premultiplied layer over the image: the grid, then panel color outside the rounded corners.
 /// Painting the panel's own color there matches a true cutout, because the image sits on it.
-fn overlay_pixels(zoom: i32) -> Vec<u8> {
-  let size = IMAGE_SIZE as usize;
-  let on_grid =
-    |value: i32| zoom >= GRID_MIN_ZOOM && (value - center_cell(zoom)).rem_euclid(zoom) == 0;
+fn overlay_pixels(zoom: i32, metrics: &Metrics) -> Vec<u8> {
+  let size = metrics.image as usize;
+  let grid = metrics.grid(zoom);
+  let line = metrics.line;
+  let center = center_cell(zoom, metrics.image);
+  let on_grid = |value: i32| grid && (value - center).rem_euclid(zoom) < line;
   let mut pixels = vec![0u8; size * size * 4];
   for (index, pixel) in pixels.as_chunks_mut::<4>().0.iter_mut().enumerate() {
     let (x, y) = ((index % size) as i32, (index / size) as i32);
@@ -554,7 +730,7 @@ fn overlay_pixels(zoom: i32) -> Vec<u8> {
     } else {
       0.0
     };
-    let panel = 1.0 - image_coverage(x, y);
+    let panel = 1.0 - image_coverage(x, y, metrics);
     for (channel, color) in pixel.iter_mut().zip(theme::SURFACE) {
       *channel = (f32::from(color) * panel).round() as u8;
     }
@@ -584,24 +760,47 @@ pub(crate) fn selection_rect(controller: &SelectionControllerState) -> Option<RE
 
 /// Overlay-local bounds of the monitor showing `point`, or the whole capture across a gap.
 pub(crate) fn monitor_at(controller: &SelectionControllerState, point: (i32, i32)) -> RECT {
-  let monitors = crate::monitors::list_monitors()
-    .into_iter()
-    .map(|monitor| RECT {
-      left: monitor.x - controller.vd_offset_x,
-      top: monitor.y - controller.vd_offset_y,
-      right: monitor.x - controller.vd_offset_x + monitor.width as i32,
-      bottom: monitor.y - controller.vd_offset_y + monitor.height as i32,
-    });
-  containing_monitor(monitors, point).unwrap_or(RECT {
-    left: 0,
-    top: 0,
-    right: controller.width,
-    bottom: controller.height,
-  })
+  monitor_and_scale_at(controller, point).0
 }
 
-fn containing_monitor(monitors: impl Iterator<Item = RECT>, point: (i32, i32)) -> Option<RECT> {
-  monitors.into_iter().find(|monitor| {
+/// The physical zoom of each wheel level at a display scaling.
+#[cfg(test)]
+pub(crate) fn zooms_at(scale: f32) -> [i32; ZOOM_LEVELS.len()] {
+  Metrics::new(scale).zooms
+}
+
+/// [`monitor_at`] with that monitor's display scaling; 100% across a gap.
+pub(crate) fn monitor_and_scale_at(
+  controller: &SelectionControllerState,
+  point: (i32, i32),
+) -> (RECT, f32) {
+  let monitors = crate::monitors::list_monitors().into_iter().map(|monitor| {
+    (
+      RECT {
+        left: monitor.x - controller.vd_offset_x,
+        top: monitor.y - controller.vd_offset_y,
+        right: monitor.x - controller.vd_offset_x + monitor.width as i32,
+        bottom: monitor.y - controller.vd_offset_y + monitor.height as i32,
+      },
+      monitor.dpi_scale as f32,
+    )
+  });
+  containing_monitor(monitors, point).unwrap_or((
+    RECT {
+      left: 0,
+      top: 0,
+      right: controller.width,
+      bottom: controller.height,
+    },
+    1.0,
+  ))
+}
+
+fn containing_monitor<T>(
+  monitors: impl Iterator<Item = (RECT, T)>,
+  point: (i32, i32),
+) -> Option<(RECT, T)> {
+  monitors.into_iter().find(|(monitor, _)| {
     point.0 >= monitor.left
       && point.1 >= monitor.top
       && point.0 < monitor.right
@@ -665,28 +864,31 @@ fn overlap(a: RECT, b: RECT) -> i64 {
   width * height
 }
 
-fn start(focus: i32, side: i32, size: i32) -> i32 {
+fn start(focus: i32, side: i32, size: i32, gap: i32) -> i32 {
   if side > 0 {
-    focus + POINTER_GAP
+    focus + gap
   } else {
-    focus - POINTER_GAP - size
+    focus - gap - size
   }
 }
 
-fn fits(focus: i32, side: i32, low: i32, high: i32, size: i32) -> bool {
-  let start = start(focus, side, size);
+fn fits(focus: i32, side: i32, low: i32, high: i32, size: i32, gap: i32) -> bool {
+  let start = start(focus, side, size, gap);
   start >= low && start + size <= high
 }
 
 /// Before a selection the lens rests after the pointer, and only an edge moves it.
-fn resting_side(side: i32, focus: i32, low: i32, high: i32, size: i32) -> i32 {
+fn resting_side(side: i32, focus: i32, low: i32, high: i32, size: i32, metrics: &Metrics) -> i32 {
+  let gap = metrics.pointer_gap;
   if side > 0 {
-    if fits(focus, 1, low, high, size) {
+    if fits(focus, 1, low, high, size, gap) {
       1
     } else {
       -1
     }
-  } else if fits(focus, 1, low, high - EDGE_HYSTERESIS, size) || !fits(focus, -1, low, high, size) {
+  } else if fits(focus, 1, low, high - metrics.hysteresis, size, gap)
+    || !fits(focus, -1, low, high, size, gap)
+  {
     1
   } else {
     -1
@@ -720,6 +922,7 @@ fn place(
     obstacles,
     monitor,
     (LENS_SIZE, LENS_SIZE),
+    &Metrics::new(1.0),
   )
 }
 
@@ -730,20 +933,36 @@ fn place_sized(
   obstacles: &[Option<RECT>],
   monitor: RECT,
   size: (i32, i32),
+  metrics: &Metrics,
 ) -> (RECT, Sides) {
+  let gap = metrics.pointer_gap;
   let wanted = match selection {
     Some(selection) => Sides {
       x: outward_side(focus.0, selection.left, selection.right, sides.x),
       y: outward_side(focus.1, selection.top, selection.bottom, sides.y),
     },
     None => Sides {
-      x: resting_side(sides.x, focus.0, monitor.left, monitor.right, size.0),
-      y: resting_side(sides.y, focus.1, monitor.top, monitor.bottom, size.1),
+      x: resting_side(
+        sides.x,
+        focus.0,
+        monitor.left,
+        monitor.right,
+        size.0,
+        metrics,
+      ),
+      y: resting_side(
+        sides.y,
+        focus.1,
+        monitor.top,
+        monitor.bottom,
+        size.1,
+        metrics,
+      ),
     },
   };
   let rect_for = |sides: Sides| {
-    let left = start(focus.0, sides.x, size.0);
-    let top = start(focus.1, sides.y, size.1);
+    let left = start(focus.0, sides.x, size.0, gap);
+    let top = start(focus.1, sides.y, size.1, gap);
     RECT {
       left,
       top,
@@ -752,8 +971,8 @@ fn place_sized(
     }
   };
   let on_monitor = |sides: Sides| {
-    fits(focus.0, sides.x, monitor.left, monitor.right, size.0)
-      && fits(focus.1, sides.y, monitor.top, monitor.bottom, size.1)
+    fits(focus.0, sides.x, monitor.left, monitor.right, size.0, gap)
+      && fits(focus.1, sides.y, monitor.top, monitor.bottom, size.1, gap)
   };
   let clear = |sides: Sides| {
     obstacles
@@ -811,9 +1030,15 @@ struct SourceClip {
 
 /// The part of the sampled square inside the capture. The focus stays centered, so a lens at a
 /// desktop edge shows empty space rather than sliding its crosshair. Cells cut by the image
-/// edge are clipped when painted.
-fn source_clip(focus: (i32, i32), width: i32, height: i32, zoom: i32) -> Option<SourceClip> {
-  let reach = IMAGE_SIZE / 2 / zoom + 1;
+/// edge are clipped when painted. `size` is the image's width.
+fn source_clip(
+  focus: (i32, i32),
+  width: i32,
+  height: i32,
+  zoom: i32,
+  size: i32,
+) -> Option<SourceClip> {
+  let reach = size / 2 / zoom + 1;
   let source = RECT {
     left: (focus.0 - reach).max(0),
     top: (focus.1 - reach).max(0),
@@ -821,8 +1046,8 @@ fn source_clip(focus: (i32, i32), width: i32, height: i32, zoom: i32) -> Option<
     bottom: (focus.1 + reach + 1).min(height),
   };
   (source.right > source.left && source.bottom > source.top).then_some(SourceClip {
-    image_x: center_cell(zoom) + (source.left - focus.0) * zoom,
-    image_y: center_cell(zoom) + (source.top - focus.1) * zoom,
+    image_x: center_cell(zoom, size) + (source.left - focus.0) * zoom,
+    image_y: center_cell(zoom, size) + (source.top - focus.1) * zoom,
     source,
   })
 }
@@ -845,13 +1070,17 @@ unsafe fn fill(dc: HDC, rect: RECT, color: COLORREF) -> Result<(), String> {
   Ok(())
 }
 
+/// A box around the marked pixel and ticks pointing at it, each `line` wide, in red with a dark
+/// outline outside the box and around the ticks.
+///
 /// # Safety
 /// `dc` must be a live memory DC owned by the calling overlay thread.
-unsafe fn crosshair(dc: HDC, image: RECT, zoom: i32) -> Result<(), String> {
-  let pixel_left = image.left + center_cell(zoom);
-  let pixel_top = image.top + center_cell(zoom);
-  let center_x = pixel_left + zoom / 2;
-  let center_y = pixel_top + zoom / 2;
+unsafe fn crosshair(dc: HDC, image: RECT, zoom: i32, metrics: &Metrics) -> Result<(), String> {
+  let line = metrics.line;
+  let pixel_left = image.left + center_cell(zoom, metrics.image);
+  let pixel_top = image.top + center_cell(zoom, metrics.image);
+  let center_x = pixel_left + (zoom - line) / 2;
+  let center_y = pixel_top + (zoom - line) / 2;
   let box_rect = |inset: i32| RECT {
     left: pixel_left - inset,
     top: pixel_top - inset,
@@ -861,58 +1090,59 @@ unsafe fn crosshair(dc: HDC, image: RECT, zoom: i32) -> Result<(), String> {
   let frame = |rect: RECT| {
     [
       RECT {
-        bottom: rect.top + 1,
+        bottom: rect.top + line,
         ..rect
       },
       RECT {
-        top: rect.bottom - 1,
+        top: rect.bottom - line,
         ..rect
       },
       RECT {
-        right: rect.left + 1,
+        right: rect.left + line,
         ..rect
       },
       RECT {
-        left: rect.right - 1,
+        left: rect.right - line,
         ..rect
       },
     ]
   };
-  let reach = 2;
-  let ticks = |inset: i32| {
+  let reach = 2 * line;
+  let tick = metrics.tick;
+  let ticks = |grow: i32| {
     [
       RECT {
-        left: center_x - inset,
-        right: center_x + 1 + inset,
-        top: pixel_top - reach - TICK_LENGTH,
+        left: center_x - grow,
+        right: center_x + line + grow,
+        top: pixel_top - reach - tick,
         bottom: pixel_top - reach,
       },
       RECT {
-        left: center_x - inset,
-        right: center_x + 1 + inset,
+        left: center_x - grow,
+        right: center_x + line + grow,
         top: pixel_top + zoom + reach,
-        bottom: pixel_top + zoom + reach + TICK_LENGTH,
+        bottom: pixel_top + zoom + reach + tick,
       },
       RECT {
-        left: pixel_left - reach - TICK_LENGTH,
+        left: pixel_left - reach - tick,
         right: pixel_left - reach,
-        top: center_y - inset,
-        bottom: center_y + 1 + inset,
+        top: center_y - grow,
+        bottom: center_y + line + grow,
       },
       RECT {
         left: pixel_left + zoom + reach,
-        right: pixel_left + zoom + reach + TICK_LENGTH,
-        top: center_y - inset,
-        bottom: center_y + 1 + inset,
+        right: pixel_left + zoom + reach + tick,
+        top: center_y - grow,
+        bottom: center_y + line + grow,
       },
     ]
   };
   // A dark outline keeps the marks readable over any capture content, red included.
-  for rect in frame(box_rect(2)).into_iter().chain(ticks(1)) {
+  for rect in frame(box_rect(2 * line)).into_iter().chain(ticks(line)) {
     // SAFETY: forwarded from this function's contract.
     unsafe { fill(dc, rect, CROSSHAIR_OUTLINE) }?;
   }
-  for rect in frame(box_rect(1)).into_iter().chain(ticks(0)) {
+  for rect in frame(box_rect(line)).into_iter().chain(ticks(0)) {
     // SAFETY: forwarded from this function's contract.
     unsafe { fill(dc, rect, CROSSHAIR_COLOR) }?;
   }
@@ -929,18 +1159,20 @@ unsafe fn compose(
   capture_width: i32,
   capture_height: i32,
   focus: (i32, i32),
+  metrics: &Metrics,
 ) -> Result<(), String> {
   let dc = layers.image.dc;
   let zoom = layers.zoom;
+  let size = metrics.image;
   let image = RECT {
     left: 0,
     top: 0,
-    right: IMAGE_SIZE,
-    bottom: IMAGE_SIZE,
+    right: size,
+    bottom: size,
   };
   // SAFETY: forwarded from this function's contract.
   unsafe { fill(dc, image, OUTSIDE_COLOR) }?;
-  if let Some(clip) = source_clip(focus, capture_width, capture_height, zoom) {
+  if let Some(clip) = source_clip(focus, capture_width, capture_height, zoom, size) {
     let width = clip.source.right - clip.source.left;
     let height = clip.source.bottom - clip.source.top;
     // SAFETY: dc is live; the previous mode is restored below on every path.
@@ -979,13 +1211,13 @@ unsafe fn compose(
       dc,
       0,
       0,
-      IMAGE_SIZE,
-      IMAGE_SIZE,
+      size,
+      size,
       layers.overlay.dc,
       0,
       0,
-      IMAGE_SIZE,
-      IMAGE_SIZE,
+      size,
+      size,
       blend,
     )
   };
@@ -993,7 +1225,7 @@ unsafe fn compose(
     return Err("Magnifier overlay failed".into());
   }
   // SAFETY: forwarded from this function's contract.
-  unsafe { crosshair(dc, image, zoom) }
+  unsafe { crosshair(dc, image, zoom, metrics) }
 }
 
 #[cfg(test)]
@@ -1103,9 +1335,15 @@ mod tests {
       right: 3200,
       bottom: 1080,
     };
-    let monitors = || [left, right].into_iter();
-    assert_eq!(containing_monitor(monitors(), (1279, 400)), Some(left));
-    assert_eq!(containing_monitor(monitors(), (1280, 10)), Some(right));
+    let monitors = || [(left, 1.0), (right, 1.5)].into_iter();
+    assert_eq!(
+      containing_monitor(monitors(), (1279, 400)),
+      Some((left, 1.0))
+    );
+    assert_eq!(
+      containing_monitor(monitors(), (1280, 10)),
+      Some((right, 1.5))
+    );
     assert_eq!(containing_monitor(monitors(), (10, 10)), None);
   }
 
@@ -1242,7 +1480,7 @@ mod tests {
   #[test]
   fn source_clip_keeps_the_focus_centered_at_desktop_edges() {
     assert_eq!(
-      source_clip((0, 0), 100, 100, ZOOM),
+      source_clip((0, 0), 100, 100, ZOOM, IMAGE_SIZE),
       Some(SourceClip {
         source: RECT {
           left: 0,
@@ -1255,10 +1493,11 @@ mod tests {
       })
     );
     assert_eq!(
-      source_clip((99, 50), 100, 100, ZOOM).map(|clip| (clip.source.right, clip.image_x)),
+      source_clip((99, 50), 100, 100, ZOOM, IMAGE_SIZE)
+        .map(|clip| (clip.source.right, clip.image_x)),
       Some((100, -ZOOM))
     );
-    assert_eq!(source_clip((500, 500), 100, 100, ZOOM), None);
+    assert_eq!(source_clip((500, 500), 100, 100, ZOOM, IMAGE_SIZE), None);
   }
 
   fn drawing(current: (f64, f64)) -> SelectionControllerState {
@@ -1282,7 +1521,7 @@ mod tests {
     now: Instant,
     animate: bool,
   ) -> [Option<RECT>; 2] {
-    magnifier.update(controller, |_| DESKTOP, None, now, animate)
+    magnifier.update(controller, |_| (DESKTOP, 1.0), None, now, animate)
   }
 
   #[test]
@@ -1470,6 +1709,7 @@ mod tests {
       rect,
       alpha,
       zoom: ZOOM,
+      scale: 1.0,
     });
     magnifier
       .paint(target.dc, shot.dc, 64, 64, damage)
@@ -1503,7 +1743,9 @@ mod tests {
             rect,
             alpha,
             zoom: ZOOM,
+            scale: 1.0,
           },
+          &Metrics::new(1.0),
         )
         .expect("shared panel");
       assert_eq!(magnifier.chrome.surface_misses, 0, "no Direct2D surface");
@@ -1534,6 +1776,7 @@ mod tests {
       },
       alpha: u8::MAX,
       zoom: ZOOM,
+      scale: 1.0,
     });
     plain
       .paint(target.dc, shot.dc, 64, 64, FULL)
@@ -1550,6 +1793,7 @@ mod tests {
       },
       alpha: u8::MAX,
       zoom: ZOOM,
+      scale: 1.0,
     });
     picker
       .paint(target.dc, shot.dc, 64, 64, FULL)
@@ -1558,24 +1802,206 @@ mod tests {
   }
 
   #[test]
-  fn cached_layers_equal_freshly_computed_ones_at_every_zoom() {
-    for zoom in ZOOM_LEVELS {
-      assert_eq!(
-        cached_overlay_pixels(zoom),
-        overlay_pixels(zoom),
-        "zoom {zoom}"
+  fn cached_layers_equal_freshly_computed_ones_at_every_zoom_and_scaling() {
+    for scale in [1.0, 1.25, 1.5, 2.0] {
+      let metrics = Metrics::new(scale);
+      for zoom in metrics.zooms {
+        for pass in ["fresh", "cached"] {
+          assert_eq!(
+            cached_overlay_pixels(zoom, &metrics).as_ref(),
+            overlay_pixels(zoom, &metrics).as_slice(),
+            "{scale} zoom {zoom} {pass}"
+          );
+        }
+      }
+    }
+  }
+
+  /// At 100% every length is the one the lens was designed at, so it looks exactly as before.
+  #[test]
+  fn metrics_at_100_percent_are_the_design_lengths() {
+    let metrics = Metrics::new(1.0);
+    assert_eq!(metrics.zooms, ZOOM_LEVELS);
+    assert_eq!(
+      (metrics.image, metrics.inset, metrics.lens()),
+      (IMAGE_SIZE, PANEL_INSET, LENS_SIZE)
+    );
+    assert_eq!(
+      (metrics.swatch_row, metrics.pointer_gap, metrics.line),
+      (SWATCH_ROW, POINTER_GAP, 1)
+    );
+    for nonsense in [f32::NAN, 0.5, -1.0] {
+      assert_eq!(Metrics::new(nonsense), metrics, "{nonsense}");
+    }
+    assert_eq!(Metrics::new(9.0), Metrics::new(MAX_SCALE));
+  }
+
+  /// A scaled lens shows the same capture pixels, each as many physical pixels larger.
+  #[test]
+  fn scaled_lenses_keep_every_zoom_odd_distinct_and_centered() {
+    for scale in [1.0, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0, 5.0] {
+      let metrics = Metrics::new(scale);
+      assert_eq!(metrics.image % 2, 1, "{scale}");
+      assert!(
+        (metrics.lens() as f32 - LENS_SIZE as f32 * scale).abs() <= 2.0,
+        "{scale}"
       );
+      for pair in metrics.zooms.windows(2) {
+        assert!(pair[1] > pair[0], "{scale}: {:?}", metrics.zooms);
+      }
+      for (zoom, base) in metrics.zooms.into_iter().zip(ZOOM_LEVELS) {
+        assert_eq!(zoom % 2, 1, "{scale}");
+        assert!(
+          (zoom as f32 - base as f32 * scale).abs() <= 1.5,
+          "{scale}: {zoom} for {base}"
+        );
+        assert_eq!(center_cell(zoom, metrics.image) * 2 + zoom, metrics.image);
+        let clip = source_clip((500, 500), 1000, 1000, zoom, metrics.image).expect("inside");
+        assert!(clip.image_x <= 0, "{scale} {zoom}");
+        let width = clip.source.right - clip.source.left;
+        assert!(
+          clip.image_x + width * zoom >= metrics.image,
+          "{scale} {zoom}"
+        );
+      }
+      // The grid starts at the level that is 5× at 100%.
+      assert!(!metrics.grid(metrics.zooms[0]), "{scale}");
+      assert!(metrics.grid(metrics.zooms[1]), "{scale}");
+    }
+    assert_eq!(Metrics::new(1.5).zooms, [5, 7, 11, 13, 19, 25]);
+    assert_eq!(Metrics::new(2.0).zooms, [7, 11, 15, 19, 27, 35]);
+  }
+
+  #[test]
+  fn the_lens_takes_the_scaling_of_the_monitor_under_its_focus() {
+    let now = Instant::now();
+    let mut magnifier = Magnifier::new(true);
+    let left = RECT {
+      left: 0,
+      top: 0,
+      right: 960,
+      bottom: 1080,
+    };
+    let right = RECT {
+      left: 960,
+      top: 0,
+      right: 1920,
+      bottom: 1080,
+    };
+    let monitor = |point: (i32, i32)| {
+      if point.0 < 960 {
+        (left, 1.0)
+      } else {
+        (right, 2.0)
+      }
+    };
+    magnifier.update(&hover((300.0, 300.0)), monitor, None, now, false);
+    let lens = magnifier.lens().expect("on the 100% monitor");
+    assert_eq!((lens.scale, lens.zoom), (1.0, 5));
+    assert_eq!(lens.rect.right - lens.rect.left, LENS_SIZE);
+    assert_eq!(lens.rect.left, 300 + POINTER_GAP);
+
+    let [old, new] = magnifier.update(&hover((1300.0, 300.0)), monitor, None, now, false);
+    assert_eq!(old, Some(lens.rect));
+    let scaled = magnifier.lens().expect("on the 200% monitor");
+    let metrics = Metrics::new(2.0);
+    assert_eq!(new, Some(scaled.rect));
+    assert_eq!((scaled.scale, scaled.zoom), (2.0, metrics.zooms[1]));
+    assert_eq!(scaled.rect.right - scaled.rect.left, metrics.lens());
+    assert_eq!(scaled.rect.left, 1300 + 2 * POINTER_GAP);
+    // The wheel steps through the scaled levels.
+    magnifier.wheel(WHEEL_NOTCH);
+    magnifier.update(&hover((1300.0, 300.0)), monitor, None, now, false);
+    assert_eq!(magnifier.lens().expect("zoomed").zoom, metrics.zooms[2]);
+  }
+
+  #[test]
+  fn a_scaled_lens_paints_its_marked_pixel_centered_with_thicker_marks() {
+    let metrics = Metrics::new(2.0);
+    let size = metrics.lens();
+    let mut rgba = vec![255u8; 64 * 64 * 4];
+    let marked = (30 * 64 + 30) * 4;
+    rgba[marked..marked + 3].copy_from_slice(&[10, 200, 40]);
+    let shot = ScreenshotBitmap::from_rgba(&rgba, 64, 64).expect("capture");
+    let canvas = (size + 40) as u32;
+    let target =
+      ScreenshotBitmap::from_rgba(&vec![0u8; (canvas * canvas * 4) as usize], canvas, canvas)
+        .expect("target");
+    let rect = RECT {
+      left: 10,
+      top: 10,
+      right: 10 + size,
+      bottom: 10 + size,
+    };
+    let zoom = metrics.zooms[1];
+    let mut magnifier = Magnifier::new(true);
+    magnifier.lens = Some(Lens {
+      focus: (30, 30),
+      rect,
+      alpha: u8::MAX,
+      zoom,
+      scale: 2.0,
+    });
+    let full = RECT {
+      left: 0,
+      top: 0,
+      right: canvas as i32,
+      bottom: canvas as i32,
+    };
+    magnifier
+      .paint(target.dc, shot.dc, 64, 64, full)
+      .expect("scaled lens paints");
+    let cell = rect.left + metrics.inset + center_cell(zoom, metrics.image);
+    // SAFETY: the target DC is live and these points lie inside it.
+    let at = |x: i32, y: i32| unsafe { GetPixel(target.dc, x, y) };
+    assert_eq!(at(cell + zoom / 2, cell + zoom / 2), rgb(10, 200, 40));
+    assert_eq!(
+      at(cell + 2, cell + 2),
+      rgb(10, 200, 40),
+      "past the two-pixel grid line"
+    );
+    // Two-pixel red box, then a two-pixel outline, outside the marked pixel.
+    for offset in [1, 2] {
       assert_eq!(
-        cached_overlay_pixels(zoom),
-        overlay_pixels(zoom),
-        "cached zoom {zoom}"
+        at(cell - offset, cell + zoom / 2),
+        CROSSHAIR_COLOR,
+        "{offset}"
       );
     }
-    assert_eq!(
-      cached_overlay_pixels(4),
-      overlay_pixels(4),
-      "uncached level"
-    );
+    for offset in [3, 4] {
+      assert_eq!(
+        at(cell - offset, cell + zoom / 2),
+        CROSSHAIR_OUTLINE,
+        "{offset}"
+      );
+    }
+    // The scaled panel is the Direct2D chrome panel at 200%.
+    let mut cached =
+      ScreenshotBitmap::from_rgba(&vec![40u8; (canvas * canvas * 4) as usize], canvas, canvas)
+        .expect("scene");
+    let mut fresh = Magnifier::new(true);
+    fresh
+      .paint_panel(
+        cached.dc,
+        Lens {
+          focus: (0, 0),
+          rect,
+          alpha: 200,
+          zoom,
+          scale: 2.0,
+        },
+        &metrics,
+      )
+      .expect("panel");
+    let mut direct =
+      ScreenshotBitmap::from_rgba(&vec![40u8; (canvas * canvas * 4) as usize], canvas, canvas)
+        .expect("scene");
+    let mut scene = Scene::scaled(2.0).expect("scene");
+    scene.panel(rect).expect("panel");
+    Renderer::default()
+      .render_with_opacity(direct.dc, rect, &scene, 200)
+      .expect("Direct2D panel");
+    assert!(cached.to_rgba().expect("cached") == direct.to_rgba().expect("direct"));
   }
 
   /// The Color Picker lens's first paint on a fresh overlay thread, without and with the spare
@@ -1599,6 +2025,7 @@ mod tests {
           },
           alpha: u8::MAX,
           zoom: ZOOM,
+          scale: 1.0,
         });
         let full = RECT {
           left: 0,
@@ -1655,6 +2082,7 @@ mod tests {
       rect,
       alpha: u8::MAX,
       zoom: ZOOM,
+      scale: 1.0,
     };
     for round in 0..5 {
       let mut magnifier = Magnifier::new(true);
@@ -1678,7 +2106,7 @@ mod tests {
         .expect("chrome");
       let chrome = started.elapsed();
       let started = Instant::now();
-      let _ = Layers::new(ZOOM).expect("layers");
+      let _ = Layers::new(ZOOM, &Metrics::new(1.0)).expect("layers");
       let layers = started.elapsed();
       eprintln!(
         "round {round}: first {:.3} ms, second {:.3} ms, fresh chrome panel {:.3} ms, layers {:.3} ms",
@@ -1771,7 +2199,7 @@ mod tests {
       rgb(255, 255, 255),
       "past the curve"
     );
-    let edge = image_coverage(3, 2);
+    let edge = image_coverage(3, 2, &Metrics::new(1.0));
     assert!(
       edge > 0.0 && edge < 1.0,
       "the curve is antialiased, was {edge}"
@@ -1780,9 +2208,10 @@ mod tests {
 
   #[test]
   fn grid_follows_the_zoom_and_steps_aside_when_pixels_are_tiny() {
-    let line =
-      |zoom: i32, x: usize, y: usize| overlay_pixels(zoom)[(y * IMAGE_SIZE as usize + x) * 4 + 3];
-    let center = center_cell(9) as usize;
+    let line = |zoom: i32, x: usize, y: usize| {
+      overlay_pixels(zoom, &Metrics::new(1.0))[(y * IMAGE_SIZE as usize + x) * 4 + 3]
+    };
+    let center = center_cell(9, IMAGE_SIZE) as usize;
     assert_eq!(line(9, center, 62), GRID_ALPHA);
     assert_eq!(line(9, center + 9, 62), GRID_ALPHA);
     assert_eq!(line(9, center + 4, 60), 0);
@@ -1793,9 +2222,9 @@ mod tests {
   fn every_zoom_keeps_the_marked_pixel_centered_and_the_image_filled() {
     for zoom in ZOOM_LEVELS {
       assert_eq!(zoom % 2, 1);
-      let center = center_cell(zoom) * 2 + zoom;
+      let center = center_cell(zoom, IMAGE_SIZE) * 2 + zoom;
       assert_eq!(center, IMAGE_SIZE, "{zoom}");
-      let clip = source_clip((500, 500), 1000, 1000, zoom).expect("inside the capture");
+      let clip = source_clip((500, 500), 1000, 1000, zoom, IMAGE_SIZE).expect("inside the capture");
       assert!(clip.image_x <= 0 && clip.image_y <= 0, "{zoom}");
       let width = clip.source.right - clip.source.left;
       assert!(clip.image_x + width * zoom >= IMAGE_SIZE, "{zoom}");
@@ -1822,11 +2251,12 @@ mod tests {
       rect,
       alpha: u8::MAX,
       zoom: 17,
+      scale: 1.0,
     });
     magnifier
       .paint(target.dc, shot.dc, 64, 64, FULL)
       .expect("lens paints");
-    let cell = center_cell(17) + PANEL_INSET;
+    let cell = center_cell(17, IMAGE_SIZE) + PANEL_INSET;
     // SAFETY: the target DC is live and these points lie inside it.
     let at = |x: i32, y: i32| unsafe { GetPixel(target.dc, rect.left + x, rect.top + y) };
     assert_eq!(at(cell + 8, cell + 8), rgb(10, 200, 40));
@@ -1865,6 +2295,7 @@ mod tests {
       rect,
       alpha: u8::MAX,
       zoom: ZOOM,
+      scale: 1.0,
     });
     picker
       .paint(target.dc, shot.dc, 64, 64, FULL)
@@ -1936,6 +2367,7 @@ mod tests {
         },
         alpha: u8::MAX,
         zoom: 9,
+        scale: 1.0,
       });
       picker
         .paint(target.dc, shot.dc, 64, 64, FULL)

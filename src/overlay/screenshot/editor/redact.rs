@@ -173,6 +173,14 @@ impl AnnotationEditor {
       result: Arc::new(Mutex::new(None)),
     };
     let (pixels, frozen_width) = (Arc::clone(&frozen.rgba), frozen.width);
+    let [left, top, right, bottom] = crop;
+    let text_scale = crate::monitors::smallest_scale_in(
+      &crate::monitors::list_monitors(),
+      controller.vd_offset_x.saturating_add(left),
+      controller.vd_offset_y.saturating_add(top),
+      (right - left).unsigned_abs(),
+      (bottom - top).unsigned_abs(),
+    );
     let (id, cancel, result) = (job.id, Arc::clone(&job.cancel), Arc::clone(&job.result));
     let window = hwnd.0 as isize;
     let spawned = std::thread::Builder::new()
@@ -182,6 +190,7 @@ impl AnnotationEditor {
         let limits = OcrLimits {
           cancel,
           deadline: started + DEADLINE,
+          text_scale,
         };
         let (outcome, operation) = match mode {
           Mode::All => (

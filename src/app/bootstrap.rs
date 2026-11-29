@@ -38,6 +38,7 @@ pub fn activate(app: &AppHandle) -> anyhow::Result<Option<Instance>> {
   crate::screenshot::warm_up_desktop_duplication();
   crate::overlay::magnifier::warm_up();
   crate::overlay::chrome::warm_up();
+  crate::probe_profile::seed_last_region(app);
   super::hotkeys::initialize().map_err(anyhow::Error::msg)?;
   super::setup_tray_icon(app).map_err(|error| anyhow::anyhow!(error.to_string()))?;
   crate::shortcuts::setup_global_shortcuts_delayed(app, 250);

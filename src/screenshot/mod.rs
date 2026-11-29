@@ -33,6 +33,8 @@ pub struct CaptureResult {
   /// F3 pinned the selection instead of saving it: the image's top-left in virtual-screen
   /// pixels, where the pin opens.
   pub pin: Option<(i32, i32)>,
+  /// The smallest display scaling under the image, for Copy Text ([`crate::ocr::OcrLimits`]).
+  pub text_scale: f32,
 }
 
 /// Returns a non-colliding path by appending a Windows-style numeric suffix.
@@ -411,6 +413,13 @@ impl Screenshot {
       )
     });
     let selection = selection.selection;
+    let text_scale = crate::monitors::smallest_scale_in(
+      &crate::monitors::list_monitors(),
+      vd_offset_x.saturating_add(selection.x as i32),
+      vd_offset_y.saturating_add(selection.y as i32),
+      selection.width,
+      selection.height,
+    );
 
     // 4. Crop using in-memory data
     let filename_ctx = crate::filename::FilenameContext {
@@ -472,6 +481,7 @@ impl Screenshot {
       quality,
       source_app: selection.source_app.clone(),
       pin,
+      text_scale,
     })
   }
 
@@ -553,6 +563,7 @@ impl Screenshot {
       quality,
       source_app: None,
       pin: None,
+      text_scale: 1.0,
     })
   }
 
@@ -638,6 +649,7 @@ impl Screenshot {
       quality,
       source_app,
       pin: None,
+      text_scale: 1.0,
     })
   }
 }
@@ -745,6 +757,7 @@ mod tests {
       quality: 90,
       source_app: None,
       pin: None,
+      text_scale: 1.0,
     };
 
     assert_eq!(result.width, 1920);

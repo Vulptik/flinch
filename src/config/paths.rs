@@ -56,11 +56,18 @@ mod tests {
     fs::write(&defaults, b"{}").unwrap();
     assert_eq!(default_config_file(&app), Some(defaults));
     fs::remove_file(folder.path().join("resources/defaultConfig.json")).unwrap();
-    assert!(
-      default_config_file(&app)
-        .unwrap()
-        .ends_with("resources/defaultConfig.json")
-    );
+    // Only debug builds fall back to the source tree; a release build has nothing else.
+    let fallback = default_config_file(&app);
+    if cfg!(debug_assertions) {
+      assert!(
+        fallback
+          .as_deref()
+          .is_some_and(|path| path.ends_with("resources/defaultConfig.json")),
+        "{fallback:?}"
+      );
+    } else {
+      assert_eq!(fallback, None);
+    }
   }
 
   #[test]

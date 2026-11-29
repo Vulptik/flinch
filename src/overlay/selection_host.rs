@@ -924,7 +924,7 @@ fn sync_lens<A: SelectionOverlayAdapter>(state: &mut SelectionOverlayWindowState
   let controller = &state.shared.controller;
   let areas = state.magnifier.update(
     controller,
-    |focus| crate::overlay::magnifier::monitor_at(controller, focus),
+    |focus| crate::overlay::magnifier::monitor_and_scale_at(controller, focus),
     state
       .editor
       .as_ref()
@@ -1063,6 +1063,32 @@ fn draw_frame<A: SelectionOverlayAdapter>(state: &mut SelectionOverlayWindowStat
   }
 }
 
+/// Clips `dc` to `damage` and returns the saved state to restore, or `None` (unclipped) when
+/// GDI refuses, so a failure only costs speed.
+///
+/// # Safety
+/// `dc` must be a live DC owned by the calling thread.
+unsafe fn clip_to_damage(
+  dc: windows::Win32::Graphics::Gdi::HDC,
+  damage: windows::Win32::Foundation::RECT,
+) -> Option<i32> {
+  use windows::Win32::Graphics::Gdi::{IntersectClipRect, RestoreDC, SaveDC};
+  // SAFETY: forwarded from this function's contract.
+  let saved = unsafe { SaveDC(dc) };
+  if saved == 0 {
+    tracing::warn!("Failed to save selection damage clipping state");
+    return None;
+  }
+  // SAFETY: forwarded from this function's contract; damage is in client coordinates.
+  if unsafe { IntersectClipRect(dc, damage.left, damage.top, damage.right, damage.bottom) }.0 == 0 {
+    tracing::warn!("Failed to clip selection damage");
+    // SAFETY: restores the state saved above.
+    let _ = unsafe { RestoreDC(dc, saved) };
+    return None;
+  }
+  Some(saved)
+}
+
 fn render_selection_frame<A: SelectionOverlayAdapter>(
   state: &mut SelectionOverlayWindowState<A>,
   hdc: windows::Win32::Graphics::Gdi::HDC,
@@ -1161,7 +1187,27 @@ fn render_selection_frame<A: SelectionOverlayAdapter>(
       .editor
       .as_ref()
       .is_none_or(|editor| editor.shows_selection_indicator(&state.shared.controller));
+    // Only the damage is presented, and without an editor nothing keeps the whole scene, so
+    // drawing just the damage is enough. A lens frame on a wide desktop then copies its own few
+    // hundred pixels instead of the whole dimmed desktop. The editor captures the full scene
+    // into its cache, so it keeps drawing all of it.
+    let saved = if state.editor.is_none() {
+      // SAFETY: the offscreen DC belongs to this overlay thread; restored below.
+      unsafe { clip_to_damage(state.shared.resources.offscreen_dc, damage) }
+    } else {
+      None
+    };
     draw_selection_scene_with_indicator(&mut state.shared, hfont, A::colors(), show_indicator);
+    if let Some(saved) = saved {
+      // SAFETY: restores the state saved by clip_to_damage on the same DC.
+      if !unsafe {
+        windows::Win32::Graphics::Gdi::RestoreDC(state.shared.resources.offscreen_dc, saved)
+      }
+      .as_bool()
+      {
+        tracing::error!("Failed to restore selection damage clipping");
+      }
+    }
   }
   let scene_us = scene_started
     .map(crate::overlay::screenshot::performance::elapsed_us)
@@ -1293,6 +1339,107 @@ fn send_result_and_destroy<A: SelectionOverlayAdapter>(
 mod message_tests;
 
 #[cfg(test)]
+mod damage_tests {
+  use super::*;
+  use crate::overlay::gdi::bitmap::ScreenshotBitmap;
+  use crate::overlay::selection::{Rect, SelectionInteraction};
+  use crate::overlay::selection_core::{SelectionDrawColors, SharedSelectionOverlayState};
+  use std::sync::Arc;
+  use windows::Win32::Foundation::RECT;
+  use windows::Win32::Graphics::Gdi::{DEFAULT_GUI_FONT, GetStockObject, HFONT, RestoreDC};
+
+  fn scene(cached: bool, damage: Option<RECT>) -> Vec<u8> {
+    let (width, height) = (640u32, 400u32);
+    let source: Arc<Vec<u8>> = Arc::new(
+      (0..width * height)
+        .flat_map(|i| [(i % 251) as u8, (i % 113) as u8, (i % 61) as u8, 255])
+        .collect(),
+    );
+    let mut shared =
+      SharedSelectionOverlayState::new(width, height, source.clone(), 0, 0, Instant::now());
+    shared.resources.screenshot =
+      Some(ScreenshotBitmap::from_rgba(&source, width, height).expect("source"));
+    if !cached {
+      shared.resources.background.disable();
+    }
+    // Stale pixels outside the damage must not matter.
+    let mut offscreen = ScreenshotBitmap::from_rgba(
+      &[7u8, 200, 30, 255].repeat((width * height) as usize),
+      width,
+      height,
+    )
+    .expect("offscreen");
+    shared.resources.offscreen_dc = offscreen.dc;
+    shared.controller.interaction = SelectionInteraction::Confirmed {
+      rect: Rect {
+        x: 120.0,
+        y: 90.0,
+        w: 300.0,
+        h: 200.0,
+      },
+      from_snap: false,
+      moving: None,
+      resizing: None,
+    };
+    // SAFETY: the stock font is borrowed, never deleted; the DC stays owned by this test.
+    let font = unsafe { HFONT(GetStockObject(DEFAULT_GUI_FONT).0) };
+    let saved = damage.and_then(|damage| unsafe { clip_to_damage(offscreen.dc, damage) });
+    assert_eq!(saved.is_some(), damage.is_some());
+    draw_selection_scene_with_indicator(&mut shared, font, SelectionDrawColors::DEFAULT, true);
+    if let Some(saved) = saved {
+      // SAFETY: restores the state clip_to_damage saved on this DC.
+      assert!(unsafe { RestoreDC(offscreen.dc, saved) }.as_bool());
+    }
+    offscreen.to_rgba().expect("pixels")
+  }
+
+  /// A lens frame without an editor redraws only its damage, and that damage matches a full
+  /// redraw, with and without the dimmed background cache.
+  #[test]
+  fn a_damage_clipped_scene_matches_the_full_scene_inside_the_damage() {
+    for cached in [true, false] {
+      let full = scene(cached, None);
+      // Across the selection edge, its dimensions label and the dim around it.
+      for damage in [
+        RECT {
+          left: 380,
+          top: 250,
+          right: 560,
+          bottom: 390,
+        },
+        RECT {
+          left: 0,
+          top: 0,
+          right: 135,
+          bottom: 135,
+        },
+      ] {
+        let clipped = scene(cached, Some(damage));
+        for y in damage.top..damage.bottom {
+          for x in damage.left..damage.right {
+            let at = ((y * 640 + x) * 4) as usize;
+            assert_eq!(
+              clipped[at..at + 4],
+              full[at..at + 4],
+              "cached {cached} at {x},{y}"
+            );
+          }
+        }
+        // Outside the damage nothing was drawn.
+        assert_eq!(
+          &clipped[..4],
+          if damage.left == 0 {
+            &full[..4]
+          } else {
+            &[7u8, 200, 30, 255][..]
+          }
+        );
+      }
+    }
+  }
+}
+
+#[cfg(test)]
 mod option_tests {
   use super::*;
 
@@ -1364,6 +1511,113 @@ mod lifecycle_tests {
         1,
         "failed creation retained state"
       );
+    }
+  }
+}
+#[cfg(test)]
+/// A lens frame without an editor (video, GIF, Copy Text) over a frozen desktop, drawn whole and
+/// clipped to its damage. Offscreen:
+/// `cargo test --release --lib selection_host::frame_cost_probe -- --ignored --nocapture`
+mod frame_cost_probe {
+  use super::*;
+  use crate::overlay::gdi::bitmap::ScreenshotBitmap;
+  use crate::overlay::selection::SelectionInteraction;
+  use crate::overlay::selection_core::{SelectionDrawColors, SharedSelectionOverlayState};
+  use std::sync::Arc;
+  use windows::Win32::Foundation::RECT;
+  use windows::Win32::Graphics::Gdi::{
+    DEFAULT_GUI_FONT, GdiFlush, GetStockObject, HFONT, RestoreDC,
+  };
+  #[test]
+  #[ignore = "probe"]
+  fn frame_cost_probe() {
+    for (width, height) in [
+      (2560u32, 1440u32),
+      (3840, 2160),
+      (6400, 2160),
+      (11520, 2160),
+    ] {
+      let source = Arc::new(vec![120u8; (width * height * 4) as usize]);
+      let mut shared =
+        SharedSelectionOverlayState::new(width, height, source.clone(), 0, 0, Instant::now());
+      shared.resources.screenshot =
+        Some(ScreenshotBitmap::from_rgba(&source, width, height).expect("s"));
+      let offscreen = ScreenshotBitmap::from_rgba(&source, width, height).expect("o");
+      shared.resources.offscreen_dc = offscreen.dc;
+      shared.controller.interaction = SelectionInteraction::Idle {
+        snapped_window: None,
+      };
+      let font = unsafe { HFONT(GetStockObject(DEFAULT_GUI_FONT).0) };
+      let mut magnifier = crate::overlay::magnifier::Magnifier::new(true);
+      let mut row = format!("{width}x{height}:");
+      for clipped in [false, true] {
+        let mut times = Vec::new();
+        for frame in 0..40 {
+          shared.controller.cursor_pos = (800.0 + frame as f64 * 3.0, 600.0);
+          let [old, new] = magnifier.update(
+            &shared.controller,
+            |_| {
+              (
+                RECT {
+                  left: 0,
+                  top: 0,
+                  right: width as i32,
+                  bottom: height as i32,
+                },
+                1.5,
+              )
+            },
+            None,
+            Instant::now(),
+            false,
+          );
+          let damage = match (old, new) {
+            (Some(a), Some(b)) => RECT {
+              left: a.left.min(b.left),
+              top: a.top.min(b.top),
+              right: a.right.max(b.right),
+              bottom: a.bottom.max(b.bottom),
+            },
+            (a, b) => a.or(b).unwrap_or(RECT {
+              left: 0,
+              top: 0,
+              right: 10,
+              bottom: 10,
+            }),
+          };
+          let started = Instant::now();
+          let saved = if clipped {
+            unsafe { clip_to_damage(offscreen.dc, damage) }
+          } else {
+            None
+          };
+          draw_selection_scene_with_indicator(
+            &mut shared,
+            font,
+            SelectionDrawColors::DEFAULT,
+            true,
+          );
+          if let Some(saved) = saved {
+            assert!(unsafe { RestoreDC(offscreen.dc, saved) }.as_bool());
+          }
+          let shot = shared.resources.screenshot.as_ref().expect("shot");
+          magnifier
+            .paint(offscreen.dc, shot.dc, width as i32, height as i32, damage)
+            .expect("lens");
+          assert!(unsafe { GdiFlush() }.as_bool());
+          if frame >= 5 {
+            times.push(started.elapsed().as_secs_f64() * 1000.0);
+          }
+        }
+        times.sort_by(f64::total_cmp);
+        row += &format!(
+          " {} median {:.3} ms p95 {:.3} ms;",
+          if clipped { "after" } else { "before" },
+          times[times.len() / 2],
+          times[times.len() * 95 / 100]
+        );
+      }
+      println!("{row}");
     }
   }
 }

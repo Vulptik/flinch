@@ -45,6 +45,7 @@ fn capture(path: std::path::PathBuf) -> CaptureResult {
     quality: 90,
     source_app: None,
     pin: None,
+    text_scale: 1.0,
   }
 }
 

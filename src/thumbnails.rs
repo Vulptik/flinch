@@ -63,9 +63,24 @@ impl Pixels {
   }
 }
 
+/// Parallel tests take turns, so one test's extraction never makes another's return "still being
+/// extracted"; the refusal itself is tested through [`extract_bounded_now`].
+#[cfg(test)]
+static TEST_TURN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 /// One thumbnail, waiting at most `timeout`. Only one runs at a time: while one is still going,
 /// even after its caller gave up, later calls return an error at once.
 pub(crate) async fn extract_bounded(
+  path: PathBuf,
+  size: u32,
+  timeout: Duration,
+) -> Result<Pixels, String> {
+  #[cfg(test)]
+  let _turn = TEST_TURN.lock().await;
+  extract_bounded_now(path, size, timeout).await
+}
+
+async fn extract_bounded_now(
   path: PathBuf,
   size: u32,
   timeout: Duration,
@@ -356,9 +371,13 @@ mod tests {
     ));
     assert!(missing.is_err());
     // A caller that gives up leaves the extraction running; the next call does not start another.
-    NOTIFICATION_BUSY.store(true, Ordering::Release);
-    let busy = runtime.block_on(extract_bounded(image, 64, Duration::from_secs(20)));
-    NOTIFICATION_BUSY.store(false, Ordering::Release);
+    let busy = runtime.block_on(async {
+      let _turn = TEST_TURN.lock().await;
+      NOTIFICATION_BUSY.store(true, Ordering::Release);
+      let busy = extract_bounded_now(image, 64, Duration::from_secs(20)).await;
+      NOTIFICATION_BUSY.store(false, Ordering::Release);
+      busy
+    });
     assert!(busy.unwrap_err().contains("still being extracted"));
   }
 

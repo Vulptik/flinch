@@ -20,6 +20,19 @@ const KEYS: &str = include_str!("../resources/ocr/keys.txt");
 
 const MAX_IMAGE_PIXELS: u64 = 64_000_000;
 const MAX_DETECT_SIDE: f32 = 2048.0;
+/// Text at 100% display scaling still detects every line at this detector scale; below it,
+/// small lines start to vanish (a 6400 px wide selection shrunk to 2048 px lost most of them).
+/// Text on a display scaled above 100% is proportionally larger and can shrink further.
+const MIN_TEXT_SCALE: f32 = 0.8;
+/// Bounds a huge selection's detection time; past it, small text may be missed.
+const MAX_DETECT_PIXELS: f32 = 16_000_000.0;
+/// One detector run's input. Larger inputs run in strips of about this size, because the
+/// model's memory grows with its input: about 370 MB here, 1.5 GB for a 5120×1728 input.
+const STRIP_PIXELS: u32 = 2048 * 1152;
+/// Rows each strip shares with its neighbours. A strip keeps only lines centered in its own
+/// rows, so any line up to twice this tall lies wholly inside the strip that keeps it.
+const STRIP_OVERLAP: u32 = 96;
+const MIN_STRIP_ROWS: u32 = 128;
 const MIN_DETECT_SIDE: f32 = 64.0;
 const DETECT_STRIDE: f32 = 32.0;
 const DETECT_MEAN: [f32; 3] = [0.485, 0.456, 0.406];
@@ -55,6 +68,9 @@ pub(crate) enum OcrError {
 pub(crate) struct OcrLimits {
   pub(crate) cancel: Arc<AtomicBool>,
   pub(crate) deadline: Instant,
+  /// The smallest display scaling under the image (1.0 = 100%), which bounds how small its
+  /// text can be and so how far detection may shrink it. 1.0 when unknown never loses text.
+  pub(crate) text_scale: f32,
 }
 
 impl OcrLimits {
@@ -109,7 +125,7 @@ pub(crate) fn recognize(
   limits.check()?;
   let regions = {
     let model = Model::load_static_slice(DETECT_MODEL).context("Load text detection model")?;
-    detect(&model, &image)?
+    detect(&model, &image, limits)?
   };
   limits.check()?;
   if regions.is_empty() {
@@ -152,7 +168,7 @@ pub(crate) fn detect_lines(
   limits.check()?;
   let model = Model::load_static_slice(DETECT_MODEL).context("Load text detection model")?;
   limits.check()?;
-  let regions = detect(&model, &image)?;
+  let regions = detect(&model, &image, limits)?;
   limits.check()?;
   Ok(
     regions
@@ -206,32 +222,92 @@ fn run(model: &Model, shape: [usize; 4], data: Vec<f32>) -> anyhow::Result<(Vec<
   Ok((tensor.shape().to_vec(), tensor.to_vec()))
 }
 
-/// Keeps small selections readable and large ones within the detector budget.
-fn detection_size(width: u32, height: u32) -> (u32, u32) {
+/// Keeps small selections readable and large ones within the detector budget. Past
+/// `MAX_DETECT_SIDE`, a selection shrinks only as far as its smallest text allows.
+fn detection_size(width: u32, height: u32, text_scale: f32) -> (u32, u32) {
   let (width, height) = (width as f32, height as f32);
-  let limit = MAX_DETECT_SIDE / width.max(height);
-  let scale = (MIN_DETECT_SIDE / width.min(height)).max(1.0).min(limit);
+  let text_scale = if text_scale.is_finite() {
+    text_scale.max(1.0)
+  } else {
+    1.0
+  };
+  let shrink = (MAX_DETECT_SIDE / width.max(height)).max(MIN_TEXT_SCALE / text_scale);
+  let budget = (MAX_DETECT_PIXELS / (width * height)).sqrt();
+  let scale = (MIN_DETECT_SIDE / width.min(height))
+    .max(1.0)
+    .min(shrink)
+    .min(budget);
   let round = |side: f32| ((side * scale / DETECT_STRIDE).round().max(1.0) * DETECT_STRIDE) as u32;
   (round(width), round(height))
 }
 
-fn detect(model: &Model, image: &RgbImage) -> anyhow::Result<Vec<Region>> {
+/// The detector input's rows, split so each run stays near `STRIP_PIXELS`. Each entry is the
+/// rows a strip keeps lines from; it reads `STRIP_OVERLAP` more on either side.
+fn strips(width: u32, height: u32) -> Vec<(u32, u32)> {
+  let stride = DETECT_STRIDE as u32;
+  if width.saturating_mul(height) <= STRIP_PIXELS {
+    return vec![(0, height)];
+  }
+  let rows = STRIP_PIXELS / width.max(1) / stride * stride;
+  let owned = rows.saturating_sub(2 * STRIP_OVERLAP).max(MIN_STRIP_ROWS);
+  (0..height)
+    .step_by(owned as usize)
+    .map(|top| (top, (top + owned).min(height)))
+    .collect()
+}
+
+fn detect(model: &Model, image: &RgbImage, limits: &OcrLimits) -> Result<Vec<Region>, OcrError> {
   let (width, height) = image.dimensions();
-  let (input_width, input_height) = detection_size(width, height);
+  let (input_width, input_height) = detection_size(width, height, limits.text_scale);
   let resized = imageops::resize(
     image,
     input_width,
     input_height,
     imageops::FilterType::Triangle,
   );
-  let (w, h) = (input_width as usize, input_height as usize);
+  let row_scale = height as f32 / input_height as f32;
+  let mut found = Vec::new();
+  for (top, bottom) in strips(input_width, input_height) {
+    limits.check()?;
+    let from = top.saturating_sub(STRIP_OVERLAP);
+    let to = (bottom + STRIP_OVERLAP).min(input_height);
+    let size = (width as f32, (to - from) as f32 * row_scale);
+    let offset = from as f32 * row_scale;
+    let kept = (top as f32 * row_scale, bottom as f32 * row_scale);
+    let last = bottom == input_height;
+    found.extend(
+      detect_rows(model, &resized, from, to, size)?
+        .into_iter()
+        .map(|region| Region {
+          center: (region.center.0, region.center.1 + offset),
+          ..region
+        })
+        .filter(|region| region.center.1 >= kept.0 && (region.center.1 < kept.1 || last)),
+    );
+  }
+  Ok(found)
+}
+
+/// Runs the detector on rows `from..to` of its input; regions come back in the coordinates of
+/// the matching image rows, whose size is `size`.
+fn detect_rows(
+  model: &Model,
+  input: &RgbImage,
+  from: u32,
+  to: u32,
+  size: Point,
+) -> anyhow::Result<Vec<Region>> {
+  let (w, h) = (input.width() as usize, (to - from) as usize);
   let mut data = vec![0f32; 3 * w * h];
-  for (x, y, pixel) in resized.enumerate_pixels() {
-    // The models were trained on BGR images.
-    let bgr = [pixel[2], pixel[1], pixel[0]];
-    for channel in 0..3 {
-      data[channel * w * h + y as usize * w + x as usize] =
-        (f32::from(bgr[channel]) / 255.0 - DETECT_MEAN[channel]) / DETECT_STD[channel];
+  for y in 0..h {
+    for x in 0..w {
+      let pixel = input.get_pixel(x as u32, from + y as u32);
+      // The models were trained on BGR images.
+      let bgr = [pixel[2], pixel[1], pixel[0]];
+      for channel in 0..3 {
+        data[channel * w * h + y * w + x] =
+          (f32::from(bgr[channel]) / 255.0 - DETECT_MEAN[channel]) / DETECT_STD[channel];
+      }
     }
   }
   let (shape, map) = run(model, [1, 3, h, w], data)?;
@@ -242,23 +318,15 @@ fn detect(model: &Model, image: &RgbImage) -> anyhow::Result<Vec<Region>> {
     map_width > 0 && map_height > 0 && map.len() >= map_width * map_height,
     "Unexpected text detection output {shape:?}"
   );
-  Ok(regions(&map, map_width, map_height, width, height))
+  Ok(regions(&map, map_width, map_height, size))
 }
 
-/// Finds connected text areas in the probability map, in image coordinates.
-fn regions(
-  map: &[f32],
-  map_width: usize,
-  map_height: usize,
-  width: u32,
-  height: u32,
-) -> Vec<Region> {
+/// Finds connected text areas in the probability map, in the coordinates of an image of `size`.
+fn regions(map: &[f32], map_width: usize, map_height: usize, size: Point) -> Vec<Region> {
+  let (width, height) = size;
   let mut seen = vec![false; map_width * map_height];
   let mut found = Vec::new();
-  let scale = (
-    width as f32 / map_width as f32,
-    height as f32 / map_height as f32,
-  );
+  let scale = (width / map_width as f32, height / map_height as f32);
   for start in 0..map_width * map_height {
     if seen[start] || map[start] <= TEXT_THRESHOLD {
       continue;
@@ -294,7 +362,7 @@ fn regions(
       continue;
     }
     let hull = convex_hull(outline(&pixels));
-    if let Some(region) = fit_region(&hull, scale, (width as f32, height as f32)) {
+    if let Some(region) = fit_region(&hull, scale, (width, height)) {
       found.push(region);
     }
   }
@@ -624,7 +692,7 @@ pub(crate) fn read_lines(
   limits.check()?;
   let regions = {
     let model = Model::load_static_slice(DETECT_MODEL).context("Load text detection model")?;
-    detect(&model, &image)?
+    detect(&model, &image, limits)?
   };
   limits.check()?;
   if regions.is_empty() {

@@ -32,6 +32,29 @@ pub fn identity_suffix() -> &'static str {
   }
 }
 
+/// Gives a probe's Capture Last Region an area to replay: 800×600 (or the whole primary monitor,
+/// if smaller) in the middle of the primary monitor, on the layout in use. A profile that already
+/// holds a usable region keeps it. Ordinary builds do nothing.
+pub fn seed_last_region(app: &crate::app::context::AppHandle) {
+  if folder().is_none() || crate::last_region::recall(app).is_some() {
+    return;
+  }
+  let Some(primary) = crate::monitors::get_primary_monitor() else {
+    tracing::warn!("Speed probe found no primary monitor for its last region");
+    return;
+  };
+  let (width, height) = (primary.width.min(800), primary.height.min(600));
+  crate::last_region::remember(
+    app,
+    crate::last_region::Region {
+      x: primary.x + ((primary.width - width) / 2) as i32,
+      y: primary.y + ((primary.height - height) / 2) as i32,
+      width,
+      height,
+    },
+  );
+}
+
 #[cfg(test)]
 mod tests {
   use super::*;

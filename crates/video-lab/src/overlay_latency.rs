@@ -53,6 +53,9 @@ struct Options {
   runs: u32,
   gap: Duration,
   output: PathBuf,
+  /// `--overlay none`: the shortcut opens no overlay (Capture Last Region), so each press is only
+  /// sent, `gap` apart, and the timing comes from the tool's own log.
+  overlay: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -119,6 +122,7 @@ fn parse_options(args: &[OsString]) -> Result<Options> {
   let mut runs = 20;
   let mut gap = Duration::from_millis(1500);
   let mut output = None;
+  let mut overlay = true;
   let mut args = args.iter();
   while let Some(flag) = args.next() {
     let flag = flag
@@ -152,6 +156,13 @@ fn parse_options(args: &[OsString]) -> Result<Options> {
         );
       },
       "--output" => output = Some(PathBuf::from(value)),
+      "--overlay" => {
+        overlay = match value {
+          "expect" => true,
+          "none" => false,
+          _ => return Err(EngineError::protocol("--overlay must be expect or none")),
+        };
+      },
       _ => return Err(EngineError::protocol(format!("Unknown option {flag}"))),
     }
   }
@@ -166,6 +177,7 @@ fn parse_options(args: &[OsString]) -> Result<Options> {
     runs,
     gap,
     output: output.ok_or_else(|| missing("--output"))?,
+    overlay,
   })
 }
 
@@ -381,6 +393,28 @@ pub(crate) fn close_overlay(window: isize) -> Result<bool> {
 fn measure(options: &Options) -> Result<Report> {
   let keys = parse_keys(&options.keys)?;
   let screen = screen_size();
+  if !options.overlay {
+    for _ in 0..=options.runs {
+      press(&keys)?;
+      std::thread::sleep(options.gap);
+    }
+    return Ok(Report {
+      tool: options.tool.clone(),
+      processes: options.processes.clone(),
+      keys: options.keys.clone(),
+      gap_ms: options.gap.as_millis(),
+      end_boundary: "none: presses only, timed by the tool's own log",
+      screen,
+      warmup_ms: None,
+      samples_ms: Vec::new(),
+      median_ms: None,
+      min_ms: None,
+      max_ms: None,
+      timeouts: 0,
+      window_classes: Vec::new(),
+      stopped_early: None,
+    });
+  }
   let mut scanner = Scanner::new(options.processes.clone(), screen);
   let mut warmup_ms = None;
   let mut samples_ms = Vec::new();
@@ -485,6 +519,13 @@ mod tests {
     let options = parse_options(&args(&complete))?;
     assert_eq!(options.processes, ["flinch.exe", "other.exe"]);
     assert_eq!(options.runs, 20);
+    assert!(options.overlay);
+    let mut presses_only = complete.to_vec();
+    presses_only.extend(["--overlay", "none"]);
+    assert!(!parse_options(&args(&presses_only))?.overlay);
+    let mut unknown = complete.to_vec();
+    unknown.extend(["--overlay", "maybe"]);
+    assert!(parse_options(&args(&unknown)).is_err());
     assert!(parse_options(&args(&complete[..6])).is_err());
     let mut too_many = complete.to_vec();
     too_many.extend(["--runs", "201"]);

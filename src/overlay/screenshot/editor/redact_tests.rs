@@ -314,6 +314,7 @@ fn redact_all_text_covers_real_interface_text_from_a_background_job() {
     &OcrLimits {
       cancel: Arc::new(AtomicBool::new(false)),
       deadline: Instant::now() + DEADLINE,
+      text_scale: 1.0,
     },
   )
   .expect("lines");
@@ -522,6 +523,7 @@ fn sensitive_detection_reports_crops_outside_the_capture_and_stops_when_cancelle
   let limits = OcrLimits {
     cancel: Arc::new(AtomicBool::new(false)),
     deadline: Instant::now() + DEADLINE,
+    text_scale: 1.0,
   };
   let pixels = vec![255u8; 8 * 8 * 4];
   assert_eq!(
@@ -596,6 +598,7 @@ fn detection_reports_images_too_large_and_crops_outside_the_capture() {
   let limits = OcrLimits {
     cancel: Arc::new(AtomicBool::new(false)),
     deadline: Instant::now() + DEADLINE,
+    text_scale: 1.0,
   };
   let pixels = vec![255u8; 8 * 8 * 4];
   assert_eq!(
@@ -641,6 +644,7 @@ fn redaction_detection_timing() {
       let limits = OcrLimits {
         cancel: Arc::new(AtomicBool::new(false)),
         deadline: Instant::now() + DEADLINE,
+        text_scale: 1.0,
       };
       let started = Instant::now();
       let (width, height) = picture.dimensions();

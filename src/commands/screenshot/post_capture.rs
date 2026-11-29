@@ -123,7 +123,13 @@ pub async fn copy_rgba_and_maybe_save(
     config,
     operation_name,
     titles,
-    |pixels, path| copy_screenshot_to_clipboard_with_retry(app, width, height, pixels, path),
+    |pixels, path| async move {
+      // The speed probe runs beside the user's own session: it never replaces their clipboard.
+      if crate::probe_profile::folder().is_some() {
+        return Ok(());
+      }
+      copy_screenshot_to_clipboard_with_retry(app, width, height, pixels, path).await
+    },
   )
   .await
 }

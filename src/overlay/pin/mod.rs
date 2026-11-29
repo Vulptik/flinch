@@ -1263,6 +1263,7 @@ fn save(pin: &Pin) -> tokio::task::JoinHandle<()> {
       quality: config.screenshot_quality,
       source_app: None,
       pin: None,
+      text_scale: 1.0,
     };
     if let Err(error) = crate::commands::screenshot::post_capture::handle_capture_result(
       &app, result, &config, "pin_save",

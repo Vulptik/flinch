@@ -21,6 +21,7 @@ fn result(path: std::path::PathBuf) -> CaptureResult {
     quality: 90,
     source_app: Some("fixture".into()),
     pin: None,
+    text_scale: 1.0,
   }
 }
 fn notices(app: &AppHandle) -> Vec<crate::overlay::notification::NotificationRequest> {

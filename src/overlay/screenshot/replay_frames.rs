@@ -793,7 +793,7 @@ fn render_replay_frames() {
           .then(|| editor.crop_toolbar_rect(&shared.controller))
           .flatten();
         let clock = epoch + Duration::from_secs_f64(index as f64 / 30.0);
-        lens.update(&shared.controller, |_| full, toolbar, clock, true);
+        lens.update(&shared.controller, |_| (full, 1.0), toolbar, clock, true);
       }
       // After the scene and its cache, as in the selection host.
       let paint_lens = |magnifier: &mut Option<crate::overlay::magnifier::Magnifier>,

@@ -235,8 +235,13 @@ pub fn show_with_open_folder(app: &AppHandle, title: &str, body: &str, path: Pat
 
 /// Thumbnails are cropped into the notification's slot, so this leaves room at any scale.
 const SAVED_FILE_THUMBNAIL: u32 = 256;
-/// How long a file's notification waits for its thumbnail before going without.
+/// How long a file's notification waits for its thumbnail before going without. Tests share the
+/// machine with a whole parallel suite, so they wait longer; the deadline itself is tested in
+/// `thumbnails`.
+#[cfg(not(test))]
 const SAVED_FILE_THUMBNAIL_WAIT: std::time::Duration = std::time::Duration::from_millis(400);
+#[cfg(test)]
+const SAVED_FILE_THUMBNAIL_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// A notification about a capture file (a saved recording or GIF, a recent capture copied again),
 /// with the recording engine's picture of its last frame when the file was just recorded, else

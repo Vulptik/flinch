@@ -93,7 +93,7 @@ fn tray_menu_scenarios() {
   );
   app.isolate_config_path(folder.path().join("settings.json"));
 
-  without_menu_every_entry_point_is_a_no_op(&app);
+  without_menu_every_entry_point_is_a_no_op();
   window_hook_marks_only_menu_windows();
   right_click_opens_fills_and_toggles(&app, &captures);
   submenu_follows_hover_delays_and_keyboard(&app);
@@ -111,10 +111,10 @@ fn tray_menu_scenarios() {
   crate::app::tray::remember_menu_recent(Vec::new());
 }
 
-fn without_menu_every_entry_point_is_a_no_op(app: &AppHandle) {
+fn without_menu_every_entry_point_is_a_no_op() {
   assert!(current().is_none());
   assert!(!uses_native_menu());
-  refresh(app);
+  refresh();
   focus_changed();
   shutdown();
   thumbnail_ready(PathBuf::from("missing.png"), Err("none".into()));
@@ -187,7 +187,7 @@ fn right_click_opens_fills_and_toggles(app: &AppHandle, captures: &[RecentCaptur
   reopen(app);
   // An open menu refreshes in place, keeping the rows the same model.
   let model = menu().borrow().recent_rows.clone();
-  refresh(app);
+  refresh();
   assert!(Rc::ptr_eq(&model, &menu().borrow().recent_rows));
   assert_eq!(recent.get_rows().row_count(), captures.len());
   // A tray state update reaches the open menu on the owner thread, without a tray icon.
@@ -344,8 +344,7 @@ fn thumbnails_update_rows_in_place(captures: &[RecentCapture]) {
     (PathBuf::from("dropped.png"), 1),
     Image::from_rgba8_premultiplied(pixels(2)),
   );
-  let app = menu().borrow().app.clone();
-  refresh(&app);
+  refresh();
   assert_eq!(menu().borrow().thumbnails.len(), 1);
   assert!(recent.get_rows().row_data(1).unwrap().has_thumbnail);
   // A changed list replaces the rows instead of updating them one by one.
@@ -356,7 +355,7 @@ fn thumbnails_update_rows_in_place(captures: &[RecentCapture]) {
     set_recent_rows(&state);
   }
   assert_eq!(recent.get_rows().row_count(), 1);
-  refresh(&app);
+  refresh();
   assert_eq!(recent.get_rows().row_count(), captures.len());
 }
 

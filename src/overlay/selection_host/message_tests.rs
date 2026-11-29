@@ -603,10 +603,13 @@ fn m_shows_the_lens_before_any_selection_and_a_held_key_does_not_flip_it() {
   );
 
   // WHEEL_DELTA in the high word of wParam, one notch up then one down.
+  // The lens follows this machine's monitor scaling, so compare wheel levels.
+  let zooms = crate::overlay::magnifier::zooms_at(lens.scale);
+  assert_eq!(lens.zoom, zooms[1]);
   f.send(WM_MOUSEWHEEL, 120 << 16);
-  assert_eq!(f.state().magnifier.lens().expect("zoomed").zoom, 7);
+  assert_eq!(f.state().magnifier.lens().expect("zoomed").zoom, zooms[2]);
   f.send(WM_MOUSEWHEEL, (-120i16 as u16 as usize) << 16);
-  assert_eq!(f.state().magnifier.lens().expect("zoomed").zoom, 5);
+  assert_eq!(f.state().magnifier.lens().expect("zoomed").zoom, zooms[1]);
 
   f.send(WM_KEYDOWN, 0x4D);
   assert!(f.state().magnifier.lens().is_none());

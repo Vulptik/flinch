@@ -1,6 +1,7 @@
 //! Standalone developer lab. No installation, app configuration or global hooks.
 mod comparison;
 mod console;
+mod displays;
 mod freeze_latency;
 pub mod i18n;
 mod overlay_latency;
@@ -231,6 +232,7 @@ fn dispatch(args: &[OsString]) -> Result<()> {
     "record" | "scenario" => record(&args[1..], command == "scenario"),
     "compare" => compare(&args[1..]),
     "overlay-latency" => overlay_latency::command(&args[1..]),
+    "displays" => print_json(&displays::layout()?),
     "freeze-latency" => freeze_latency::command(&args[1..]),
     "host-smoke" => host_smoke(&args[1..]),
     "gif" => gif_command(&args[1..]),

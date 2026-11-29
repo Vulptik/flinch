@@ -58,6 +58,26 @@ impl MonitorInfo {
   }
 }
 
+/// The smallest display scaling among the monitors overlapping a rectangle in virtual-screen
+/// pixels, so text recognition knows how small text in it can be. 1.0 when none overlaps.
+pub fn smallest_scale_in(monitors: &[MonitorInfo], x: i32, y: i32, width: u32, height: u32) -> f32 {
+  let (right, bottom) = (
+    x.saturating_add(width.min(i32::MAX as u32) as i32),
+    y.saturating_add(height.min(i32::MAX as u32) as i32),
+  );
+  monitors
+    .iter()
+    .filter(|monitor| {
+      let monitor_right = monitor.x.saturating_add(monitor.width as i32);
+      let monitor_bottom = monitor.y.saturating_add(monitor.height as i32);
+      x.max(monitor.x) < right.min(monitor_right) && y.max(monitor.y) < bottom.min(monitor_bottom)
+    })
+    .map(|monitor| monitor.dpi_scale as f32)
+    .filter(|scale| scale.is_finite() && *scale > 0.0)
+    .reduce(f32::min)
+    .unwrap_or(1.0)
+}
+
 /// Find the monitor containing the given point in virtual screen coordinates.
 ///
 /// Returns `None` if no monitor contains the point (shouldn't happen with
@@ -202,6 +222,30 @@ mod tests {
       logical_width: width,
       logical_height: height,
     }
+  }
+
+  #[test]
+  fn smallest_scale_covers_only_monitors_under_the_rectangle() {
+    // A 150% 4K monitor left of a 100% 1440p one, the second lower and in physical pixels.
+    let monitors = [
+      MonitorInfo {
+        dpi_scale: 1.5,
+        ..make_monitor("4k", "4K", 0, 0, 3840, 2160, true)
+      },
+      make_monitor("qhd", "1440p", 3840, 400, 2560, 1440, false),
+    ];
+    assert_eq!(smallest_scale_in(&monitors, 100, 100, 800, 600), 1.5);
+    assert_eq!(smallest_scale_in(&monitors, 3000, 500, 1600, 400), 1.0);
+    assert_eq!(smallest_scale_in(&monitors, 4000, 500, 100, 100), 1.0);
+    // Touching an edge is not overlapping, and the gap above the 1440p monitor is not on it.
+    assert_eq!(smallest_scale_in(&monitors, 3000, 0, 840, 300), 1.5);
+    assert_eq!(smallest_scale_in(&monitors, 3840, 0, 500, 300), 1.0);
+    assert_eq!(smallest_scale_in(&[], 0, 0, 10, 10), 1.0);
+    let broken = [MonitorInfo {
+      dpi_scale: f64::NAN,
+      ..make_monitor("x", "x", 0, 0, 100, 100, true)
+    }];
+    assert_eq!(smallest_scale_in(&broken, 0, 0, 10, 10), 1.0);
   }
 
   #[test]

@@ -318,17 +318,19 @@ pub(crate) fn uses_native_menu() -> bool {
 }
 
 /// Recording state or recent captures changed: an open menu updates in place.
-pub(crate) fn refresh(app: &AppHandle) {
+pub(crate) fn refresh() {
   let Some(menu) = current() else {
     return;
   };
+  // The menu shows its own app's state. A refresh queued by another app handle (tests run many
+  // isolated ones on one shared event loop) must not fill it with that app's recent captures.
   let open = menu
     .try_borrow()
     .ok()
     .filter(|menu| menu.open)
-    .map(|menu| menu.scale);
-  if let Some(scale) = open {
-    fill(&menu, app, scale);
+    .map(|menu| (menu.scale, menu.app.clone()));
+  if let Some((scale, app)) = open {
+    fill(&menu, &app, scale);
   }
 }
 

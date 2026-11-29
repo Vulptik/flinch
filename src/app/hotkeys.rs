@@ -312,9 +312,19 @@ impl GlobalShortcut {
 
 #[cfg(test)]
 mod tests {
+  /// The owner, registry and dispatch counter are process-wide, so tests touching them take turns.
+  static NATIVE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+  fn native_turn() -> std::sync::MutexGuard<'static, ()> {
+    NATIVE
+      .lock()
+      .unwrap_or_else(|poisoned| poisoned.into_inner())
+  }
+
   #[test]
   fn empty_native_manager_keeps_ownership_on_its_hidden_window_thread_without_registering_keys() {
     use super::*;
+    let _turn = native_turn();
     assert!(ENTRIES.lock().unwrap().is_empty());
     assert!(with_manager(|_| Ok(())).is_err());
     initialize().unwrap();
@@ -396,6 +406,7 @@ mod tests {
   }
   #[test]
   fn timed_out_queued_registration_cannot_run_late_and_failed_submission_releases_capacity() {
+    let _turn = native_turn();
     assert_eq!(
       enqueue(
         |task| {
@@ -480,6 +491,7 @@ mod tests {
   #[test]
   fn native_hotkey_owner_can_initialize_query_empty_registry_and_shutdown_without_registering_keys()
   {
+    let _turn = native_turn();
     std::thread::spawn(|| {
       assert_eq!(OWNER.load(Ordering::Acquire), 0);
       initialize().unwrap();

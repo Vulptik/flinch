@@ -331,12 +331,36 @@ unsafe fn draw_dashed_vertical(
   let _ = unsafe { DeleteObject(brush.into()) };
 }
 
-/// Draw a semi-transparent dark dim over the entire DC.
+/// Draw a semi-transparent dark dim over the entire DC, or only its clip box when clipped.
 /// alpha: 0=transparent, 255=opaque. Typical use: 160.
+///
+/// GDI clips a stretched blend only after computing all of it, so the blend itself is limited
+/// to the clip box: dimming 11520×2160 took 63 ms, even clipped to a lens-sized area.
 ///
 /// # Safety
 /// Caller must ensure `dc` is a valid HDC.
 pub unsafe fn draw_dim_layer(dc: HDC, width: i32, height: i32, alpha: u8) -> Result<(), String> {
+  let mut clip = RECT::default();
+  // SAFETY: the caller guarantees a live DC; clip is a valid out pointer.
+  let region = unsafe { windows::Win32::Graphics::Gdi::GetClipBox(dc, &mut clip) };
+  let area = if region == windows::Win32::Graphics::Gdi::GDI_REGION_TYPE(0) {
+    RECT {
+      left: 0,
+      top: 0,
+      right: width,
+      bottom: height,
+    }
+  } else {
+    RECT {
+      left: clip.left.max(0),
+      top: clip.top.max(0),
+      right: clip.right.min(width),
+      bottom: clip.bottom.min(height),
+    }
+  };
+  if area.right <= area.left || area.bottom <= area.top {
+    return Ok(());
+  }
   let tmp_dc = unsafe { CreateCompatibleDC(Some(dc)) };
   if tmp_dc.is_invalid() {
     return Err("draw_dim_layer: CreateCompatibleDC failed".to_string());
@@ -367,7 +391,21 @@ pub unsafe fn draw_dim_layer(dc: HDC, width: i32, height: i32, alpha: u8) -> Res
     SourceConstantAlpha: alpha,
     AlphaFormat: 0,
   };
-  let ok = unsafe { AlphaBlend(dc, 0, 0, width, height, tmp_dc, 0, 0, 1, 1, blend) };
+  let ok = unsafe {
+    AlphaBlend(
+      dc,
+      area.left,
+      area.top,
+      area.right - area.left,
+      area.bottom - area.top,
+      tmp_dc,
+      0,
+      0,
+      1,
+      1,
+      blend,
+    )
+  };
 
   unsafe {
     let _ = SelectObject(tmp_dc, old);

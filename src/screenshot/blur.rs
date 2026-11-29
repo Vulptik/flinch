@@ -317,6 +317,7 @@ mod tests {
     let limits = crate::ocr::OcrLimits {
       cancel: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
       deadline: std::time::Instant::now() + std::time::Duration::from_secs(60),
+      text_scale: 1.0,
     };
     let text = crate::ocr::recognize(&output, width, height, &limits).expect("text");
     assert!(!text.contains("Capture"), "{text}");

@@ -431,7 +431,7 @@ pub fn update_tray_recording_state(app: &AppHandle) {
     let lang = crate::i18n::get_lang(&app);
     let t = crate::i18n::tray(&lang);
     let session = crate::state::current_recording_session(&app);
-    super::tray_menu::refresh(&app);
+    super::tray_menu::refresh();
     TRAY.with(|slot| {
       if let Some(tray) = slot.borrow_mut().as_mut() {
         // Publish only a complete menu; failures retain the previous one.

@@ -89,11 +89,32 @@ pub(super) fn snap(points: &[(i32, i32)], lines: &[Bounds]) -> Option<(Vec<(i32,
   } else {
     right.min(line[2])
   };
-  let width =
-    ((height + HIGHLIGHTER_SCALE - 1) / HIGHLIGHTER_SCALE).clamp(1, MAX_HIGHLIGHTER_WIDTH);
+  // Detected boxes of neighbouring lines can overlap. Each band stops halfway into that overlap, so
+  // bands on adjacent lines meet instead of stacking into a lighter or darker seam.
+  let (mut top, mut bottom) = (line[1], line[3]);
+  for other in lines {
+    if other == line || other[2].min(end) <= other[0].max(start) {
+      continue;
+    }
+    if other[1] < line[1] && other[3] > line[1] {
+      top = top.max((line[1] + other[3] + 1) / 2);
+    }
+    if other[3] > line[3] && other[1] < line[3] {
+      bottom = bottom.min((line[3] + other[1]) / 2);
+    }
+  }
+  let trimmed = (top, bottom) != (line[1], line[3]);
+  // A free band rounds up so it never leaves text uncovered; a trimmed one rounds down so it never
+  // reaches back into its neighbour, even by the half pixel an odd height centers on.
+  let units = if trimmed {
+    (bottom - top - (bottom - top) % 2) / HIGHLIGHTER_SCALE
+  } else {
+    (bottom - top + HIGHLIGHTER_SCALE - 1) / HIGHLIGHTER_SCALE
+  };
+  let width = units.clamp(1, MAX_HIGHLIGHTER_WIDTH);
   // Round caps reach half the band beyond each point; a quarter keeps the ends on the text.
   let inset = width * HIGHLIGHTER_SCALE / 4;
-  let level = (line[1] + line[3]) / 2;
+  let level = (top + bottom) / 2;
   // Text no wider than the band is covered by one round dot.
   let points = if end - start > width * HIGHLIGHTER_SCALE {
     vec![(start + inset, level), (end - inset, level)]

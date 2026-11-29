@@ -5,6 +5,7 @@ fn limits() -> OcrLimits {
   OcrLimits {
     cancel: Arc::new(AtomicBool::new(false)),
     deadline: Instant::now() + Duration::from_secs(120),
+    text_scale: 1.0,
   }
 }
 
@@ -138,13 +139,144 @@ fn image_limits_are_checked_before_any_allocation() {
 
 #[test]
 fn detector_input_stays_aligned_and_within_budget() {
-  assert_eq!(detection_size(640, 640), (640, 640));
-  assert_eq!(detection_size(200, 30), (416, 64));
-  assert_eq!(detection_size(3840, 2160), (2048, 1152));
-  assert_eq!(detection_size(7680, 16), (2048, 32));
-  assert_eq!(detection_size(1, 1), (64, 64));
-  let (width, height) = detection_size(1023, 517);
+  assert_eq!(detection_size(640, 640, 1.0), (640, 640));
+  assert_eq!(detection_size(200, 30, 1.0), (416, 64));
+  assert_eq!(detection_size(2560, 1440, 1.0), (2048, 1152));
+  assert_eq!(detection_size(1, 1, 1.0), (64, 64));
+  let (width, height) = detection_size(1023, 517, 1.0);
   assert_eq!((width % 32, height % 32), (0, 0));
+}
+
+#[test]
+fn large_selections_shrink_only_as_far_as_their_smallest_text_allows() {
+  // 100% text keeps 80% of its size; 150% text may shrink to the old 2048 px limit.
+  assert_eq!(detection_size(3840, 2160, 1.0), (3072, 1728));
+  assert_eq!(detection_size(3840, 2160, 1.5), (2048, 1152));
+  assert_eq!(detection_size(3840, 2160, 3.0), (2048, 1152));
+  // A 4K and a 1440p monitor side by side: the 100% one decides.
+  assert_eq!(detection_size(6400, 2160, 1.0), (5120, 1728));
+  assert_eq!(detection_size(7680, 16, 1.0), (6144, 32));
+  // Unknown or nonsense scaling is treated as 100%.
+  for unknown in [f32::NAN, f32::INFINITY, 0.0, -2.0] {
+    assert_eq!(
+      detection_size(3840, 2160, unknown),
+      (3072, 1728),
+      "{unknown}"
+    );
+  }
+  // The pixel budget still bounds a huge selection.
+  let (width, height) = detection_size(16_000, 4_000, 1.0);
+  assert!(width as f32 * height as f32 <= MAX_DETECT_PIXELS * 1.01);
+  assert_eq!((width, height), (8000, 2016));
+}
+
+#[test]
+fn strips_cover_every_row_once_and_stay_near_one_run() {
+  assert_eq!(strips(2048, 1152), vec![(0, 1152)]);
+  for (width, height) in [
+    (5120, 1728),
+    (3072, 1728),
+    (6144, 32),
+    (8000, 2016),
+    (9984, 640),
+  ] {
+    let found = strips(width, height);
+    assert_eq!(found.first().map(|strip| strip.0), Some(0));
+    assert_eq!(found.last().map(|strip| strip.1), Some(height));
+    for pair in found.windows(2) {
+      assert_eq!(
+        pair[0].1, pair[1].0,
+        "{width}x{height}: no gap or overlap in kept rows"
+      );
+    }
+    for &(top, bottom) in &found {
+      assert!(bottom > top);
+      assert_eq!((top % 32, bottom % 32), (0, 0), "{width}x{height}: aligned");
+      let read = (bottom + STRIP_OVERLAP).min(height) - top.saturating_sub(STRIP_OVERLAP);
+      assert!(
+        width * read <= STRIP_PIXELS || bottom - top == MIN_STRIP_ROWS || found.len() == 1,
+        "{width}x{height}: strip {top}..{bottom} reads {read} rows"
+      );
+    }
+  }
+}
+
+/// A selection across a 4K and a 1440p monitor at 100%: shrunk to 2048 px it lost most lines.
+#[test]
+fn text_across_a_wide_selection_is_found_once_through_strips() {
+  let image = fixture();
+  let corner = *image.get_pixel(0, 0);
+  let (width, height) = (6400, 2160);
+  let mut screen = image::RgbaImage::from_pixel(width, height, corner);
+  // Strip boundaries fall every 320 image rows, so these lines cross several.
+  imageops::replace(&mut screen, &image, 2900, 300);
+  let text = recognize(screen.as_raw(), width, height, &limits()).expect("text");
+  let reference =
+    recognize(image.as_raw(), image.width(), image.height(), &limits()).expect("text");
+  for label in [
+    "SCREENSHOTS",
+    "Capture and Edit",
+    "Set shortcut",
+    "GIF RECORDING",
+    "PrintScreen",
+    "Active Window",
+  ] {
+    let expected = reference.matches(label).count();
+    assert!(expected > 0, "{label} in {reference}");
+    assert_eq!(text.matches(label).count(), expected, "{label} in {text}");
+  }
+  let boxes = detect_lines(screen.as_raw(), width, height, &limits()).expect("lines");
+  // The strips find what one run over the whole detector input finds.
+  let rgb = rgb_image(screen.as_raw(), width, height).expect("image");
+  let model = Model::load_static_slice(DETECT_MODEL).expect("model");
+  let (input_width, input_height) = detection_size(width, height, 1.0);
+  assert!(strips(input_width, input_height).len() > 1);
+  let resized = imageops::resize(
+    &rgb,
+    input_width,
+    input_height,
+    imageops::FilterType::Triangle,
+  );
+  let whole = detect_rows(
+    &model,
+    &resized,
+    0,
+    input_height,
+    (width as f32, height as f32),
+  )
+  .expect("one run");
+  let covered = |boxes: &[TextBox], point: Point| {
+    boxes.iter().any(|bounds| {
+      (bounds.left as f32..=bounds.right as f32).contains(&point.0)
+        && (bounds.top as f32..=bounds.bottom as f32).contains(&point.1)
+    })
+  };
+  for region in &whole {
+    assert!(covered(&boxes, region.center), "strips missed {region:?}");
+  }
+  let whole_boxes: Vec<TextBox> = whole
+    .iter()
+    .filter_map(|region| upright(region, width, height))
+    .collect();
+  for bounds in &boxes {
+    let center = (
+      (bounds.left + bounds.right) as f32 / 2.0,
+      (bounds.top + bounds.bottom) as f32 / 2.0,
+    );
+    assert!(covered(&whole_boxes, center), "strips invented {bounds:?}");
+  }
+  for (index, a) in boxes.iter().enumerate() {
+    for b in &boxes[index + 1..] {
+      let overlap_x = a.right.min(b.right) - a.left.max(b.left);
+      let overlap_y = a.bottom.min(b.bottom) - a.top.max(b.top);
+      let smaller =
+        ((a.right - a.left) * (a.bottom - a.top)).min((b.right - b.left) * (b.bottom - b.top));
+      assert!(
+        overlap_x <= 0 || overlap_y <= 0 || overlap_x * overlap_y * 2 < smaller,
+        "duplicate lines {a:?} and {b:?}"
+      );
+    }
+  }
 }
 
 #[test]
@@ -162,7 +294,7 @@ fn connected_text_areas_are_grown_scaled_and_filtered() {
       map[y * width + x] = 0.4; // Weak on average.
     }
   }
-  let found = regions(&map, width, height, 64, 32);
+  let found = regions(&map, width, height, (64.0, 32.0));
   assert_eq!(found.len(), 1);
   let region = found[0];
   assert_eq!(region.axis, HORIZONTAL);
@@ -185,7 +317,7 @@ fn slanted_areas_keep_their_direction() {
       map[y * width + x] = 0.9;
     }
   }
-  let found = regions(&map, width, height, 200, 120);
+  let found = regions(&map, width, height, (200.0, 120.0));
   assert_eq!(found.len(), 1);
   assert!((found[0].degrees() - 12.0).abs() < 1.5, "{:?}", found[0]);
   assert!(found[0].length > 140.0);
@@ -450,7 +582,7 @@ fn redaction_finds_every_detected_line_without_reading_it() {
   let boxes = detect_lines(image.as_raw(), width, height, &limits()).expect("lines");
   let model = Model::load_static_slice(DETECT_MODEL).expect("model");
   let rgb = rgb_image(image.as_raw(), width, height).expect("image");
-  let regions = detect(&model, &rgb).expect("regions");
+  let regions = detect(&model, &rgb, &limits()).expect("regions");
   assert_eq!(boxes.len(), regions.len(), "one box per detected line");
   assert!(boxes.len() >= 10, "{boxes:?}");
   for (bounds, region) in boxes.iter().zip(&regions) {
@@ -536,7 +668,7 @@ fn detection_stage_timing() {
   let t = Instant::now();
   let model = Model::load_static_slice(DETECT_MODEL).expect("model");
   println!("load {:?}", t.elapsed());
-  let (w, h) = detection_size(2560, 1440);
+  let (w, h) = detection_size(2560, 1440, 1.0);
   let t = Instant::now();
   let resized = imageops::resize(&rgb, w, h, imageops::FilterType::Triangle);
   println!("resize {w}x{h} {:?}", t.elapsed());
@@ -555,7 +687,7 @@ fn detection_stage_timing() {
   let (shape, map) = run(&model, [1, 3, hu, wu], data).expect("run");
   println!("model {:?}", t.elapsed());
   let t = Instant::now();
-  let found = regions(&map, shape[3], shape[2], 2560, 1440);
+  let found = regions(&map, shape[3], shape[2], (2560.0, 1440.0));
   println!("regions {} {:?}", found.len(), t.elapsed());
 }
 
