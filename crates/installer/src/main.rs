@@ -1089,7 +1089,9 @@ unsafe extern "C" fn notify(context: *mut std::ffi::c_void, kind: i32, value: i3
               ));
             }
             ui.invoke_start_intro();
-            if (activate || first_show) && let Err(error) = activate_installer(&ui) {
+            if (activate || first_show)
+              && let Err(error) = activate_installer(&ui)
+            {
               eprintln!("Activate installer window failed: {error}");
             }
             Ok(())

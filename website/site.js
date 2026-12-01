@@ -500,10 +500,11 @@
     }
     const digest = typeof installer.digest === "string" ? installer.digest : "";
     const sha256 = /^sha256:[0-9a-f]{64}$/.test(digest) ? digest.slice("sha256:".length) : null;
-    const size = `${(installer.size / 1024 / 1024).toFixed(1)} MB, not code-signed`;
+    const size = `${(installer.size / 1024 / 1024).toFixed(1)} MB`;
 
     for (const label of document.querySelectorAll("[data-installer-size]")) {
       label.textContent = size;
+      label.hidden = false;
     }
     if (sha256) {
       for (const row of document.querySelectorAll("[data-installer-hash]")) {
