@@ -13,6 +13,14 @@
 
 use super::{Config, defaults};
 
+/// Interface languages the app ships, as saved in `Config.language`.
+const SUPPORTED_LANGUAGES: &[&str] = &["en", "fr", "de", "es", "it"];
+
+/// Whether `language` is exactly one of the supported tags.
+pub(super) fn is_supported_language(language: &str) -> bool {
+  SUPPORTED_LANGUAGES.contains(&language)
+}
+
 impl Config {
   /// Validates and sanitizes configuration values
   /// This ensures manually edited config files don't break the app
@@ -163,8 +171,7 @@ impl Config {
     self.gif_shortcut = self.gif_shortcut.trim().to_string();
 
     // Validate language — must be one of the supported tags; empty → auto-detect from OS locale
-    const SUPPORTED_LANGS: &[&str] = &["en", "fr", "de", "es", "it"];
-    if self.language.is_empty() || !SUPPORTED_LANGS.contains(&self.language.as_str()) {
+    if !is_supported_language(&self.language) {
       let detected = defaults::default_language();
       tracing::debug!(
         operation = "validate_config",

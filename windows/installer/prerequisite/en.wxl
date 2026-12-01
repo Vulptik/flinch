@@ -8,7 +8,7 @@
   <String Id="NonPrereqTitle" Value="Flinch Setup" />
   <String Id="ConfirmCancelMessage" Value="Cancel the installation?" />
   <String Id="HelpHeader" Value="Setup help" />
-  <String Id="HelpText" Value="/passive | /quiet - minimal or no interface, without prompts.&#xA;/norestart - never restart Windows; by default setup asks first.&#xA;/log log.txt - write the log to this file; by default it goes to %TEMP%." />
+  <String Id="HelpText" Value="/passive | /quiet - minimal or no interface, without prompts.&#xA;/norestart - never restart the computer; by default setup asks first.&#xA;/log log.txt - write the log to this file; by default it goes to %TEMP%." />
   <String Id="HelpCloseButton" Value="&amp;Close" />
   <String Id="InstallDetail" Value="This free Microsoft component lets Flinch run. It's shared with other apps and stays installed if you uninstall Flinch." />
   <String Id="InstallLicenseTerms" Value="By installing, you accept Microsoft's &lt;a href=&quot;#&quot;&gt;license terms&lt;/a&gt;." />
@@ -19,13 +19,13 @@
   <String Id="ProgressCancelButton" Value="Cancel" />
   <String Id="SuccessHeader" Value="Microsoft Visual C++ runtime installed" />
   <String Id="SuccessLayoutHeader" Value="Files copied" />
-  <String Id="SuccessRestartText" Value="Restart Windows to continue installing Flinch." />
+  <String Id="SuccessRestartText" Value="Restart your computer to continue installing Flinch." />
   <String Id="SuccessRestartButton" Value="&amp;Restart" />
   <String Id="SuccessCloseButton" Value="&amp;Close" />
   <String Id="FailureHeader" Value="Installation failed" />
   <String Id="FailureLayoutHeader" Value="Files could not be copied" />
   <String Id="FailureLogLinkText" Value="The Microsoft Visual C++ runtime could not be installed. See the &lt;a href=&quot;#&quot;&gt;installer log&lt;/a&gt; for details." />
-  <String Id="FailureRestartText" Value="Restart Windows to finish undoing the changes." />
+  <String Id="FailureRestartText" Value="Restart your computer to finish undoing the changes." />
   <String Id="FailureRestartButton" Value="&amp;Restart" />
   <String Id="FailureCloseButton" Value="&amp;Close" />
   <String Id="PREREQBAINFINITELOOPErrorMessage" Value="Flinch Setup could not start, even though the Microsoft Visual C++ runtime is installed." />
@@ -33,7 +33,7 @@
   <String Id="FilesInUseLabel" Value="These apps are using files that need to be updated:" />
   <String Id="FilesInUseNetfxCloseRadioButton" Value="Close the &amp;apps." />
   <String Id="FilesInUseCloseRadioButton" Value="Close the &amp;apps and try to restart them." />
-  <String Id="FilesInUseDontCloseRadioButton" Value="&amp;Don't close the apps. Windows will need to restart." />
+  <String Id="FilesInUseDontCloseRadioButton" Value="&amp;Don't close the apps. The computer will need to restart." />
   <String Id="FilesInUseRetryButton" Value="&amp;Retry" />
   <String Id="FilesInUseIgnoreButton" Value="&amp;Ignore" />
   <String Id="FilesInUseExitButton" Value="E&amp;xit" />

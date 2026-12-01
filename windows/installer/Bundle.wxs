@@ -16,9 +16,11 @@
     <Variable Name="FlinchMsiProductCode" Type="string" Value="$(var.ProductCode)" />
     <Variable Name="StartMenu" Type="numeric" Value="0" Persisted="yes" />
     <Variable Name="DesktopShortcut" Type="numeric" Value="0" Persisted="yes" />
+    <!-- The setup language picked on the first install; update, repair and uninstall reuse it. -->
+    <Variable Name="InstallerLanguage" Type="string" Value="" Persisted="yes" />
     <util:RegistrySearch Id="RuntimeVersionSearch" Root="HKLM" Key="SOFTWARE\Microsoft\VisualStudio\14.0\VC\Runtimes\x64" Value="Version" Variable="RuntimeVersion" Result="value" Bitness="always64" />
     <util:RegistrySearch Id="RuntimeInstalledSearch" Root="HKLM" Key="SOFTWARE\Microsoft\VisualStudio\14.0\VC\Runtimes\x64" Value="Installed" Variable="RuntimeInstalled" Result="value" Bitness="always64" />
-    <Chain>
+    <Chain DisableSystemRestore="yes">
       <ExePackage Id="VisualCppRuntime" SourceFile="$(var.VcRedist)" DisplayName="Microsoft Visual C++ Runtime" DetectCondition="RuntimeInstalled = 1 AND RuntimeVersion &gt;= v$(var.VcVersion)" InstallArguments="/install /quiet /norestart" PerMachine="yes" Permanent="yes" Vital="yes" Cache="remove" bal:PrereqPackage="yes" bal:PrereqLicenseUrl="https://visualstudio.microsoft.com/license-terms/vs2026-ga-visualcpp-v14-redist-runtime/">
         <ExitCode Value="0" Behavior="success" />
         <ExitCode Value="3010" Behavior="scheduleReboot" />
@@ -26,6 +28,7 @@
         <ExitCode Behavior="error" />
       </ExePackage>
       <MsiPackage EnableFeatureSelection="yes" Id="FlinchMsi" SourceFile="$(var.Msi)" Vital="yes" Visible="no">
+        <MsiProperty Name="MSIFASTINSTALL" Value="1" />
         <MsiProperty Name="MSIRESTARTMANAGERCONTROL" Value="0" />
         <MsiProperty Name="MSIRMSHUTDOWN" Value="1" />
         <MsiProperty Name="MSIDISABLERMRESTART" Value="1" />

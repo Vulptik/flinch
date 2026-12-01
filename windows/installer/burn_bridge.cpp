@@ -2,6 +2,7 @@
 // Burn owns transaction/elevation/rollback; Slint owns the main UI thread.
 #include <windows.h>
 #include <atomic>
+#include <cwchar>
 #include <mutex>
 #include <new>
 #include <dutil.h>
@@ -25,6 +26,62 @@ static std::atomic<bool> scopeLocked{false};
 static std::atomic<bool> selectingShortcuts{false};
 static std::atomic<bool> wantMenu{false}, wantDesktop{false};
 static std::atomic<BOOTSTRAPPER_ACTION> activeAction{BOOTSTRAPPER_ACTION_UNKNOWN};
+// After an Apply, the next transaction redetects first; this is the action to plan then.
+static std::atomic<BOOTSTRAPPER_ACTION> redetectAction{BOOTSTRAPPER_ACTION_UNKNOWN};
+static std::atomic<bool> applied{false};
+static std::mutex logMutex;
+static wchar_t logPath[2048] = {}; // Protected by logMutex.
+
+// The UI's language order; -1 for anything else.
+static int LanguageIndex(LPCWSTR code) {
+    static const wchar_t* const codes[] = {L"en", L"fr", L"de", L"es", L"it"};
+    for (int index = 0; code && index < 5; ++index) {
+        if (0 == lstrcmpiW(code, codes[index])) return index;
+    }
+    return -1;
+}
+
+// major.minor.patch packed into 10 bits each for the UI; -1 when it is not a readable version.
+static int PackVersion(LPCWSTR version) {
+    if (!version) return -1;
+    if (*version == L'v' || *version == L'V') ++version;
+    unsigned parts[3] = {};
+    int part = 0;
+    bool digit = false;
+    for (; *version && part < 3; ++version) {
+        if (*version >= L'0' && *version <= L'9') {
+            parts[part] = parts[part] * 10 + static_cast<unsigned>(*version - L'0');
+            if (parts[part] > 1023) return -1;
+            digit = true;
+        } else if (*version == L'.' && digit) {
+            ++part;
+            digit = false;
+        } else {
+            break;
+        }
+    }
+    if (part < 2 || (part == 2 && !digit)) return -1;
+    return static_cast<int>((parts[0] << 20) | (parts[1] << 10) | parts[2]);
+}
+
+// MSI actions that register the installed app once its files are copied. An ActionStart record
+// carries the action name as its first field; the formatted message ("Action 12:00:00: Name. ...")
+// is the fallback when no fields arrive.
+static bool RegistersApp(DWORD count, LPCWSTR* data, LPCWSTR message) {
+    static const wchar_t* const actions[] = {L"WriteRegistryValues", L"RegisterUser", L"RegisterProduct", L"PublishFeatures", L"PublishProduct", L"CreateShortcuts"};
+    for (const wchar_t* name : actions) {
+        if (count > 0 && data && data[0]) {
+            if (0 == lstrcmpW(data[0], name)) return true;
+            continue;
+        }
+        if (!message) continue;
+        wchar_t pattern[48] = L": ";
+        lstrcatW(pattern, name);
+        lstrcatW(pattern, L".");
+        if (std::wcsstr(message, pattern)) return true;
+    }
+    return false;
+}
 
 // A newer installed Flinch blocks every operation of this older bundle except the one that newer
 // bundle asks for itself: during its upgrade it runs this bundle with -uninstall
@@ -145,6 +202,22 @@ class FlinchApplication final : public CBootstrapperApplicationBase {
         Emit(6, static_cast<int>(status));
         if (unattended) m_pEngine->Quit(static_cast<DWORD>(status));
     }
+    void RememberSession() {
+        if (!m_pEngine) return;
+        wchar_t value[16] = {};
+        SIZE_T length = ARRAYSIZE(value);
+        if (SUCCEEDED(m_pEngine->GetVariableString(L"InstallerLanguage", value, &length))) {
+            const int index = LanguageIndex(value);
+            if (index >= 0) Emit(13, index);
+        }
+        wchar_t path[ARRAYSIZE(logPath)] = {};
+        length = ARRAYSIZE(path);
+        if (SUCCEEDED(m_pEngine->GetVariableString(L"WixBundleLog", path, &length))) {
+            std::lock_guard<std::mutex> lock(logMutex);
+            lstrcpynW(logPath, path, ARRAYSIZE(logPath));
+        }
+    }
+    bool registering = false;
 public:
     FlinchApplication(Notify callback, void* state) : notify(callback), context(state) {}
     void RequestCancel() {
@@ -193,6 +266,11 @@ public:
         if (FAILED(status)) Fail(status);
         return status;
     }
+    STDMETHODIMP OnDetectBegin(BOOL cached, BOOTSTRAPPER_REGISTRATION_TYPE type, DWORD packages, BOOL* cancel) override {
+        // A retry redetects after Apply; the previous detection's verdict must not stick.
+        relatedStatus = S_OK;
+        return CBootstrapperApplicationBase::OnDetectBegin(cached, type, packages, cancel);
+    }
     STDMETHODIMP OnDetectPackageComplete(LPCWSTR id, HRESULT status, BOOTSTRAPPER_PACKAGE_STATE state, BOOL) override {
         if (FAILED(status)) return S_OK; // DetectComplete owns the final error.
         if (0 == lstrcmpW(id, L"FlinchMsi")) installed = state == BOOTSTRAPPER_PACKAGE_STATE_PRESENT;
@@ -211,7 +289,11 @@ public:
             const HRESULT newer = NewerRelatedBundleStatus(runBy, requested);
             if (FAILED(newer)) relatedStatus = newer;
         }
-        else if (comparison < 0) upgrade = true;
+        else if (comparison < 0) {
+            upgrade = true;
+            const int packed = PackVersion(version);
+            if (packed >= 0) Emit(14, packed);
+        }
         if (SUCCEEDED(status) && comparison <= 0) {
             const auto scope = perMachine ? BOOTSTRAPPER_SCOPE_PER_MACHINE : BOOTSTRAPPER_SCOPE_PER_USER;
             if (existingScope != BOOTSTRAPPER_SCOPE_DEFAULT && existingScope != scope) relatedStatus = InstalledScopesStatus(true, true);
@@ -222,9 +304,18 @@ public:
     STDMETHODIMP OnDetectComplete(HRESULT status, BOOL) override {
         if (FAILED(status)) { Fail(status); return S_OK; }
         if (canceled.load()) { Fail(HRESULT_FROM_WIN32(ERROR_INSTALL_USEREXIT)); return S_OK; }
-        if (selectingShortcuts.load()) {
+        RememberSession();
+        const BOOTSTRAPPER_ACTION after = redetectAction.exchange(BOOTSTRAPPER_ACTION_UNKNOWN);
+        if (after == BOOTSTRAPPER_ACTION_MODIFY) {
             if (!installed) { Fail(HRESULT_FROM_WIN32(ERROR_UNKNOWN_PRODUCT)); return S_OK; }
             const HRESULT plan = m_pEngine->Plan(BOOTSTRAPPER_ACTION_MODIFY, selectedScope.load());
+            if (FAILED(plan)) Fail(plan);
+            return S_OK;
+        }
+        if (after != BOOTSTRAPPER_ACTION_UNKNOWN) {
+            // A retry after an earlier Apply plans the same operation on fresh detection.
+            if (FAILED(relatedStatus)) { Fail(relatedStatus); return S_OK; }
+            const HRESULT plan = m_pEngine->Plan(after, selectedScope.load());
             if (FAILED(plan)) Fail(plan);
             return S_OK;
         }
@@ -309,6 +400,7 @@ public:
             return m_pEngine->Quit(FAILED(logged) ? static_cast<DWORD>(logged) : 0);
         }
         Emit(3);
+        applied = true;
         m_pEngine->Log(BOOTSTRAPPER_LOG_LEVEL_STANDARD, L"Flinch Apply: validated parent HWND.");
         const HRESULT apply = m_pEngine->Apply(parent);
         if (FAILED(apply)) Fail(apply);
@@ -339,6 +431,13 @@ public:
         *cancel |= canceled.load() ? TRUE : FALSE;
         return status;
     }
+    STDMETHODIMP OnElevateBegin(BOOL* cancel) override {
+        const HRESULT status = CBootstrapperApplicationBase::OnElevateBegin(cancel);
+        *cancel |= canceled.load() ? TRUE : FALSE;
+        // The UI shows that the permission prompt is open; OnElevateComplete ends it.
+        if (!*cancel) Emit(12);
+        return status;
+    }
     STDMETHODIMP OnElevateComplete(HRESULT status) override {
         // Queue restoration on Slint's owner thread after either accepting or
         // declining UAC. Progress events must not repeatedly steal focus.
@@ -347,9 +446,21 @@ public:
     }
     STDMETHODIMP OnExecutePackageBegin(LPCWSTR id, BOOL execute, BOOTSTRAPPER_ACTION_STATE action, INSTALLUILEVEL level, BOOL disableExternalUi, BOOL* cancel) override {
         if (execute) filesInUseShutdownRequested = false;
-        Emit(9, 0 == lstrcmpW(id, L"VisualCppRuntime") ? 1 : 2);
+        registering = false;
+        // The runtime is always present before this UI runs (the prerequisite BA installs it).
+        if (0 == lstrcmpW(id, L"FlinchMsi")) Emit(9, 2);
         const HRESULT status = CBootstrapperApplicationBase::OnExecutePackageBegin(id, execute, action, level, disableExternalUi, cancel);
         if (execute && canceled.load()) *cancel = TRUE;
+        return status;
+    }
+    STDMETHODIMP OnExecuteMsiMessage(LPCWSTR id, INSTALLMESSAGE type, DWORD hint, LPCWSTR message, DWORD count, LPCWSTR* data, int recommendation, int* result) override {
+        const HRESULT status = CBootstrapperApplicationBase::OnExecuteMsiMessage(id, type, hint, message, count, data, recommendation, result);
+        // Copying files ends when the MSI starts registering the app.
+        if (type == INSTALLMESSAGE_ACTIONSTART && !registering && !IsRollingBack() && id && 0 == lstrcmpW(id, L"FlinchMsi") &&
+            RegistersApp(count, data, message)) {
+            registering = true;
+            Emit(9, 3);
+        }
         return status;
     }
     STDMETHODIMP OnExecuteFilesInUse(LPCWSTR id, DWORD, LPCWSTR*, int recommendation, BOOTSTRAPPER_FILES_IN_USE_TYPE source, int* result) override {
@@ -434,10 +545,17 @@ extern "C" __declspec(dllexport) int __cdecl flinch_burn_command(int operation) 
         else {
             application->ResetCancellation();
             operationStarted = true;
-            activeAction = static_cast<BOOTSTRAPPER_ACTION>(operation);
-            selectingShortcuts = operation == BOOTSTRAPPER_ACTION_MODIFY;
-            // Apply changes detection state; refresh it before the second transaction.
-            status = selectingShortcuts.load() ? current->Detect(parentWindow.load()) : current->Plan(static_cast<BOOTSTRAPPER_ACTION>(operation), selectedScope.load());
+            const auto action = static_cast<BOOTSTRAPPER_ACTION>(operation);
+            activeAction = action;
+            selectingShortcuts = action == BOOTSTRAPPER_ACTION_MODIFY;
+            // Apply changes detection state; refresh it before any later transaction (shortcuts, retry).
+            if (selectingShortcuts.load() || applied.load()) {
+                redetectAction = action;
+                status = current->Detect(parentWindow.load());
+                if (FAILED(status)) redetectAction = BOOTSTRAPPER_ACTION_UNKNOWN;
+            } else {
+                status = current->Plan(action, selectedScope.load());
+            }
             if (FAILED(status)) busy = false;
         }
     } else status = E_INVALIDARG;
@@ -464,4 +582,26 @@ extern "C" __declspec(dllexport) int __cdecl flinch_burn_set_options(int scope, 
     }
     current->Release();
     return status;
+}
+
+// Saves the chosen language with the bundle so maintenance runs reuse it.
+extern "C" __declspec(dllexport) int __cdecl flinch_burn_set_language(LPCWSTR code) {
+    if (LanguageIndex(code) < 0) return E_INVALIDARG;
+    if (busy.load()) return HRESULT_FROM_WIN32(ERROR_BUSY);
+    IBootstrapperEngine* current = nullptr;
+    { std::lock_guard<std::mutex> lock(engineMutex); current = engine; if (current) current->AddRef(); }
+    if (!current) return E_UNEXPECTED;
+    const HRESULT status = current->SetVariableString(L"InstallerLanguage", code, FALSE);
+    current->Release();
+    return status;
+}
+
+// Copies the Burn log path recorded at detection; returns its length, or 0 when unknown.
+extern "C" __declspec(dllexport) int __cdecl flinch_burn_log_path(wchar_t* output, int capacity) {
+    if (!output || capacity <= 0) return E_INVALIDARG;
+    std::lock_guard<std::mutex> lock(logMutex);
+    const int length = lstrlenW(logPath);
+    if (length >= capacity) return HRESULT_FROM_WIN32(ERROR_INSUFFICIENT_BUFFER);
+    lstrcpynW(output, logPath, capacity);
+    return length;
 }

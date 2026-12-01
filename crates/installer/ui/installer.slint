@@ -1,106 +1,259 @@
-import { LineEdit, Palette } from "std-widgets.slint";
+import { Palette } from "std-widgets.slint";
 
 export global InstallerInteraction { in-out property <bool> keyboard-mode: false; }
 
-component LanguageChoice inherits Rectangle {
-    in property <[string]> model;
-    in-out property <int> current-index;
-    in property <bool> enabled: true;
-    callback selected(string);
-    private property <int> highlighted;
-    border-radius: 6px; border-width: 1px; border-color: #ffffff20;
-    background: hit.has-hover || (keys.has-focus && InstallerInteraction.keyboard-mode) ? #ffffff12 : #ffffff07;
-    accessible-role: combobox;
-    accessible-value: root.model.length > 0 ? root.model[root.current-index] : "";
-    accessible-enabled: root.enabled;
-    accessible-action-default => { root.open(); }
-    forward-focus: keys;
-    function open() { if root.enabled { root.highlighted = root.current-index; popup.show(); } }
-    function choose(index: int) {
-      if root.enabled && index >= 0 && index < root.model.length {
-        root.current-index = index;
-        root.selected(root.model[index]);
-        popup.close();
-        keys.focus();
-      }
-    }
-    keys := FocusScope {
-      enabled: root.enabled;
-      key-pressed(event) => {
-        InstallerInteraction.keyboard-mode = true;
-        if event.text == Key.Return || event.text == " " || event.text == Key.DownArrow { root.open(); return accept; }
-        return reject;
-      }
-    }
-    Text { x: 12px; width: parent.width - 40px; height: parent.height; text: root.model.length > 0 ? root.model[root.current-index] : ""; color: #f1f1f2; vertical-alignment: center; overflow: elide; }
-    Image { x: parent.width - 25px; y: (parent.height - 14px) / 2; width: 14px; height: 14px; source: @image-url("../../settings/ui/assets/chevron-down.svg"); colorize: #888892; }
-    hit := TouchArea { enabled: root.enabled; mouse-cursor: pointer; clicked => { InstallerInteraction.keyboard-mode = false; keys.focus(); root.open(); } }
-    popup := PopupWindow {
-      x: 0px; y: root.height + 4px; width: root.width; height: root.model.length * 32px + 8px;
-      close-policy: close-on-click-outside;
-      forward-focus: popup-keys;
-      Rectangle { background: #1b1b1e; border-radius: 6px; border-width: 1px; border-color: #ffffff20; }
-      popup-keys := FocusScope {
-        key-pressed(event) => {
-          InstallerInteraction.keyboard-mode = true;
-          if event.text == Key.DownArrow { root.highlighted = min(root.highlighted + 1, root.model.length - 1); return accept; }
-          if event.text == Key.UpArrow { root.highlighted = max(root.highlighted - 1, 0); return accept; }
-          if event.text == Key.Home { root.highlighted = 0; return accept; }
-          if event.text == Key.End { root.highlighted = root.model.length - 1; return accept; }
-          if event.text == Key.Return { root.choose(root.highlighted); return accept; }
-          if event.text == Key.Escape || event.text == Key.Tab { popup.close(); keys.focus(); return event.text == Key.Tab ? reject : accept; }
-          return reject;
-        }
-      }
-      VerticalLayout { padding: 4px; spacing: 0px;
-        for value[index] in root.model: Rectangle {
-          height: 32px; border-radius: 4px;
-          background: row-hit.has-hover || (InstallerInteraction.keyboard-mode && index == root.highlighted) ? #ffffff10 : transparent;
-          Text { x: 8px; width: parent.width - 16px; height: parent.height; text: value; color: #f1f1f2; vertical-alignment: center; }
-          row-hit := TouchArea { mouse-cursor: pointer; clicked => { InstallerInteraction.keyboard-mode = false; root.choose(index); } }
-        }
-      }
-    }
+// A shared element's place and look on one screen. Screen changes move and reshape it between
+// the two places. kind: 1 language card, 3 scope card, 4 tip card,
+// 5 compact tip card, 6 button, 7 progress bar, 8 stopping progress bar.
+export struct MorphBox {
+    present: bool,
+    kind: int,
+    left: length,
+    top: length,
+    w: length,
+    h: length,
+    radius: length,
+    fill: color,
+    stroke: color,
+    stroke-width: length,
+    label: string,
+    shield: bool,
 }
 
-component ShortcutChoice inherits Rectangle {
+// One tip: kind 0 shows key caps, 1 the tray icon, 2 a settings path.
+export struct Tip {
+    name: string,
+    kind: int,
+    keys: [string],
+    label: string,
+}
+
+export global Setup {
+    // Copy
+    in-out property <string> version;
+    in-out property <string> close;
+    in-out property <string> cancel;
+    in-out property <string> back;
+    in-out property <string> language;
+    in-out property <[string]> language-names;
+    in-out property <[string]> language-codes: ["EN", "FR", "DE", "ES", "IT"];
+    in-out property <[string]> greetings;
+    in-out property <[string]> choose-texts;
+    in-out property <[string]> system-language-texts;
+    in-out property <string> continue-label;
+    in-out property <string> scope-heading;
+    in-out property <string> just-me;
+    in-out property <string> everyone;
+    in-out property <string> user-scope-hint;
+    in-out property <string> machine-scope-hint;
+    in-out property <string> no-admin;
+    in-out property <string> admin;
+    in-out property <string> folder;
+    in-out property <string> change;
+    in-out property <string> browse;
+    in-out property <string> install;
+    in-out property <string> progress-label;
+    in-out property <string> progress-note;
+    in-out property <[string]> stages;
+    in-out property <int> stage-index;
+    in-out property <[Tip]> tips;
+    // Still frames, shown until a tip's clip plays and whenever it cannot.
+    in-out property <[image]> tip-media: [@image-url("../assets/tips/screenshot.jpg"), @image-url("../assets/tips/video.jpg"), @image-url("../assets/tips/gif.jpg"), @image-url("../assets/tips/copy-text.jpg")];
+    // The current frame of the playing clip, and the tip it belongs to (-1: none).
+    in-out property <image> tip-frame;
+    in-out property <int> tip-frame-index: -1;
+    in-out property <string> tip-counter;
+    in-out property <string> previous-tip;
+    in-out property <string> next-tip;
+    in-out property <string> all-set;
+    in-out property <string> almost-done;
+    in-out property <string> shortcuts-caps;
+    in-out property <string> start-menu-label;
+    in-out property <string> desktop-label;
+    in-out property <string> tray-line;
+    in-out property <string> restart-line;
+    in-out property <string> try-now-caps;
+    in-out property <string> after-restart-caps;
+    in-out property <string> start-now;
+    in-out property <string> finish;
+    in-out property <string> retry;
+    in-out property <string> restart-later;
+    in-out property <string> restart-now;
+    in-out property <string> done-error;
+    in-out property <string> waiting-admin;
+    in-out property <string> waiting-admin-detail;
+    in-out property <string> update-heading;
+    in-out property <string> update;
+    in-out property <string> preservation;
+    in-out property <string> see-new;
+    in-out property <string> installed-version;
+    in-out property <string> maintenance-heading;
+    in-out property <string> scope-text;
+    in-out property <string> repair;
+    in-out property <string> uninstall;
+    in-out property <string> uninstall-heading;
+    in-out property <string> uninstall-detail;
+    in-out property <string> remove-data-label;
+    in-out property <string> captures-kept;
+    in-out property <string> failed-heading;
+    in-out property <string> failed-reason;
+    in-out property <string> failed-fix;
+    in-out property <string> details;
+    in-out property <string> error-code;
+    in-out property <[string]> log-lines;
+    in-out property <string> copy-details;
+    in-out property <string> open-log;
+    in-out property <string> copied-label;
+    in-out property <string> detecting-heading;
+    in-out property <string> progress-heading;
+    in-out property <string> cancelling-heading;
+    in-out property <string> cancelled-heading;
+    in-out property <string> result-heading;
+    in-out property <string> detail;
+    in-out property <string> canceling;
+    in-out property <string> options-error;
+    // State
+    in-out property <int> screen;
+    in-out property <int> previous-screen;
+    in-out property <bool> morph-active;
+    in-out property <bool> morph-shared: true;
+    in-out property <float> morph-t: 1;
+    in-out property <float> morph-e: 1;
+    in-out property <float> morph-in: 1;
+    in-out property <bool> reduced-motion;
+    in-out property <bool> intro-complete: true;
+    in-out property <int> language-index;
+    in-out property <int> system-language-index;
+    in-out property <int> greet-from;
+    in-out property <int> greet-to;
+    in-out property <float> greet-t: 1;
+    in-out property <int> install-scope;
+    in-out property <bool> scope-locked;
+    in-out property <string> install-directory;
+    in-out property <bool> editing-folder;
+    in-out property <bool> start-menu: true;
+    in-out property <bool> desktop-shortcut;
+    in-out property <bool> launch-app: true;
+    // A finished update offers Start Now next to Close.
+    in-out property <bool> result-launch;
+    in-out property <bool> launch-enabled: true;
+    in-out property <bool> remove-data;
+    in-out property <int> progress;
+    in-out property <bool> busy;
+    in-out property <bool> restart;
+    in-out property <bool> awaiting-permission;
+    in-out property <bool> primary-retry;
+    // Restart Now could not restart the computer; the restart choice stays with its error.
+    in-out property <bool> restart-failed;
+    // The failed operation can run again; detection failures only close.
+    in-out property <bool> retry-available: true;
+    // Copy Details just copied; the button says so for a moment.
+    in-out property <bool> copied;
+    // Phase of the current stage dot's pulse, 0 to 1, from a low-rate timer.
+    in-out property <float> pulse;
+    in-out property <int> tip-index;
+    in-out property <float> tip-fade: 1;
+    callback action(int);
+    callback scope-changed();
+    callback browse-folder();
+    callback language-picked(int);
+    callback tip-step(int);
+    callback restart-now-requested();
+    callback retry-requested();
+    callback open-log-requested();
+    callback copy-details-requested();
+    callback see-new-requested();
+}
+
+component Focusable inherits Rectangle {
+    in property <bool> enabled: true;
+    callback activated();
+    forward-focus: keys;
+    keys := FocusScope {
+        enabled: root.enabled;
+        key-pressed(event) => {
+            InstallerInteraction.keyboard-mode = true;
+            if event.text == "\n" || event.text == " " { root.activated(); return accept; }
+            return reject;
+        }
+    }
+    out property <bool> keyboard-focus: keys.has-focus && InstallerInteraction.keyboard-mode;
+    public function take-focus() { keys.focus(); }
+}
+
+component ActionButton inherits Rectangle {
+    in property <string> label;
+    in property <bool> primary;
+    in property <bool> enabled: true;
+    in property <bool> small;
+    in property <bool> shield;
+    in property <bool> chrome: true;
+    callback activated();
+    height: root.small ? 30px : 38px;
+    min-width: root.small ? 0px : 112px;
+    border-radius: 8px;
+    border-width: !root.chrome || root.primary ? 0px : 1px;
+    border-color: #ffffff20;
+    background: !root.chrome ? transparent : !root.enabled ? #ffffff06 : root.primary ? (hit.pressed ? #b52528 : hit.has-hover ? #eb484d : #d92f35) : hit.has-hover ? #ffffff12 : #ffffff07;
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-enabled: root.enabled;
+    accessible-action-default => { if root.enabled { root.activated(); } }
+    forward-focus: focus;
+    focus := Focusable { enabled: root.enabled && root.chrome; activated => { root.activated(); } }
+    HorizontalLayout {
+        padding-left: root.small ? 12px : 16px;
+        padding-right: root.small ? 12px : 16px;
+        spacing: 8px;
+        alignment: center;
+        if root.shield: VerticalLayout {
+            alignment: center;
+            Image { width: 15px; height: 15px; source: @image-url("assets/shield.svg"); colorize: !root.enabled ? #666670 : #f1f1f2; }
+        }
+        Text { text: root.label; color: !root.enabled ? #666670 : #f1f1f2; font-size: root.small ? 13px : 14px; font-weight: 600; vertical-alignment: center; }
+    }
+    hit := TouchArea {
+        enabled: root.enabled && root.chrome;
+        mouse-cursor: pointer;
+        clicked => { InstallerInteraction.keyboard-mode = false; focus.take-focus(); root.activated(); }
+    }
+    Rectangle { border-radius: 8px; background: focus.keyboard-focus ? #ffffff12 : transparent; }
+}
+
+component CheckBox inherits Rectangle {
     in property <string> text;
     in-out property <bool> checked;
     in property <bool> enabled: true;
-    height: 26px; min-width: caption.preferred-width + 32px;
-    accessible-role: checkbox; accessible-label: text; accessible-checkable: true; accessible-checked: checked; accessible-enabled: enabled;
+    in property <length> font-size: 14px;
+    horizontal-stretch: 0;
+    accessible-role: checkbox;
+    accessible-label: root.text;
+    accessible-checkable: true;
+    accessible-checked: root.checked;
+    accessible-enabled: root.enabled;
     accessible-action-default => { if root.enabled { root.checked = !root.checked; } }
-    forward-focus: keys;
-    keys := FocusScope { enabled: root.enabled; key-pressed(event) => { InstallerInteraction.keyboard-mode = true; if event.text == " " || event.text == "\n" { root.checked = !root.checked; return accept; } return reject; } }
-    Rectangle { x: 0px; y: 4px; width: 18px; height: 18px; border-radius: 4px; border-width: 1px; border-color: root.checked ? #e5484d : #888892; background: root.checked ? #d92f35 : hit.has-hover ? #ffffff12 : transparent;
-      if root.checked: Image { x: 2px; y: 2px; width: 14px; height: 14px; source: @image-url("../../settings/ui/assets/check.svg"); colorize: #ffffff; }
+    forward-focus: focus;
+    focus := Focusable { enabled: root.enabled; activated => { root.checked = !root.checked; } }
+    HorizontalLayout {
+        spacing: 9px;
+        alignment: start;
+        VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 18px; height: 18px; border-radius: 4px; border-width: 1px;
+                border-color: root.checked ? #e5484d : #888892;
+                background: root.checked ? #d92f35 : hit.has-hover ? #ffffff12 : transparent;
+                if root.checked: Image { x: 2.5px; y: 2.5px; width: 13px; height: 13px; source: @image-url("assets/check.svg"); colorize: #ffffff; }
+            }
+        }
+        Text { text: root.text; color: root.enabled ? #f1f1f2 : #666670; font-size: root.font-size; vertical-alignment: center; }
     }
-    caption := Text { x: 28px; height: parent.height; text: root.text; color: #f1f1f2; vertical-alignment: center; }
-    hit := TouchArea { enabled: root.enabled; mouse-cursor: pointer; clicked => { InstallerInteraction.keyboard-mode = false; keys.focus(); root.checked = !root.checked; } }
-    Rectangle { border-radius: 4px; border-width: 0px; background: keys.has-focus && InstallerInteraction.keyboard-mode ? #ffffff0a : transparent; }
-}
-
-component ScopeChoice inherits Rectangle {
-    in property <string> label;
-    in property <string> description;
-    in property <bool> checked;
-    in property <bool> enabled: true;
-    callback selected();
-    height: 58px;
-    border-radius: 8px; border-width: root.checked ? 2px : 1px;
-    border-color: root.checked ? #ff3038 : #ffffff12;
-    background: hit.has-hover ? #ffffff08 : #ffffff02;
-    accessible-role: radio-button; accessible-label: label; accessible-checkable: true; accessible-checked: checked; accessible-enabled: enabled;
-    accessible-action-default => { if root.enabled { root.selected(); } }
-    forward-focus: keys;
-    keys := FocusScope { enabled: root.enabled; key-pressed(event) => { InstallerInteraction.keyboard-mode = true; if event.text == " " || event.text == "\n" { root.selected(); return accept; } return reject; } }
-    Rectangle { x: 14px; y: (parent.height - self.height) / 2; width: 16px; height: 16px; border-radius: 8px; border-width: 1.5px; border-color: root.checked ? #ff6060 : #888892; background: transparent;
-      if root.checked: Rectangle { x: 4px; y: 4px; width: 8px; height: 8px; border-radius: 4px; background: #ff6060; }
+    hit := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => { InstallerInteraction.keyboard-mode = false; focus.take-focus(); root.checked = !root.checked; }
     }
-    Text { x: 42px; y: 9px; width: parent.width - 60px; height: 24px; text: root.label; color: #f1f1f2; font-weight: 500; vertical-alignment: center; }
-    Text { x: 42px; y: 33px; width: parent.width - 60px; height: 18px; text: root.description; color: #a1a1ab; font-size: 12px; }
-    hit := TouchArea { enabled: root.enabled; mouse-cursor: pointer; clicked => {InstallerInteraction.keyboard-mode = false; keys.focus();root.selected();} }
-    Rectangle { border-radius: 6px; border-width: 0px; background: keys.has-focus && InstallerInteraction.keyboard-mode ? #ffffff0a : transparent; }
+    Rectangle { border-radius: 4px; background: focus.keyboard-focus ? #ffffff0a : transparent; }
 }
 
 component WindowControl inherits Rectangle {
@@ -108,49 +261,940 @@ component WindowControl inherits Rectangle {
     in property <bool> closing;
     callback activated();
     width: 32px; height: 32px;
-    background: hit.has-hover ? (closing ? #d92f2f : #ffffff14) : transparent;
+    background: hit.has-hover ? (root.closing ? #d92f2f : #ffffff14) : transparent;
     accessible-role: button;
-    accessible-label: label;
-    forward-focus: keys;
-    keys := FocusScope {
-        key-pressed(event) => { InstallerInteraction.keyboard-mode = true;
-            if event.text == "\n" || event.text == " " { root.activated(); return accept; }
-            return reject;
-        }
-    }
+    accessible-label: root.label;
+    forward-focus: focus;
+    focus := Focusable { activated => { root.activated(); } }
     Image {
         x: 9px; y: 9px; width: 14px; height: 14px;
         source: root.closing ? @image-url("../../settings/ui/assets/x.svg") : @image-url("../../settings/ui/assets/minus.svg");
         colorize: root.closing && hit.has-hover ? #ffffff : #ffffff66;
     }
-    hit := TouchArea { mouse-cursor: pointer; clicked => { InstallerInteraction.keyboard-mode = false; keys.focus(); root.activated(); } }
-    Rectangle { border-width: 0px; background: keys.has-focus && InstallerInteraction.keyboard-mode ? #ffffff0a : transparent; }
+    hit := TouchArea { mouse-cursor: pointer; clicked => { InstallerInteraction.keyboard-mode = false; focus.take-focus(); root.activated(); } }
+    Rectangle { background: focus.keyboard-focus ? #ffffff0a : transparent; }
 }
 
-component ActionButton inherits Rectangle {
+component Badge inherits Rectangle {
+    in property <image> icon;
+    in property <length> size: 52px;
+    in property <length> icon-size: 26px;
+    width: root.size; height: root.size; border-radius: root.size / 2; background: #d92f35;
+    Image { x: (parent.width - root.icon-size) / 2; y: (parent.height - root.icon-size) / 2; width: root.icon-size; height: root.icon-size; source: root.icon; colorize: #ffffff; }
+}
+
+component Divider inherits Rectangle { height: 1px; background: #ffffff14; }
+
+component ProgressBar inherits Rectangle {
+    in property <int> value;
+    in property <color> fill: #e5484d;
+    in property <bool> chrome: true;
+    height: 5px; border-radius: 3px; background: root.chrome ? #ffffff12 : transparent; clip: true;
+    accessible-role: progress-indicator;
+    accessible-value: root.value + "%";
+    Rectangle { x: 0px; y: 0px; width: parent.width * clamp(root.value, 0, 100) / 100; height: parent.height; border-radius: 3px; background: root.fill; }
+}
+
+component Kbd inherits Rectangle {
+    in property <string> text;
+    height: 24px; width: key-text.preferred-width + 16px;
+    border-radius: 5px; border-width: 1px; border-color: #ffffff2a;
+    background: @linear-gradient(180deg, #3a3a42 0%, #2a2a30 100%);
+    Rectangle { x: 4px; y: parent.height - 1.5px; width: parent.width - 8px; height: 1px; background: #ffffff20; }
+    key-text := Text { y: 0px; height: parent.height - 1px; text: root.text; font-size: 11.5px; font-weight: 600; color: #f1f1f2; horizontal-alignment: center; vertical-alignment: center; }
+}
+
+component NavButton inherits Rectangle {
+    in property <image> icon;
     in property <string> label;
-    in property <bool> primary;
     in property <bool> enabled: true;
     callback activated();
-    height: 38px;
-    min-width: 112px;
-    border-radius: 8px;
-    border-width: primary ? 0px : 1px;
-    border-color: #ffffff20;
-    background: !enabled ? #ffffff06 : primary ? (hit.pressed ? #b52528 : hit.has-hover ? #eb484d : #d92f35) : hit.has-hover ? #ffffff12 : #ffffff07;
+    width: 22px; height: 22px; border-radius: 11px;
+    background: hit.has-hover || focus.keyboard-focus ? #ffffff1f : transparent;
     accessible-role: button;
-    accessible-label: label;
-    forward-focus: keys;
-    keys := FocusScope {
+    accessible-label: root.label;
+    accessible-enabled: root.enabled;
+    accessible-action-default => { if root.enabled { root.activated(); } }
+    forward-focus: focus;
+    focus := Focusable { enabled: root.enabled; activated => { root.activated(); } }
+    Image { x: 5px; y: 5px; width: 12px; height: 12px; source: root.icon; colorize: #dddddd; }
+    hit := TouchArea {
         enabled: root.enabled;
-        key-pressed(event) => { InstallerInteraction.keyboard-mode = true;
-            if event.text == "\n" || event.text == " " { root.activated(); return accept; }
-            return reject;
+        mouse-cursor: pointer;
+        clicked => { InstallerInteraction.keyboard-mode = false; focus.take-focus(); root.activated(); }
+    }
+}
+
+component TipKeys inherits HorizontalLayout {
+    in property <Tip> tip;
+    alignment: end;
+    spacing: 4px;
+    if root.tip.kind == 0: HorizontalLayout {
+        spacing: 4px;
+        for key[index] in root.tip.keys: HorizontalLayout {
+            spacing: 4px;
+            if index > 0: Text { text: "+"; font-size: 11px; color: #c0c0c8; vertical-alignment: center; }
+            VerticalLayout { alignment: center; Kbd { text: key; } }
         }
     }
-    Text { text: root.label; color: !root.enabled ? #666670 : #f1f1f2; font-size: 14px; font-weight: 600; horizontal-alignment: center; vertical-alignment: center; }
-    hit := TouchArea { enabled: root.enabled; mouse-cursor: pointer; clicked => { InstallerInteraction.keyboard-mode = false; keys.focus(); root.activated(); } }
-    Rectangle { border-radius: 8px; border-width: 0px; background: keys.has-focus && InstallerInteraction.keyboard-mode ? #ffffff12 : transparent; }
+    if root.tip.kind == 1: HorizontalLayout {
+        spacing: 6px;
+        VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 24px; height: 24px; border-radius: 6px; background: #2a2a30; border-width: 1px; border-color: #ffffff2a;
+                Image { x: 4.5px; y: 4.5px; width: 15px; height: 15px; source: @image-url("../../settings/ui/assets/logo.svg"); }
+            }
+        }
+        Text { text: root.tip.label; font-size: 11.5px; color: #d0d0d6; vertical-alignment: center; }
+    }
+    if root.tip.kind == 2: VerticalLayout { alignment: center; Kbd { text: root.tip.label; } }
+}
+
+component TipCard inherits Rectangle {
+    in property <bool> compact;
+    in property <bool> chrome: true;
+    in property <bool> live: true;
+    out property <bool> hovered: hover.has-hover;
+    out property <length> next-x: nav.x + nav.width - 26px + 11px;
+    out property <length> next-y: nav.y + 14px;
+    property <Tip> tip: Setup.tips[Setup.tip-index];
+    property <length> media-height: (root.width - 2px) * (root.compact ? 9 / 16 : 0.4);
+    height: root.media-height + 45px;
+    border-radius: 10px;
+    clip: true;
+    background: root.chrome ? #161619 : transparent;
+    border-width: root.chrome ? 1px : 0px;
+    border-color: #ffffff14;
+    hover := TouchArea {
+        enabled: root.chrome && root.live;
+        Rectangle {
+            opacity: Setup.tip-fade;
+            Rectangle {
+                x: 1px; y: 1px; width: parent.width - 2px; height: root.media-height; background: #09090a; clip: true;
+                Image {
+                    width: parent.width; height: parent.height;
+                    property <bool> playing: Setup.tip-frame-index == Setup.tip-index;
+                    source: self.playing ? Setup.tip-frame : Setup.tip-media[Setup.tip-index];
+                    image-fit: cover;
+                    // Installing shows the middle 5:2 band of the 16:9 clip or still, where every clip
+                    // keeps its action; Done shows the whole frame.
+                    vertical-alignment: ImageVerticalAlignment.center;
+                }
+            }
+            Rectangle { x: 1px; y: root.media-height + 1px; width: parent.width - 2px; height: 1px; background: #ffffff14; }
+            HorizontalLayout {
+                x: 1px; y: root.media-height + 2px; width: parent.width - 2px; height: 42px;
+                padding-left: root.compact ? 12px : 14px;
+                padding-right: root.compact ? 10px : 12px;
+                spacing: 12px;
+                Text { text: root.tip.name; font-size: root.compact ? 14px : 15px; font-weight: 600; color: #ffffff; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
+                TipKeys { tip: root.tip; }
+            }
+        }
+        nav := Rectangle {
+            x: parent.width - 11px - self.width; y: 11px; height: 28px;
+            width: nav-row.preferred-width;
+            border-radius: 14px; background: #00000080;
+            nav-row := HorizontalLayout {
+                padding-left: 4px; padding-right: 4px; padding-top: 3px; padding-bottom: 3px; spacing: 4px;
+                NavButton { icon: @image-url("assets/previous.svg"); label: Setup.previous-tip; enabled: root.chrome && root.live; activated => { Setup.tip-step(-1); } }
+                if !root.compact: HorizontalLayout {
+                    padding-left: 3px; padding-right: 3px; spacing: 5px; alignment: center;
+                    for tip[index] in Setup.tips: VerticalLayout {
+                        alignment: center;
+                        Rectangle {
+                            height: 6px; border-radius: 3px;
+                            width: index == Setup.tip-index ? 16px : 6px;
+                            background: index == Setup.tip-index ? #ffffff : #ffffff4d;
+                            animate width { duration: Setup.reduced-motion ? 0ms : 250ms; }
+                        }
+                    }
+                }
+                if root.compact: HorizontalLayout {
+                    padding-left: 4px; padding-right: 6px;
+                    Text { text: Setup.tip-counter; font-size: 11px; color: #dddddd; vertical-alignment: center; }
+                }
+                NavButton { icon: @image-url("assets/next.svg"); label: Setup.next-tip; enabled: root.chrome && root.live; activated => { Setup.tip-step(1); } }
+            }
+        }
+    }
+}
+
+component StageChip inherits HorizontalLayout {
+    in property <string> text;
+    in property <int> state; // 0 waiting, 1 current, 2 done
+    spacing: 6px;
+    VerticalLayout {
+        alignment: center;
+        Rectangle {
+            width: 14px; height: 14px; border-radius: 7px; border-width: 1.5px;
+            border-color: root.state == 2 ? #5fd394 : root.state == 1 ? #ff6060 : #ffffff30;
+            background: root.state == 2 ? #5fd394 : transparent;
+            if root.state == 2: Image { x: 2.5px; y: 2.5px; width: 9px; height: 9px; source: @image-url("assets/check.svg"); colorize: #111113; }
+            if root.state == 1: Rectangle {
+                x: 4px; y: 4px; width: 6px; height: 6px; border-radius: 3px; background: #ff6060;
+                opacity: Setup.reduced-motion ? 1 : 0.625 + 0.375 * cos(Setup.pulse * 360deg);
+            }
+        }
+    }
+    Text { text: root.text; font-size: 12px; color: root.state == 2 ? #c8c8d0 : root.state == 1 ? #f1f1f2 : #888892; vertical-alignment: center; }
+}
+
+component LanguageCard inherits Rectangle {
+    in property <int> index;
+    in property <bool> chrome: true;
+    in property <bool> live: true;
+    callback picked();
+    property <bool> selected: root.index == Setup.language-index;
+    height: 56px;
+    border-radius: 9px;
+    border-width: !root.chrome ? 0px : root.selected ? 2px : 1px;
+    border-color: root.selected ? #ff3038 : #ffffff14;
+    background: !root.chrome ? transparent : root.selected ? #ff30380d : hit.has-hover ? #ffffff0d : #ffffff07;
+    accessible-role: radio-button;
+    accessible-label: Setup.language-names[root.index];
+    accessible-checkable: true;
+    accessible-checked: root.selected;
+    accessible-action-default => { if root.chrome && root.live && Setup.intro-complete { root.picked(); } }
+    forward-focus: focus;
+    focus := Focusable { enabled: root.chrome && root.live && Setup.intro-complete; activated => { root.picked(); } }
+    Rectangle {
+        x: 13px; y: 12px; width: 32px; height: 32px; border-radius: 7px;
+        background: root.selected ? #ff30381f : #ffffff0c;
+        Text { text: Setup.language-codes[root.index]; font-family: "Consolas"; font-size: 11px; font-weight: 600; letter-spacing: 0.55px; color: root.selected ? #ffd0d2 : #c8c8d0; horizontal-alignment: center; vertical-alignment: center; }
+    }
+    VerticalLayout {
+        x: 57px; width: parent.width - 57px - (root.selected ? 43px : 13px);
+        alignment: center;
+        spacing: 1px;
+        Text { text: Setup.language-names[root.index]; font-size: 15px; font-weight: 600; color: #f1f1f2; overflow: elide; }
+        if root.index == Setup.system-language-index: Text { text: Setup.system-language-texts[root.index]; font-size: 11px; color: #888892; overflow: elide; }
+    }
+    if root.selected: Rectangle {
+        x: parent.width - 31px; y: 19px; width: 18px; height: 18px; border-radius: 9px; background: #d92f35;
+        Image { x: 3px; y: 3px; width: 12px; height: 12px; source: @image-url("assets/check.svg"); colorize: #ffffff; }
+    }
+    hit := TouchArea {
+        enabled: root.chrome && root.live && Setup.intro-complete;
+        mouse-cursor: pointer;
+        clicked => { InstallerInteraction.keyboard-mode = false; focus.take-focus(); root.picked(); }
+    }
+    Rectangle { border-radius: 9px; background: focus.keyboard-focus ? #ffffff0a : transparent; }
+}
+
+component ScopeCard inherits Rectangle {
+    in property <int> index;
+    in property <bool> chrome: true;
+    in property <bool> live: true;
+    property <bool> selected: root.index == Setup.install-scope;
+    property <bool> enabled: root.chrome && root.live && Setup.intro-complete && !Setup.scope-locked;
+    min-height: 96px;
+    out property <length> natural-height: max(96px, content.preferred-height);
+    border-radius: 10px;
+    border-width: !root.chrome ? 0px : root.selected ? 2px : 1px;
+    border-color: root.selected ? #ff3038 : #ffffff14;
+    background: !root.chrome ? transparent : root.selected ? #ff30380a : hit.has-hover ? #ffffff07 : #ffffff03;
+    accessible-role: radio-button;
+    accessible-label: root.index == 0 ? Setup.just-me : Setup.everyone;
+    accessible-checkable: true;
+    accessible-checked: root.selected;
+    accessible-enabled: root.enabled;
+    accessible-action-default => { root.pick(); }
+    function pick() {
+        if root.enabled && Setup.install-scope != root.index {
+            Setup.install-scope = root.index;
+            Setup.scope-changed();
+        }
+    }
+    forward-focus: focus;
+    focus := Focusable { enabled: root.enabled; activated => { root.pick(); } }
+    content := HorizontalLayout {
+        padding-left: 17px; padding-right: 17px; padding-top: 15px; padding-bottom: 15px;
+        spacing: 14px;
+        VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 52px; height: 52px; border-radius: 12px;
+                background: root.selected ? #ff30381a : #ffffff08;
+                Image { x: 11px; y: 11px; width: 30px; height: 30px; source: root.index == 0 ? @image-url("assets/person.svg") : @image-url("assets/people.svg"); colorize: root.selected ? #ff6060 : #c8c8d0; }
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            spacing: 4px;
+            Text { text: root.index == 0 ? Setup.just-me : Setup.everyone; font-size: 15px; font-weight: 600; color: #f1f1f2; }
+            Text { text: root.index == 0 ? Setup.user-scope-hint : Setup.machine-scope-hint; font-size: 12px; color: #a1a1ab; wrap: word-wrap; }
+            HorizontalLayout {
+                alignment: start;
+                Rectangle {
+                    border-radius: 5px; background: #ffffff0a;
+                    HorizontalLayout {
+                        padding-left: 7px; padding-right: 7px; padding-top: 2px; padding-bottom: 2px;
+                        spacing: 5px;
+                        if root.index == 1: VerticalLayout {
+                            alignment: center;
+                            Image { width: 12px; height: 12px; source: @image-url("assets/shield.svg"); colorize: #a1a1ab; }
+                        }
+                        Text { text: root.index == 1 ? Setup.admin : Setup.no-admin; font-size: 11px; color: #a1a1ab; vertical-alignment: center; wrap: word-wrap; }
+                    }
+                }
+            }
+        }
+    }
+    hit := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => { InstallerInteraction.keyboard-mode = false; focus.take-focus(); root.pick(); }
+    }
+    Rectangle { border-radius: 10px; background: focus.keyboard-focus ? #ffffff0a : transparent; }
+}
+
+component Taskbar inherits Rectangle {
+    border-radius: 8px; background: #1c1c20; border-width: 1px; border-color: #ffffff14;
+    HorizontalLayout {
+        padding-left: 11px; padding-right: 11px; padding-top: 7px; padding-bottom: 7px;
+        spacing: 10px;
+        VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 20px; height: 20px; border-radius: 4px; background: #ffffff0d;
+                Text { text: "^"; font-size: 12px; color: #c8c8d0; horizontal-alignment: center; vertical-alignment: center; }
+            }
+        }
+        Rectangle {
+            width: 24px; height: 24px; border-radius: 6px; background: #ff30381f; border-width: 1.5px; border-color: #ff3038aa;
+            Image { x: 4px; y: 4px; width: 16px; height: 16px; source: @image-url("../../settings/ui/assets/logo.svg"); }
+        }
+        VerticalLayout { alignment: center; Rectangle { width: 16px; height: 16px; border-radius: 3px; background: #ffffff1a; } }
+        VerticalLayout { alignment: center; Rectangle { width: 16px; height: 16px; border-radius: 3px; background: #ffffff1a; } }
+        Text { text: "14:32"; font-size: 11.5px; color: #c8c8d0; vertical-alignment: center; }
+    }
+}
+
+// Clone of a shared element's content, without its own background and border.
+component MorphContent inherits Rectangle {
+    in property <MorphBox> source;
+    if root.source.kind == 1: LanguageCard { width: parent.width; height: parent.height; index: Setup.language-index; chrome: false; }
+    if root.source.kind == 3: ScopeCard { width: parent.width; height: parent.height; index: Setup.install-scope; chrome: false; }
+    if root.source.kind == 4 || root.source.kind == 5: TipCard { width: parent.width; y: 0px; compact: root.source.kind == 5; chrome: false; }
+    if root.source.kind == 6: ActionButton { width: parent.width; height: parent.height; label: root.source.label; shield: root.source.shield; primary: true; chrome: false; }
+    if root.source.kind == 7 || root.source.kind == 8: ProgressBar { width: parent.width; height: parent.height; value: Setup.progress; fill: root.source.kind == 8 ? #888892 : #e5484d; chrome: false; }
+}
+
+component MorphLayer inherits Rectangle {
+    in property <MorphBox> from;
+    in property <MorphBox> to;
+    property <float> e: Setup.morph-e;
+    property <float> t: Setup.morph-t;
+    x: root.from.left + (root.to.left - root.from.left) * root.e;
+    y: root.from.top + (root.to.top - root.from.top) * root.e;
+    width: root.from.w + (root.to.w - root.from.w) * root.e;
+    height: root.from.h + (root.to.h - root.from.h) * root.e;
+    border-radius: root.from.radius + (root.to.radius - root.from.radius) * root.e;
+    background: root.to.fill.mix(root.from.fill, root.e);
+    border-color: root.to.stroke.mix(root.from.stroke, root.e);
+    border-width: root.from.stroke-width + (root.to.stroke-width - root.from.stroke-width) * root.e;
+    clip: true;
+    MorphContent {
+        x: (parent.width - root.from.w) / 2; y: (parent.height - root.from.h) / 2;
+        width: root.from.w; height: root.from.h; source: root.from;
+        opacity: 1 - clamp(root.t / 0.45, 0, 1);
+    }
+    MorphContent {
+        x: (parent.width - root.to.w) / 2; y: (parent.height - root.to.h) / 2;
+        width: root.to.w; height: root.to.h; source: root.to;
+        opacity: clamp((root.t - 0.35) / 0.5, 0, 1);
+    }
+}
+
+component Footer inherits HorizontalLayout {
+    padding-top: 18px;
+    spacing: 10px;
+    height: 56px;
+}
+
+// Language, first screen of a fresh install.
+component LanguageScreen inherits Rectangle {
+    in property <bool> hide-lang;
+    in property <bool> hide-pri;
+    in property <bool> live: true;
+    property <length> card-width: (cards.width - 20px) / 3;
+    property <int> selected: Setup.language-index;
+    out property <MorphBox> logo-box: { present: true, kind: 0, left: logo.absolute-position.x, top: logo.absolute-position.y, w: 56px, h: 56px };
+    out property <MorphBox> lang-box: {
+        present: true, kind: 1,
+        left: cards.absolute-position.x + mod(root.selected, 3) * (root.card-width + 10px),
+        top: cards.absolute-position.y + floor(root.selected / 3) * 66px,
+        w: root.card-width, h: 56px, radius: 9px, fill: #ff30380d, stroke: #ff3038, stroke-width: 2px,
+    };
+    out property <MorphBox> pri-box: { present: true, kind: 6, left: next.absolute-position.x, top: next.absolute-position.y, w: next.width, h: next.height, radius: 8px, fill: #d92f35, stroke: #d92f35, label: Setup.continue-label };
+    out property <MorphBox> cards-box: { present: true, left: cards.absolute-position.x, top: cards.absolute-position.y, w: cards.width, h: cards.height };
+    VerticalLayout {
+        padding-left: 28px; padding-right: 28px; padding-top: 22px; padding-bottom: 24px;
+        Rectangle { vertical-stretch: 1; }
+        HorizontalLayout {
+            spacing: 18px;
+            height: 56px;
+            logo := Rectangle { width: 56px; height: 56px; }
+            VerticalLayout {
+                alignment: center;
+                spacing: 2px;
+                Rectangle {
+                    height: 36px; clip: true;
+                    if Setup.greet-t < 1: Text {
+                        x: 0px; width: parent.width; y: -10px * Setup.greet-t; height: 36px; opacity: 1 - Setup.greet-t;
+                        text: Setup.greetings[Setup.greet-from]; font-size: 30px; font-weight: 600; color: #f1f1f2; vertical-alignment: center;
+                    }
+                    Text {
+                        x: 0px; width: parent.width; y: 10px * (1 - Setup.greet-t); height: 36px; opacity: Setup.greet-t;
+                        text: Setup.greetings[Setup.greet-to]; font-size: 30px; font-weight: 600; color: #f1f1f2; vertical-alignment: center;
+                    }
+                }
+                Text { text: Setup.choose-texts[Setup.greet-to]; font-size: 13px; color: #a1a1ab; }
+            }
+        }
+        Rectangle { height: 26px; }
+        cards := Rectangle {
+            height: 122px;
+            for name[index] in Setup.language-names: LanguageCard {
+                x: mod(index, 3) * (root.card-width + 10px);
+                y: floor(index / 3) * 66px;
+                width: root.card-width;
+                index: index;
+                live: root.live;
+                opacity: root.hide-lang && index == root.selected ? 0 : 1;
+                picked => { Setup.language-picked(index); }
+            }
+        }
+        Rectangle { vertical-stretch: 1; }
+        Footer {
+            Rectangle { horizontal-stretch: 1; }
+            next := ActionButton {
+                label: Setup.continue-label; primary: true; enabled: Setup.intro-complete && root.live;
+                opacity: root.hide-pri ? 0 : 1;
+                activated => { Setup.action(11); }
+            }
+        }
+    }
+}
+
+// Who and where, on one screen.
+component SetupScreen inherits Rectangle {
+    in property <bool> hide-stage;
+    in property <bool> hide-pri;
+    in property <bool> live: true;
+    property <bool> on: Setup.intro-complete && root.live;
+    // Two equal columns, as tall as the taller card.
+    property <length> card-width: (root.width - 68px) / 2;
+    property <length> card-height: max(user.natural-height, machine.natural-height);
+    out property <MorphBox> stage-box: {
+        present: true, kind: 3,
+        left: Setup.install-scope == 1 ? machine.absolute-position.x : user.absolute-position.x,
+        top: user.absolute-position.y, w: user.width, h: user.height, radius: 10px, fill: #ff30380a, stroke: #ff3038, stroke-width: 2px,
+    };
+    out property <bool> elevation: Setup.install-scope == 1;
+    out property <MorphBox> pri-box: { present: true, kind: 6, left: install.absolute-position.x, top: install.absolute-position.y, w: install.width, h: install.height, radius: 8px, fill: #d92f35, stroke: #d92f35, label: Setup.install, shield: root.elevation };
+    out property <MorphBox> back-box: { present: true, left: back.absolute-position.x, top: back.absolute-position.y, w: back.width, h: back.height };
+    out property <MorphBox> user-box: { present: true, left: user.absolute-position.x, top: user.absolute-position.y, w: user.width, h: user.height };
+    out property <MorphBox> machine-box: { present: true, left: machine.absolute-position.x, top: machine.absolute-position.y, w: machine.width, h: machine.height };
+    out property <MorphBox> folder-box: { present: true, left: change.absolute-position.x, top: change.absolute-position.y, w: change.width, h: change.height };
+    VerticalLayout {
+        padding-left: 28px; padding-right: 28px; padding-top: 66px; padding-bottom: 24px;
+        Text { text: Setup.scope-heading; font-size: 24px; font-weight: 600; color: #f1f1f2; wrap: word-wrap; }
+        Rectangle { height: 16px; }
+        HorizontalLayout {
+            spacing: 12px;
+            user := ScopeCard { index: 0; live: root.live; width: root.card-width; height: root.card-height; opacity: root.hide-stage && Setup.install-scope == 0 ? 0 : 1; }
+            machine := ScopeCard { index: 1; live: root.live; width: root.card-width; height: root.card-height; opacity: root.hide-stage && Setup.install-scope == 1 ? 0 : 1; }
+        }
+        Rectangle { height: 14px; }
+        Rectangle {
+            border-radius: 9px; background: #ffffff05; border-width: 1px; border-color: #ffffff14;
+            HorizontalLayout {
+                padding-left: 13px; padding-right: 13px; padding-top: 11px; padding-bottom: 11px;
+                spacing: 12px;
+                VerticalLayout { alignment: center; Image { width: 20px; height: 20px; source: @image-url("assets/folder.svg"); colorize: #888892; } }
+                VerticalLayout {
+                    alignment: center;
+                    horizontal-stretch: 1;
+                    Text { text: Setup.folder; font-size: 11px; color: #888892; }
+                    if !Setup.editing-folder: Text { text: Setup.install-directory; font-family: "Consolas"; font-size: 12.5px; color: #d8d8de; overflow: elide; }
+                    if Setup.editing-folder: Rectangle {
+                        height: 30px; border-radius: 6px; border-width: 1px; border-color: #ffffff26; background: #0b0b0d; clip: true;
+                        TextInput {
+                            x: 9px; width: parent.width - 18px;
+                            y: (parent.height - self.preferred-height) / 2; height: self.preferred-height;
+                            text <=> Setup.install-directory;
+                            single-line: true;
+                            font-family: "Consolas"; font-size: 12.5px; color: #f1f1f2;
+                            enabled: root.on;
+                            accessible-label: Setup.folder;
+                        }
+                    }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    change := ActionButton {
+                        small: true;
+                        label: Setup.editing-folder ? Setup.browse : Setup.change;
+                        enabled: root.on;
+                        activated => {
+                            if Setup.editing-folder { Setup.browse-folder(); } else { Setup.editing-folder = true; }
+                        }
+                    }
+                }
+            }
+        }
+        if Setup.options-error != "": Text { text: Setup.options-error; font-size: 12px; color: #ff9699; wrap: word-wrap; }
+        Rectangle { vertical-stretch: 1; }
+        Footer {
+            back := ActionButton { label: Setup.back; enabled: root.on; activated => { Setup.action(0); } }
+            Rectangle { horizontal-stretch: 1; }
+            install := ActionButton {
+                label: Setup.install; primary: true; shield: root.elevation; enabled: root.on;
+                opacity: root.hide-pri ? 0 : 1;
+                activated => { Setup.action(6); }
+            }
+        }
+    }
+}
+
+component ProgressRow inherits HorizontalLayout {
+    in property <string> label;
+    in property <string> note;
+    in property <bool> cancellable: true;
+    in property <bool> live: true;
+    out property <MorphBox> cancel-box: { present: root.cancellable, left: cancel.absolute-position.x, top: cancel.absolute-position.y, w: cancel.width, h: cancel.height };
+    spacing: 12px;
+    height: 30px;
+    HorizontalLayout {
+        horizontal-stretch: 1;
+        Text { text: root.label; font-size: 13px; color: #d8d8de; vertical-alignment: center; overflow: elide; }
+        if root.note != "": Text { text: " · " + root.note; font-size: 11.5px; color: #888892; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
+        Rectangle { horizontal-stretch: 1; }
+    }
+    if root.cancellable: Text { text: Setup.progress + "%"; font-size: 13px; color: #a1a1ab; vertical-alignment: center; }
+    cancel := ActionButton {
+        small: true; label: Setup.cancel; visible: root.cancellable; width: root.cancellable ? self.preferred-width : 0px;
+        // Off once the engine finished, while the stages still catch up: nothing is left to cancel.
+        enabled: Setup.intro-complete && root.live && root.cancellable && Setup.busy;
+        activated => { Setup.action(9); }
+    }
+}
+
+component InstallingScreen inherits Rectangle {
+    in property <bool> hide-stage;
+    in property <bool> hide-pri;
+    in property <bool> live: true;
+    out property <MorphBox> stage-box: { present: true, kind: 4, left: tip.absolute-position.x, top: tip.absolute-position.y, w: tip.width, h: tip.height, radius: 10px, fill: #161619, stroke: #ffffff14, stroke-width: 1px };
+    out property <MorphBox> pri-box: { present: true, kind: 7, left: bar.absolute-position.x, top: bar.absolute-position.y, w: bar.width, h: bar.height, radius: 3px, fill: #ffffff12, stroke: #00000000 };
+    out property <MorphBox> cancel-box: row.cancel-box;
+    out property <MorphBox> next-box: { present: true, left: tip.absolute-position.x + tip.next-x - 11px, top: tip.absolute-position.y + tip.next-y - 11px, w: 22px, h: 22px };
+    out property <bool> tip-hovered: tip.hovered;
+    VerticalLayout {
+        padding-left: 28px; padding-right: 28px; padding-top: 66px;
+        spacing: 14px;
+        alignment: start;
+        tip := TipCard { live: root.live; opacity: root.hide-stage ? 0 : 1; }
+        VerticalLayout {
+            spacing: 8px;
+            row := ProgressRow { label: Setup.progress-label; note: Setup.progress-note; live: root.live; }
+            bar := ProgressBar { value: Setup.progress; opacity: root.hide-pri ? 0 : 1; }
+            HorizontalLayout {
+                spacing: 16px;
+                alignment: start;
+                height: 17px;
+                for label[index] in Setup.stages: StageChip { text: label; state: index < Setup.stage-index ? 2 : index == Setup.stage-index ? 1 : 0; }
+            }
+        }
+    }
+}
+
+// Shown over Installing, header and logo included, while the permission prompt is open.
+component PermissionOverlay inherits Rectangle {
+    background: #000000a8;
+    TouchArea { }
+    Rectangle {
+        x: (parent.width - 300px) / 2; y: (parent.height - self.height) / 2; width: 300px;
+        height: card.preferred-height;
+        border-radius: 10px; background: #1b1b1e; border-width: 1px; border-color: #ffffff20;
+        drop-shadow-blur: 50px; drop-shadow-offset-y: 20px; drop-shadow-color: #000000aa;
+        card := VerticalLayout {
+            padding: 19px;
+            spacing: 8px;
+            HorizontalLayout { alignment: center; Badge { size: 40px; icon-size: 20px; icon: @image-url("assets/permission.svg"); } }
+            Text { text: Setup.waiting-admin; font-size: 15px; font-weight: 600; color: #f1f1f2; horizontal-alignment: center; wrap: word-wrap; }
+            Text { text: Setup.waiting-admin-detail; font-size: 12.5px; color: #a1a1ab; horizontal-alignment: center; wrap: word-wrap; }
+        }
+    }
+}
+
+component DoneScreen inherits Rectangle {
+    in property <bool> hide-stage;
+    in property <bool> hide-pri;
+    in property <bool> live: true;
+    property <bool> on: Setup.intro-complete && root.live;
+    // The restart choice, also after Restart Now failed; other errors offer Retry instead.
+    property <bool> restart: Setup.restart && (Setup.done-error == "" || Setup.restart-failed);
+    out property <MorphBox> stage-box: { present: true, kind: 5, left: tip.absolute-position.x, top: tip.absolute-position.y, w: tip.width, h: tip.height, radius: 10px, fill: #161619, stroke: #ffffff14, stroke-width: 1px };
+    out property <MorphBox> pri-box: root.restart
+        ? { present: true, kind: 6, left: restart-now.absolute-position.x, top: restart-now.absolute-position.y, w: restart-now.width, h: restart-now.height, radius: 8px, fill: #d92f35, stroke: #d92f35, label: Setup.restart-now }
+        : { present: true, kind: 6, left: finish.absolute-position.x, top: finish.absolute-position.y, w: finish.width, h: finish.height, radius: 8px, fill: #d92f35, stroke: #d92f35, label: Setup.primary-retry ? Setup.retry : Setup.finish };
+    out property <MorphBox> secondary-box: root.restart
+        ? { present: true, left: later.absolute-position.x, top: later.absolute-position.y, w: later.width, h: later.height }
+        : { present: true, left: launch.absolute-position.x, top: launch.absolute-position.y, w: launch.width, h: launch.height };
+    out property <MorphBox> menu-box: { present: true, left: menu.absolute-position.x, top: menu.absolute-position.y, w: menu.width, h: menu.height };
+    out property <MorphBox> desktop-box: { present: true, left: desktop.absolute-position.x, top: desktop.absolute-position.y, w: desktop.width, h: desktop.height };
+    out property <MorphBox> next-box: { present: true, left: tip.absolute-position.x + tip.next-x - 11px, top: tip.absolute-position.y + tip.next-y - 11px, w: 22px, h: 22px };
+    out property <bool> tip-hovered: tip.hovered;
+    VerticalLayout {
+        padding-left: 28px; padding-right: 28px; padding-top: 66px; padding-bottom: 24px;
+        Rectangle { vertical-stretch: 1; }
+        HorizontalLayout {
+            spacing: 22px;
+            VerticalLayout {
+                width: (root.width - 78px) / 2.45;
+                HorizontalLayout {
+                    spacing: 14px;
+                    alignment: start;
+                    Badge { size: 36px; icon-size: 18px; icon: root.restart ? @image-url("assets/restart.svg") : @image-url("assets/done.svg"); }
+                    Text { text: root.restart ? Setup.almost-done : Setup.all-set; font-size: 21px; font-weight: 600; color: #f1f1f2; vertical-alignment: center; wrap: word-wrap; }
+                }
+                Rectangle { height: 18px; }
+                Divider { }
+                Rectangle { height: 16px; }
+                VerticalLayout {
+                    spacing: 9px;
+                    Text { text: Setup.shortcuts-caps; font-size: 11px; letter-spacing: 0.66px; color: #888892; }
+                    HorizontalLayout { alignment: start; menu := CheckBox { text: Setup.start-menu-label; checked <=> Setup.start-menu; enabled: root.on && !Setup.busy; } }
+                    HorizontalLayout { alignment: start; desktop := CheckBox { text: Setup.desktop-label; checked <=> Setup.desktop-shortcut; enabled: root.on && !Setup.busy; } }
+                }
+                Rectangle { vertical-stretch: 1; }
+                Rectangle { height: 18px; }
+                Divider { }
+                Rectangle { height: 14px; }
+                if Setup.done-error != "": Text { text: Setup.done-error; font-size: 12.5px; color: #ff9699; wrap: word-wrap; }
+                if Setup.done-error == "" && root.restart: Text { text: Setup.restart-line; font-size: 12.5px; color: #a1a1ab; wrap: word-wrap; }
+                if Setup.done-error == "" && !root.restart: VerticalLayout {
+                    spacing: 6px;
+                    Text { text: Setup.tray-line; font-size: 12.5px; color: #a1a1ab; wrap: word-wrap; }
+                    HorizontalLayout { alignment: start; Taskbar { } }
+                }
+            }
+            VerticalLayout {
+                horizontal-stretch: 1;
+                Text { text: root.restart ? Setup.after-restart-caps : Setup.try-now-caps; height: 15px; font-size: 11px; letter-spacing: 0.66px; color: #888892; vertical-alignment: center; }
+                Rectangle { height: 8px; }
+                tip := TipCard { compact: true; live: root.live; opacity: root.hide-stage ? 0 : 1; }
+            }
+        }
+        Rectangle { vertical-stretch: 1; }
+        Rectangle {
+            height: 56px;
+            Rectangle {
+                visible: !root.restart;
+                HorizontalLayout {
+                    padding-top: 18px;
+                    spacing: 10px;
+                    Rectangle { horizontal-stretch: 1; }
+                    VerticalLayout {
+                        padding-right: 8px;
+                        alignment: center;
+                        launch := CheckBox { text: Setup.start-now; checked <=> Setup.launch-app; enabled: root.on && Setup.launch-enabled && !Setup.busy && !root.restart; }
+                    }
+                    finish := ActionButton {
+                        label: Setup.primary-retry ? Setup.retry : Setup.finish; primary: true;
+                        enabled: root.on && !Setup.busy && !root.restart;
+                        opacity: root.hide-pri ? 0 : 1;
+                        activated => { Setup.action(7); }
+                    }
+                }
+            }
+            Rectangle {
+                visible: root.restart;
+                HorizontalLayout {
+                    padding-top: 18px;
+                    spacing: 10px;
+                    Rectangle { horizontal-stretch: 1; }
+                    later := ActionButton { label: Setup.restart-later; enabled: root.on && !Setup.busy && root.restart; activated => { Setup.action(7); } }
+                    restart-now := ActionButton {
+                        label: Setup.restart-now; primary: true;
+                        enabled: root.on && !Setup.busy && root.restart;
+                        opacity: root.hide-pri ? 0 : 1;
+                        activated => { Setup.restart-now-requested(); }
+                    }
+                }
+            }
+        }
+    }
+}
+
+component Hero inherits VerticalLayout {
+    vertical-stretch: 1;
+    alignment: center;
+    padding-bottom: 8px;
+}
+
+component Centered inherits HorizontalLayout { alignment: center; }
+
+component UpdateScreen inherits Rectangle {
+    in property <bool> hide-pri;
+    in property <bool> live: true;
+    property <bool> on: Setup.intro-complete && root.live;
+    out property <MorphBox> pri-box: { present: true, kind: 6, left: update.absolute-position.x, top: update.absolute-position.y, w: update.width, h: update.height, radius: 8px, fill: #d92f35, stroke: #d92f35, label: Setup.update, shield: Setup.install-scope == 1 };
+    out property <MorphBox> secondary-box: { present: true, left: close.absolute-position.x, top: close.absolute-position.y, w: close.width, h: close.height };
+    out property <MorphBox> link-box: { present: true, left: link.absolute-position.x, top: link.absolute-position.y, w: link.width, h: link.height };
+    VerticalLayout {
+        padding-left: 28px; padding-right: 28px; padding-top: 66px; padding-bottom: 24px;
+        Hero {
+            spacing: 10px;
+            Centered { VerticalLayout { padding-bottom: 6px; Badge { icon: @image-url("assets/update.svg"); } } }
+            Text { text: Setup.update-heading; font-size: 28px; font-weight: 600; color: #f1f1f2; horizontal-alignment: center; wrap: word-wrap; }
+            Centered {
+                spacing: 10px;
+                if Setup.installed-version != "": Text { text: Setup.installed-version; font-size: 15px; color: #a1a1ab; }
+                if Setup.installed-version != "": Text { text: "→"; font-size: 15px; color: #888892; }
+                Text { text: Setup.version; font-size: 15px; font-weight: 600; color: #f1f1f2; }
+            }
+            Centered {
+                padding-top: 8px;
+                link := Rectangle {
+                    width: link-row.preferred-width; height: link-row.preferred-height;
+                    accessible-role: button;
+                    accessible-label: Setup.see-new;
+                    accessible-enabled: root.on;
+                    accessible-action-default => { if root.on { Setup.see-new-requested(); } }
+                    forward-focus: link-focus;
+                    link-focus := Focusable { enabled: root.on; activated => { Setup.see-new-requested(); } }
+                    link-row := HorizontalLayout {
+                        spacing: 6px;
+                        Text { text: Setup.see-new; font-size: 13px; font-weight: 600; color: #ff6060; vertical-alignment: center; }
+                        VerticalLayout { alignment: center; Image { width: 14px; height: 14px; source: @image-url("assets/external.svg"); colorize: #ff6060; } }
+                    }
+                    Rectangle { y: parent.height - 1px; height: 1px; background: link-hit.has-hover || link-focus.keyboard-focus ? #ff6060 : transparent; }
+                    link-hit := TouchArea {
+                        mouse-cursor: pointer;
+                        enabled: root.on;
+                        clicked => { InstallerInteraction.keyboard-mode = false; link-focus.take-focus(); Setup.see-new-requested(); }
+                    }
+                }
+            }
+        }
+        Footer {
+            Text { text: Setup.preservation; font-size: 12px; color: #888892; vertical-alignment: center; overflow: elide; }
+            Rectangle { horizontal-stretch: 1; }
+            close := ActionButton { label: Setup.close; enabled: root.on; activated => { Setup.action(0); } }
+            update := ActionButton { label: Setup.update; primary: true; shield: Setup.install-scope == 1; enabled: root.on; opacity: root.hide-pri ? 0 : 1; activated => { Setup.action(6); } }
+        }
+    }
+}
+
+component ManageScreen inherits Rectangle {
+    in property <bool> hide-pri;
+    in property <bool> live: true;
+    property <bool> on: Setup.intro-complete && root.live;
+    out property <MorphBox> pri-box: { present: true, kind: 6, left: repair.absolute-position.x, top: repair.absolute-position.y, w: repair.width, h: repair.height, radius: 8px, fill: #d92f35, stroke: #d92f35, label: Setup.repair, shield: Setup.install-scope == 1 };
+    out property <MorphBox> secondary-box: { present: true, left: close.absolute-position.x, top: close.absolute-position.y, w: close.width, h: close.height };
+    out property <MorphBox> leading-box: { present: true, left: remove.absolute-position.x, top: remove.absolute-position.y, w: remove.width, h: remove.height };
+    VerticalLayout {
+        padding-left: 28px; padding-right: 28px; padding-top: 66px; padding-bottom: 24px;
+        Hero {
+            spacing: 10px;
+            Centered { VerticalLayout { padding-bottom: 6px; Badge { icon: @image-url("assets/wrench.svg"); } } }
+            Text { text: Setup.maintenance-heading; font-size: 28px; font-weight: 600; color: #f1f1f2; horizontal-alignment: center; wrap: word-wrap; }
+            Centered {
+                spacing: 8px;
+                Text { text: Setup.scope-text; font-size: 13px; color: #a1a1ab; vertical-alignment: center; }
+                Text { text: "·"; font-size: 13px; color: #888892; vertical-alignment: center; }
+                Text { text: Setup.install-directory; font-family: "Consolas"; font-size: 12.5px; color: #888892; vertical-alignment: center; overflow: elide; }
+            }
+        }
+        Footer {
+            remove := ActionButton { label: Setup.uninstall; enabled: root.on; activated => { Setup.action(4); } }
+            Rectangle { horizontal-stretch: 1; }
+            close := ActionButton { label: Setup.close; enabled: root.on; activated => { Setup.action(0); } }
+            repair := ActionButton { label: Setup.repair; primary: true; shield: Setup.install-scope == 1; enabled: root.on; opacity: root.hide-pri ? 0 : 1; activated => { Setup.action(8); } }
+        }
+    }
+}
+
+component UninstallScreen inherits Rectangle {
+    in property <bool> hide-pri;
+    in property <bool> live: true;
+    property <bool> on: Setup.intro-complete && root.live;
+    out property <MorphBox> pri-box: { present: true, kind: 6, left: remove.absolute-position.x, top: remove.absolute-position.y, w: remove.width, h: remove.height, radius: 8px, fill: #d92f35, stroke: #d92f35, label: Setup.uninstall, shield: Setup.install-scope == 1 };
+    out property <MorphBox> secondary-box: { present: true, left: back.absolute-position.x, top: back.absolute-position.y, w: back.width, h: back.height };
+    out property <MorphBox> data-box: { present: true, left: data.absolute-position.x, top: data.absolute-position.y, w: data.width, h: data.height };
+    VerticalLayout {
+        padding-left: 28px; padding-right: 28px; padding-top: 66px; padding-bottom: 24px;
+        Hero {
+            spacing: 10px;
+            Centered { VerticalLayout { padding-bottom: 6px; Badge { icon: @image-url("assets/trash.svg"); } } }
+            Text { text: Setup.uninstall-heading; font-size: 28px; font-weight: 600; color: #f1f1f2; horizontal-alignment: center; wrap: word-wrap; }
+            Centered { Text { max-width: 440px; text: Setup.uninstall-detail; font-size: 13.5px; color: #a1a1ab; horizontal-alignment: center; wrap: word-wrap; } }
+            Centered { padding-top: 14px; data := CheckBox { text: Setup.remove-data-label; font-size: 13.5px; checked <=> Setup.remove-data; enabled: root.on; } }
+        }
+        Footer {
+            Text { text: Setup.captures-kept; font-size: 12px; color: #888892; vertical-alignment: center; overflow: elide; }
+            Rectangle { horizontal-stretch: 1; }
+            back := ActionButton { label: Setup.back; enabled: root.on; activated => { Setup.action(0); } }
+            remove := ActionButton { label: Setup.uninstall; primary: true; shield: Setup.install-scope == 1; enabled: root.on; opacity: root.hide-pri ? 0 : 1; activated => { Setup.action(4); } }
+        }
+    }
+}
+
+component FailedScreen inherits Rectangle {
+    in property <bool> hide-pri;
+    in property <bool> live: true;
+    property <bool> on: Setup.intro-complete && root.live;
+    out property <MorphBox> pri-box: Setup.retry-available
+        ? { present: true, kind: 6, left: retry.absolute-position.x, top: retry.absolute-position.y, w: retry.width, h: retry.height, radius: 8px, fill: #d92f35, stroke: #d92f35, label: Setup.retry }
+        : { present: true, kind: 6, left: close.absolute-position.x, top: close.absolute-position.y, w: close.width, h: close.height, radius: 8px, fill: #d92f35, stroke: #d92f35, label: Setup.close };
+    out property <MorphBox> secondary-box: { present: Setup.retry-available, left: close.absolute-position.x, top: close.absolute-position.y, w: close.width, h: close.height };
+    out property <MorphBox> leading-box: { present: true, left: log.absolute-position.x, top: log.absolute-position.y, w: log.width, h: log.height };
+    out property <MorphBox> copy-box: { present: true, left: copy.absolute-position.x, top: copy.absolute-position.y, w: copy.width, h: copy.height };
+    VerticalLayout {
+        padding-left: 28px; padding-right: 28px; padding-top: 66px; padding-bottom: 24px;
+        Hero {
+            spacing: 8px;
+            Centered { VerticalLayout { padding-bottom: 6px; Badge { icon: @image-url("assets/warning.svg"); } } }
+            Text { text: Setup.failed-heading; font-size: 28px; font-weight: 600; color: #f1f1f2; horizontal-alignment: center; wrap: word-wrap; }
+            Centered { padding-top: 2px; Text { max-width: 520px; text: Setup.failed-reason; font-size: 15px; font-weight: 600; color: #f1f1f2; horizontal-alignment: center; wrap: word-wrap; } }
+            if Setup.failed-fix != "": Centered { Text { max-width: 440px; text: Setup.failed-fix; font-size: 13.5px; color: #a1a1ab; horizontal-alignment: center; wrap: word-wrap; } }
+            Centered {
+                padding-top: 10px;
+                Rectangle {
+                    width: min(600px, root.width - 56px);
+                    border-radius: 8px; border-width: 1px; border-color: #ffffff14; background: #0b0b0d; clip: true;
+                    VerticalLayout {
+                        padding: 1px;
+                        HorizontalLayout {
+                            padding-left: 12px; padding-right: 6px; padding-top: 4px; padding-bottom: 4px;
+                            Text { text: Setup.details + " · "; font-size: 12px; color: #888892; vertical-alignment: center; }
+                            Text { text: Setup.error-code; font-family: "Consolas"; font-size: 12px; color: #a1a1ab; vertical-alignment: center; }
+                            Rectangle { horizontal-stretch: 1; }
+                            copy := Rectangle {
+                                width: copy-row.preferred-width; height: copy-row.preferred-height;
+                                border-radius: 6px; background: copy-hit.has-hover || copy-focus.keyboard-focus ? #ffffff12 : transparent;
+                                accessible-role: button;
+                                accessible-label: Setup.copied ? Setup.copied-label : Setup.copy-details;
+                                accessible-enabled: root.on;
+                                accessible-action-default => { if root.on { Setup.copy-details-requested(); } }
+                                forward-focus: copy-focus;
+                                copy-focus := Focusable { enabled: root.on; activated => { Setup.copy-details-requested(); } }
+                                copy-row := HorizontalLayout {
+                                    padding-left: 10px; padding-right: 10px; padding-top: 6px; padding-bottom: 6px;
+                                    spacing: 6px;
+                                    VerticalLayout {
+                                        alignment: center;
+                                        Image {
+                                            width: 13px; height: 13px;
+                                            source: Setup.copied ? @image-url("assets/check.svg") : @image-url("assets/copy.svg");
+                                            colorize: Setup.copied ? #5fd394 : #a1a1ab;
+                                        }
+                                    }
+                                    Text { text: Setup.copied ? Setup.copied-label : Setup.copy-details; font-size: 12px; font-weight: 600; color: Setup.copied ? #5fd394 : #a1a1ab; vertical-alignment: center; }
+                                }
+                                copy-hit := TouchArea {
+                                    mouse-cursor: pointer;
+                                    enabled: root.on;
+                                    clicked => { InstallerInteraction.keyboard-mode = false; copy-focus.take-focus(); Setup.copy-details-requested(); }
+                                }
+                            }
+                        }
+                        if Setup.log-lines.length > 0: Divider { }
+                        if Setup.log-lines.length > 0: VerticalLayout {
+                            padding-left: 12px; padding-right: 12px; padding-top: 10px; padding-bottom: 10px;
+                            spacing: 2px;
+                            for line in Setup.log-lines: Text { text: line; font-family: "Consolas"; font-size: 11.5px; color: #9a9aa4; overflow: elide; }
+                        }
+                    }
+                }
+            }
+        }
+        Footer {
+            log := ActionButton { label: Setup.open-log; enabled: root.on; activated => { Setup.open-log-requested(); } }
+            Rectangle { horizontal-stretch: 1; }
+            HorizontalLayout {
+                // Without Retry, Close sits at the edge as the primary button.
+                spacing: Setup.retry-available ? 10px : 0px;
+                close := ActionButton {
+                    label: Setup.close; primary: !Setup.retry-available; enabled: root.on;
+                    opacity: !Setup.retry-available && root.hide-pri ? 0 : 1;
+                    activated => { Setup.action(0); }
+                }
+                retry := ActionButton {
+                    visible: Setup.retry-available; max-width: Setup.retry-available ? 400px : 0px;
+                    min-width: Setup.retry-available ? 112px : 0px;
+                    label: Setup.retry; primary: true; enabled: root.on && Setup.retry-available;
+                    opacity: root.hide-pri ? 0 : 1;
+                    activated => { Setup.retry-requested(); }
+                }
+            }
+        }
+    }
+}
+
+// Cancelling, and repair or uninstall in progress: a heading over the progress bar.
+component ProgressScreen inherits Rectangle {
+    in property <bool> stopping;
+    in property <string> heading;
+    in property <bool> hide-pri;
+    in property <bool> live: true;
+    out property <MorphBox> pri-box: { present: true, kind: root.stopping ? 8 : 7, left: bar.absolute-position.x, top: bar.absolute-position.y, w: bar.width, h: bar.height, radius: 3px, fill: #ffffff12, stroke: #00000000 };
+    out property <MorphBox> cancel-box: row.cancel-box;
+    VerticalLayout {
+        padding-left: 28px; padding-right: 28px; padding-top: 66px; padding-bottom: 24px;
+        alignment: start;
+        Text { text: root.heading; font-size: 24px; font-weight: 600; color: #f1f1f2; wrap: word-wrap; }
+        Rectangle { height: 18px; }
+        VerticalLayout {
+            spacing: 8px;
+            row := ProgressRow { label: root.stopping ? Setup.canceling : Setup.progress-label; note: ""; cancellable: !root.stopping; live: root.live; }
+            bar := ProgressBar { value: Setup.progress; fill: root.stopping ? #888892 : #e5484d; opacity: root.hide-pri ? 0 : 1; }
+        }
+    }
+}
+
+// Cancelled, finished repair, uninstall or update, and detection.
+component MessageScreen inherits Rectangle {
+    in property <int> kind; // 0 detecting, 1 cancelled, 2 result
+    in property <string> heading;
+    in property <bool> hide-pri;
+    in property <bool> live: true;
+    out property <MorphBox> pri-box: { present: root.kind != 0, kind: 6, left: close.absolute-position.x, top: close.absolute-position.y, w: close.width, h: close.height, radius: 8px, fill: #d92f35, stroke: #d92f35, label: Setup.close };
+    VerticalLayout {
+        padding-left: 28px; padding-right: 28px; padding-top: 66px; padding-bottom: 24px;
+        if root.kind != 2: Text { text: root.heading; font-size: 24px; font-weight: 600; color: #f1f1f2; wrap: word-wrap; }
+        if root.kind != 2: Rectangle { vertical-stretch: 1; }
+        if root.kind == 2: Hero {
+            spacing: 10px;
+            Centered { VerticalLayout { padding-bottom: 6px; Badge { icon: @image-url("assets/done.svg"); } } }
+            Text { text: root.heading; font-size: 28px; font-weight: 600; color: #f1f1f2; horizontal-alignment: center; wrap: word-wrap; }
+            if Setup.detail != "": Centered { Text { max-width: 440px; text: Setup.detail; font-size: 13.5px; color: #a1a1ab; horizontal-alignment: center; wrap: word-wrap; } }
+        }
+        Footer {
+            Rectangle { horizontal-stretch: 1; }
+            if root.kind == 2 && Setup.result-launch: VerticalLayout {
+                padding-right: 8px;
+                alignment: center;
+                CheckBox { text: Setup.start-now; checked <=> Setup.launch-app; enabled: root.live; }
+            }
+            close := ActionButton { visible: root.kind != 0; label: Setup.close; primary: true; enabled: Setup.intro-complete && root.live && root.kind != 0; opacity: root.hide-pri ? 0 : 1; activated => { Setup.action(0); } }
+        }
+    }
+}
+
+component Header inherits Rectangle {
+    x: 28px; y: 16px; width: 622px; height: 32px;
+    HorizontalLayout {
+        spacing: 10px;
+        alignment: start;
+        Rectangle { width: 22px; }
+        Text { text: "Flinch"; font-size: 15px; font-weight: 600; color: #f1f1f2; vertical-alignment: center; }
+        Text { text: Setup.version; font-size: 12px; color: #888892; vertical-alignment: center; }
+    }
 }
 
 export component InstallerWindow inherits Window {
@@ -159,208 +1203,176 @@ export component InstallerWindow inherits Window {
     in property <string> minimize-label;
     in property <string> window-close-label;
     in-out property <bool> placement-ready;
-    title: window-title;
-    preferred-width: 640px;
-    preferred-height: 420px;
-    min-width: 640px; max-width: 640px;
-    min-height: 420px; max-height: 420px;
+    title: root.window-title;
+    preferred-width: 720px;
+    preferred-height: 480px;
+    min-width: 720px; max-width: 720px;
+    min-height: 480px; max-height: 480px;
     no-frame: true; resize-border-width: 0px;
     icon: @image-url("../../settings/ui/assets/logo.svg");
     background: #111113;
     default-font-family: "Segoe UI Variable Text";
     default-font-size: 14px;
-    in property <string> version;
-    in property <[string]> language-names;
-    in property <string> language-label;
-    in-out property <int> language-index;
-    callback language-selected(int);
-    out property <length> language-x: language-choice.absolute-position.x + language-choice.width / 2;
-    out property <length> language-y: language-choice.absolute-position.y + language-choice.height / 2;
-    in property <string> heading;
-    in property <string> detail;
-    in property <string> stage;
-    in property <string> primary-label;
-    in property <string> finish-label;
-    in property <string> retry-label;
-    in property <string> repair-label;
-    in property <string> remove-label;
-    in property <string> close-label;
-    in property <string> preservation;
-    in property <bool> show-preservation;
-    in property <bool> optional-error;
     out property <bool> keyboard-navigation: InstallerInteraction.keyboard-mode;
-    in property <string> error-detail;
-    in property <bool> busy;
-    in property <bool> maintenance;
-    in property <bool> finished;
-    in property <bool> failed;
-    in property <int> progress;
-    in property <int> primary-operation: 6;
-    callback action(int);
     callback start-intro();
     // 1: owner, 0: existing setup activated, -1: activation failed.
     callback acquire-instance() -> int;
-    in property <bool> intro-complete: true;
+    callback request-screen(int);
+    // The entrance drives the logo until it docks; afterwards the current screen places it.
+    in property <bool> intro-active;
     in property <float> intro-opacity: 1;
     in property <float> intro-content-y;
-    in property <float> logo-x: 32;
-    in property <float> logo-y: 32;
-    in property <float> logo-size: 36;
+    in property <float> logo-x;
+    in property <float> logo-y;
+    in property <float> logo-size;
     in property <image> intro-image: @image-url("../../settings/ui/assets/logo.svg");
     in property <bool> logo-padded;
-    in property <bool> show-options;
-    in property <int> wizard-page: -1;
-    in property <string> user-description;
-    in property <string> machine-description;
-    in property <bool> scope-locked;
-    in-out property <int> install-scope;
-    in-out property <string> install-directory;
-    in-out property <bool> start-menu;
-    in-out property <bool> desktop-shortcut;
-    in property <string> just-me-label;
-    in property <string> everyone-label;
-    in property <string> folder-label;
-    in property <string> browse-label;
-    in property <string> start-menu-label;
-    in property <string> desktop-label;
-    in property <string> launch-label;
-    in-out property <bool> launch-app: true;
-    in property <bool> launch-enabled: true;
-    in property <string> elevation-label;
-    in-out property <string> options-error;
-    callback scope-changed();
-    callback browse-folder();
-    out property <length> everyone-x: everyone-choice.absolute-position.x + everyone-choice.width / 2;
-    out property <length> choice-y: everyone-choice.absolute-position.y + everyone-choice.height / 2;
-    out property <length> just-me-x: user-choice.absolute-position.x + user-choice.width / 2;
-    out property <length> user-y: user-choice.absolute-position.y + user-choice.height / 2;
-    out property <length> desktop-y: desktop-choice.absolute-position.y + desktop-choice.height / 2;
-    out property <length> menu-x: menu-choice.absolute-position.x + menu-choice.width / 2;
-    out property <length> desktop-x: desktop-choice.absolute-position.x + desktop-choice.width / 2;
-    out property <length> shortcut-y: menu-choice.absolute-position.y + menu-choice.height / 2;
-    out property <length> launch-x: launch-choice.absolute-position.x + launch-choice.width / 2;
-    out property <length> launch-y: launch-choice.absolute-position.y + launch-choice.height / 2;
-    out property <length> browse-x: browse-choice.absolute-position.x + browse-choice.width / 2;
-    out property <length> browse-y: browse-choice.absolute-position.y + browse-choice.height / 2;
-    changed install-scope => { root.scope-changed(); }
+
+    property <int> current: Setup.screen;
+    property <int> previous: Setup.previous-screen;
+    property <bool> morphing: Setup.morph-active;
+    property <MorphBox> none;
+    property <MorphBox> header-logo: { present: true, kind: 0, left: 28px, top: 21px, w: 22px, h: 22px };
+
+    function box(screen: int, key: int) -> MorphBox {
+        if key == 0 { return screen == 1 ? language-screen.logo-box : root.header-logo; }
+        if key == 1 { return screen == 1 ? language-screen.lang-box : root.none; }
+        if key == 2 {
+            return screen == 2 ? setup-screen.stage-box : screen == 3 ? installing-screen.stage-box : screen == 4 ? done-screen.stage-box : root.none;
+        }
+        return screen == 1 ? language-screen.pri-box
+            : screen == 2 ? setup-screen.pri-box
+            : screen == 3 ? installing-screen.pri-box
+            : screen == 4 ? done-screen.pri-box
+            : screen == 5 ? update-screen.pri-box
+            : screen == 6 ? manage-screen.pri-box
+            : screen == 7 ? uninstall-screen.pri-box
+            : screen == 8 ? failed-screen.pri-box
+            : screen == 9 ? cancelling-screen.pri-box
+            : screen == 10 ? cancelled-screen.pri-box
+            : screen == 11 ? progress-screen.pri-box
+            : screen == 12 ? result-screen.pri-box
+            : root.none;
+    }
+    function shared(key: int) -> bool {
+        return root.morphing && Setup.morph-shared && root.box(root.previous, key).present && root.box(root.current, key).present;
+    }
+    function layer-opacity(screen: int) -> float {
+        return screen == root.current ? (root.morphing ? Setup.morph-in : 1)
+            : root.morphing && screen == root.previous ? 1 - clamp(Setup.morph-t / 0.35, 0, 1)
+            : 0;
+    }
+    function layer-y(screen: int) -> length {
+        return root.morphing && Setup.morph-shared && screen == root.current ? (1 - Setup.morph-in) * 6px : 0px;
+    }
+    property <bool> lang-shared: root.shared(1);
+    property <bool> stage-shared: root.shared(2);
+    property <bool> pri-shared: root.shared(3);
+
+    // Where the entrance lands and what the input checks click, for the current screen.
+    out property <MorphBox> logo-target: root.box(root.current, 0);
+    out property <MorphBox> primary-box: root.box(root.current, 3);
+    out property <MorphBox> secondary-box:
+        root.current == 2 ? setup-screen.back-box
+        : root.current == 3 ? installing-screen.cancel-box
+        : root.current == 4 ? done-screen.secondary-box
+        : root.current == 5 ? update-screen.secondary-box
+        : root.current == 6 ? manage-screen.secondary-box
+        : root.current == 7 ? uninstall-screen.secondary-box
+        : root.current == 8 ? failed-screen.secondary-box
+        : root.current == 11 ? progress-screen.cancel-box
+        : root.none;
+    out property <MorphBox> leading-box: root.current == 6 ? manage-screen.leading-box : root.current == 8 ? failed-screen.leading-box : root.none;
+    out property <MorphBox> language-cards-box: language-screen.cards-box;
+    out property <MorphBox> just-me-box: setup-screen.user-box;
+    out property <MorphBox> everyone-box: setup-screen.machine-box;
+    out property <MorphBox> folder-box: setup-screen.folder-box;
+    out property <MorphBox> menu-box: done-screen.menu-box;
+    out property <MorphBox> desktop-box: done-screen.desktop-box;
+    out property <MorphBox> remove-data-box: uninstall-screen.data-box;
+    out property <MorphBox> copy-box: failed-screen.copy-box;
+    out property <MorphBox> link-box: update-screen.link-box;
+    out property <MorphBox> tip-next-box: root.current == 4 ? done-screen.next-box : installing-screen.next-box;
+    out property <bool> tip-hover: installing-screen.tip-hovered || done-screen.tip-hovered;
+
+    property <MorphBox> logo-from: root.box(root.previous, 0);
+    property <MorphBox> logo-to: root.box(root.current, 0);
+    property <bool> logo-moves: root.logo-from.left != root.logo-to.left || root.logo-from.top != root.logo-to.top || root.logo-from.w != root.logo-to.w;
+    property <float> logo-mix: root.morphing && Setup.morph-shared ? Setup.morph-e : 1;
+    property <float> fade-out: 1 - clamp(Setup.morph-t / 0.35, 0, 1);
+
+    public function reset-focus() { navigation.focus(); }
 
     forward-focus: navigation;
     navigation := FocusScope {
-      width: parent.width; height: parent.height;
-      capture-key-pressed(event) => {
-        if event.text == Key.Tab { InstallerInteraction.keyboard-mode = true; }
-        return reject;
-      }
-    WindowMoveArea { x: 0px; y: 0px; width: parent.width - 64px; height: 32px; }
-    VerticalLayout {
-        opacity: root.intro-opacity;
-        y: root.intro-content-y * 1px;
-        padding: 32px;
-        spacing: 24px;
+        width: parent.width; height: parent.height;
+        capture-key-pressed(event) => {
+            if event.text == Key.Tab { InstallerInteraction.keyboard-mode = true; }
+            return reject;
+        }
+        WindowMoveArea { x: 0px; y: 0px; width: parent.width - 64px; height: 48px; }
+        Rectangle {
+            opacity: root.intro-opacity;
+            y: root.intro-content-y * 1px;
+            width: parent.width; height: parent.height;
+            header := Header {
+                opacity: root.current == 1 ? (root.morphing && root.previous != 1 ? root.fade-out : 0)
+                    : root.morphing && root.previous == 1 ? Setup.morph-in : 1;
+            }
+            // Only the current screen takes input, from the first frame of a transition; the
+            // outgoing one fades out with its controls already off.
+            Rectangle {
+                width: parent.width; height: parent.height;
+                detecting-screen := MessageScreen { kind: 0; live: root.current == 0; heading: Setup.detecting-heading; visible: self.opacity > 0; opacity: root.layer-opacity(0); y: root.layer-y(0); }
+                language-screen := LanguageScreen { live: root.current == 1; visible: self.opacity > 0; opacity: root.layer-opacity(1); y: root.layer-y(1); hide-lang: root.lang-shared; hide-pri: root.pri-shared; }
+                setup-screen := SetupScreen { live: root.current == 2; visible: self.opacity > 0; opacity: root.layer-opacity(2); y: root.layer-y(2); hide-stage: root.stage-shared; hide-pri: root.pri-shared; }
+                installing-screen := InstallingScreen { live: root.current == 3; visible: self.opacity > 0; opacity: root.layer-opacity(3); y: root.layer-y(3); hide-stage: root.stage-shared; hide-pri: root.pri-shared; }
+                done-screen := DoneScreen { live: root.current == 4; visible: self.opacity > 0; opacity: root.layer-opacity(4); y: root.layer-y(4); hide-stage: root.stage-shared; hide-pri: root.pri-shared; }
+                update-screen := UpdateScreen { live: root.current == 5; visible: self.opacity > 0; opacity: root.layer-opacity(5); y: root.layer-y(5); hide-pri: root.pri-shared; }
+                manage-screen := ManageScreen { live: root.current == 6; visible: self.opacity > 0; opacity: root.layer-opacity(6); y: root.layer-y(6); hide-pri: root.pri-shared; }
+                uninstall-screen := UninstallScreen { live: root.current == 7; visible: self.opacity > 0; opacity: root.layer-opacity(7); y: root.layer-y(7); hide-pri: root.pri-shared; }
+                failed-screen := FailedScreen { live: root.current == 8; visible: self.opacity > 0; opacity: root.layer-opacity(8); y: root.layer-y(8); hide-pri: root.pri-shared; }
+                cancelling-screen := ProgressScreen { stopping: true; live: root.current == 9; heading: Setup.cancelling-heading; visible: self.opacity > 0; opacity: root.layer-opacity(9); y: root.layer-y(9); hide-pri: root.pri-shared; }
+                cancelled-screen := MessageScreen { kind: 1; live: root.current == 10; heading: Setup.cancelled-heading; visible: self.opacity > 0; opacity: root.layer-opacity(10); y: root.layer-y(10); hide-pri: root.pri-shared; }
+                progress-screen := ProgressScreen { live: root.current == 11; heading: Setup.progress-heading; visible: self.opacity > 0; opacity: root.layer-opacity(11); y: root.layer-y(11); hide-pri: root.pri-shared; }
+                result-screen := MessageScreen { kind: 2; live: root.current == 12; heading: Setup.result-heading; visible: self.opacity > 0; opacity: root.layer-opacity(12); y: root.layer-y(12); hide-pri: root.pri-shared; }
+            }
+            if root.lang-shared: MorphLayer { from: root.box(root.previous, 1); to: root.box(root.current, 1); }
+            if root.stage-shared: MorphLayer { from: root.box(root.previous, 2); to: root.box(root.current, 2); }
+            if root.pri-shared: MorphLayer { from: root.box(root.previous, 3); to: root.box(root.current, 3); }
+        }
+        // The logo: the entrance pose, then the current screen's place, travelling on screen changes.
+        // Reduced motion fades it out of the old place and into the new one instead.
+        if root.morphing && !Setup.morph-shared && root.logo-moves: Image {
+            x: root.logo-from.left; y: root.logo-from.top; width: root.logo-from.w; height: root.logo-from.h;
+            source: @image-url("../../settings/ui/assets/logo.svg"); image-fit: contain;
+            opacity: root.fade-out;
+        }
+        Image {
+            x: root.intro-active
+                ? (root.logo-x - (root.logo-padded ? root.logo-size * 0.5 : 0)) * 1px
+                : root.logo-from.left + (root.logo-to.left - root.logo-from.left) * root.logo-mix;
+            y: root.intro-active
+                ? (root.logo-y - (root.logo-padded ? root.logo-size * 0.625 : 0)) * 1px
+                : root.logo-from.top + (root.logo-to.top - root.logo-from.top) * root.logo-mix;
+            width: root.intro-active
+                ? root.logo-size * (root.logo-padded ? 2 : 1) * 1px
+                : root.logo-from.w + (root.logo-to.w - root.logo-from.w) * root.logo-mix;
+            height: root.intro-active
+                ? root.logo-size * (root.logo-padded ? 2.25 : 1) * 1px
+                : root.logo-from.h + (root.logo-to.h - root.logo-from.h) * root.logo-mix;
+            source: root.intro-active ? root.intro-image : @image-url("../../settings/ui/assets/logo.svg");
+            image-fit: contain;
+            opacity: !root.intro-active && root.morphing && !Setup.morph-shared && root.logo-moves ? Setup.morph-in : 1;
+        }
+        if Setup.awaiting-permission && (root.current == 3 || (root.morphing && root.previous == 3)): PermissionOverlay {
+            width: parent.width; height: parent.height;
+            opacity: root.intro-opacity * root.layer-opacity(3);
+        }
         HorizontalLayout {
-          WindowMoveArea {
-          HorizontalLayout {
-            spacing: 12px;
-            Rectangle { width: 36px; height: 36px; background: transparent; }
-            VerticalLayout {
-                spacing: 1px;
-                Text { text: "Flinch"; color: #f1f1f2; font-size: 22px; font-weight: 600; }
-                Text { text: root.version; color: #888892; font-size: 12px; }
-            }
-            Rectangle { horizontal-stretch: 1; background: transparent; }
-          }
-          }
-          Rectangle {
-            width: 140px; height: 48px; background: transparent;
-          language-choice := LanguageChoice {
-            y: 12px;
-            width: 140px; height: 32px;
-            model: root.language-names;
-            current-index <=> root.language-index;
-            accessible-label: root.language-label;
-            enabled: root.intro-complete;
-            selected(value) => { root.language-selected(self.current-index); }
-          }
-          }
+            x: parent.width - 64px; y: 0px; width: 64px; height: 32px; spacing: 0px;
+            WindowControl { label: root.minimize-label; activated => { root.minimized = true; } }
+            WindowControl { label: root.window-close-label; closing: true; activated => { Setup.action(Setup.busy ? 9 : 10); } }
         }
-        Rectangle { height: 1px; background: #ffffff12; }
-        VerticalLayout {
-            spacing: root.show-options ? 8px : 12px;
-            Text { text: root.heading; color: #f1f1f2; font-size: 25px; font-weight: 600; wrap: word-wrap; }
-            if root.wizard-page != 0 && root.detail != "": Text { text: root.detail; color: #a1a1ab; wrap: word-wrap; }
-            Rectangle {
-              visible: root.wizard-page >= 0;
-              height: root.wizard-page == 0 ? 124px : root.wizard-page == 1 ? 100px : root.wizard-page == 2 ? 100px : 0px;
-            Rectangle {
-              visible: root.wizard-page == 0; width: parent.width; height: parent.height; clip: true;
-              VerticalLayout {
-                spacing: 8px;
-                user-choice := ScopeChoice { label: root.just-me-label; description: root.user-description; checked: root.install-scope == 0; enabled: root.intro-complete && !root.scope-locked; selected => {root.install-scope = 0;} }
-                everyone-choice := ScopeChoice { label: root.everyone-label; description: root.machine-description; checked: root.install-scope == 1; enabled: root.intro-complete && !root.scope-locked; selected => {root.install-scope = 1;} }
-              }
-            }
-            Rectangle {
-              visible: root.wizard-page == 1; width: parent.width; height: parent.height; clip: true;
-              VerticalLayout { spacing: 12px;
-                Text { text: root.folder-label; color: #a1a1ab; font-size: 12px; }
-                HorizontalLayout {
-                    spacing: 10px; height: 34px;
-                    LineEdit { text <=> root.install-directory; enabled: root.intro-complete; accessible-label: root.folder-label; }
-                    browse-choice := ActionButton { label: root.browse-label; height: 34px; enabled: root.intro-complete; activated => { root.browse-folder(); } }
-                }
-                Text { text: root.options-error != "" ? root.options-error : root.elevation-label; color: root.options-error != "" ? #ff9699 : #888892; font-size: 12px; wrap: word-wrap; }
-              }
-            }
-            Rectangle {
-              visible: root.wizard-page == 2; width: parent.width; height: parent.height; clip: true;
-                VerticalLayout {
-                    spacing: 12px;
-                    menu-choice := ShortcutChoice { text: root.start-menu-label; checked <=> root.start-menu; enabled: root.intro-complete; }
-                    desktop-choice := ShortcutChoice { text: root.desktop-label; checked <=> root.desktop-shortcut; enabled: root.intro-complete; }
-                    launch-choice := ShortcutChoice { text: root.launch-label; checked <=> root.launch-app; enabled: root.intro-complete && root.launch-enabled; }
-                }
-            }
-            }
-            if root.busy: VerticalLayout {
-                spacing: 10px;
-                padding-top: 8px;
-                if root.stage != "": Text { text: root.stage; color: #c8c8d0; font-size: 13px; }
-                Rectangle {
-                    height: 5px; border-radius: 2.5px; background: #ffffff12;
-                    Rectangle { x: 0px; y: 0px; width: parent.width * root.progress / 100; height: parent.height; border-radius: 2.5px; background: #e5484d; }
-                }
-            }
-            if root.failed: Rectangle {
-                height: 64px; background: #e5484d12; border-radius: 8px;
-                Text { x: 12px; y: 10px; width: parent.width - 24px; height: parent.height - 20px; text: root.error-detail; color: #ff9699; wrap: word-wrap; font-size: 12px; }
-            }
-            Rectangle { vertical-stretch: 1; background: transparent; }
-        }
-        if root.show-preservation: Text { text: root.preservation; color: #888892; font-size: 12px; wrap: word-wrap; }
-        HorizontalLayout {
-            spacing: 10px;
-            if root.maintenance && !root.busy && !root.finished && !root.failed: ActionButton { enabled: root.intro-complete; label: root.remove-label; activated => { root.action(4); } }
-            Rectangle { horizontal-stretch: 1; background: transparent; }
-            if root.wizard-page != 2: ActionButton { enabled: root.intro-complete; label: root.close-label; activated => { root.action(root.busy ? 9 : 0); } }
-            if (!root.finished && !root.failed && !root.busy) || root.wizard-page == 2: ActionButton {
-                label: root.wizard-page == 2 ? (root.optional-error && (root.start-menu || root.desktop-shortcut) ? root.retry-label : root.finish-label) : root.maintenance ? root.repair-label : root.primary-label;
-                primary: true;
-                enabled: root.intro-complete && !root.busy;
-                activated => { root.action(root.primary-operation); }
-            }
-        }
-    }
-    Image {
-        x: (root.logo-x - (root.logo-padded ? root.logo-size * 0.5 : 0)) * 1px;
-        y: (root.logo-y - (root.logo-padded ? root.logo-size * 0.625 : 0)) * 1px;
-        width: root.logo-size * (root.logo-padded ? 2 : 1) * 1px;
-        height: root.logo-size * (root.logo-padded ? 2.25 : 1) * 1px;
-        source: root.intro-image; image-fit: contain;
-    }
-    HorizontalLayout {
-        x: parent.width - 64px; y: 0px; width: 64px; height: 32px; spacing: 0px;
-        WindowControl { label: root.minimize-label; activated => { root.minimized = true; } }
-        WindowControl { label: root.window-close-label; closing: true; activated => { root.action(root.busy ? 9 : 10); } }
-    }
     }
 }

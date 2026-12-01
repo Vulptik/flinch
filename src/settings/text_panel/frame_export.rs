@@ -3,10 +3,12 @@
 //! platform. No native window, clipboard, foreground change or preference write is involved.
 use super::*;
 use crate::app::headless::{advance, drain};
-use flinch_settings::slint::LogicalSize;
+use flinch_settings::slint::{LogicalPosition, LogicalSize, platform::WindowEvent};
 
 /// Reading-state frames at 30 per second, enough for one pass of the shimmer.
 const READING_FRAMES: usize = 15;
+/// The middle of the Copy button in the 520 × 380 panel, as `text-panel.slint` lays it out.
+const COPY_BUTTON: (f32, f32) = (483.0, 355.0);
 
 fn save(window: &TextPanelWindow, path: &std::path::Path) {
   let buffer = window.window().take_snapshot().expect("panel snapshot");
@@ -77,6 +79,17 @@ fn render_copy_text_panel() {
     advance(100);
     save(&window, &output.join("text.png"));
     std::fs::write(output.join("text.txt"), &text).expect("write recognized text");
+    // The pointer over Copy, then the result of a successful copy as `copy` delivers it; nothing
+    // reaches the clipboard.
+    window.window().dispatch_event(WindowEvent::PointerMoved {
+      position: LogicalPosition::new(COPY_BUTTON.0, COPY_BUTTON.1),
+    });
+    advance(150);
+    save(&window, &output.join("hover.png"));
+    copied(job, Ok(()));
+    advance(150);
+    assert!(window.get_copied());
+    save(&window, &output.join("copied.png"));
     shutdown();
     drain();
   });

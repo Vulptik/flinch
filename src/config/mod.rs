@@ -183,7 +183,8 @@ pub struct Config {
   pub notification_duration_ms: u64,
 
   // Interface language (BCP 47 tag: "en", "fr", "de", "es", "it")
-  // Empty string means "not yet set" — populated by default_language() on first load
+  // Empty string means "not yet set" — on load it takes the setup language choice when supported,
+  // otherwise default_language() detects it from the OS locale
   #[serde(default)]
   pub language: String,
 
@@ -309,10 +310,40 @@ impl Config {
   }
 
   fn load_internal(app: Option<&crate::app::context::AppHandle>) -> Config {
-    Self::load_from_paths(app.and_then(Self::default_config_file), Self::config_file())
+    Self::load_from_paths(
+      app.and_then(Self::default_config_file),
+      Self::config_file(),
+      defaults::installer_language,
+    )
   }
 
-  fn load_from_paths(default_path: Option<PathBuf>, config_path: Result<PathBuf>) -> Config {
+  /// Uses the setup language choice when no language is saved yet. `installer_language` is
+  /// called only then; an unsupported choice is ignored, and validation then detects the
+  /// Windows display language as before.
+  fn adopt_installer_language(&mut self, installer_language: impl FnOnce() -> Option<String>) {
+    if !self.language.is_empty() {
+      return;
+    }
+    let Some(language) = installer_language() else {
+      return;
+    };
+    if validation::is_supported_language(&language) {
+      self.language = language;
+    } else {
+      tracing::debug!(
+        operation = "load_config",
+        field = "language",
+        value = %language,
+        "Ignoring unsupported setup language choice"
+      );
+    }
+  }
+
+  fn load_from_paths(
+    default_path: Option<PathBuf>,
+    config_path: Result<PathBuf>,
+    installer_language: impl FnOnce() -> Option<String>,
+  ) -> Config {
     // Try to load default config from bundled resource
     let mut default_config = Self::default();
     if let Some(default_path) = default_path
@@ -355,6 +386,7 @@ impl Config {
       match fs::read_to_string(&json_path) {
         Ok(content) => match serde_json::from_str::<Config>(&content) {
           Ok(mut cfg) => {
+            cfg.adopt_installer_language(installer_language);
             // Validate and sanitize config after loading
             cfg.validate();
             cfg
@@ -397,7 +429,8 @@ impl Config {
           path = %json_path.display(),
           "Config file does not exist, using defaults"
       );
-      // Validate defaults so language gets auto-detected from OS locale on first launch
+      // First launch: adopt the setup language choice, else validation detects the OS locale
+      default_config.adopt_installer_language(installer_language);
       default_config.validate();
       default_config
     }
@@ -654,6 +687,89 @@ fn queue_load_warning(message: &str) {
 #[cfg(test)]
 mod tests {
   use super::*;
+  use std::cell::Cell;
+
+  /// The production loader without a setup language choice, so tests never read the registry.
+  fn load_without_installer(default_path: Option<PathBuf>, config_path: Result<PathBuf>) -> Config {
+    Config::load_from_paths(default_path, config_path, || None)
+  }
+
+  /// A supported language that OS detection does not pick on this machine.
+  fn language_other_than_os() -> &'static str {
+    if defaults::default_language() == "it" {
+      "es"
+    } else {
+      "it"
+    }
+  }
+
+  #[test]
+  fn first_launch_adopts_a_supported_setup_language() {
+    let folder = tempfile::tempdir().unwrap();
+    let user = folder.path().join("config.json");
+    let choice = language_other_than_os();
+
+    let loaded = Config::load_from_paths(None, Ok(user.clone()), || Some(choice.to_string()));
+    assert_eq!(loaded.language, choice);
+    assert!(
+      !user.exists(),
+      "reading missing preferences must not write them"
+    );
+
+    // A saved file without a language is still unset, so it adopts the choice too.
+    fs::write(&user, br#"{"language":""}"#).unwrap();
+    let loaded = Config::load_from_paths(None, Ok(user), || Some(choice.to_string()));
+    assert_eq!(loaded.language, choice);
+  }
+
+  #[test]
+  fn unsupported_or_missing_setup_language_falls_back_to_os_language() {
+    let folder = tempfile::tempdir().unwrap();
+    let user = folder.path().join("config.json");
+    let os_language = defaults::default_language();
+    for value in ["xx", "", "FR", "fr ", "fr-FR", "en\u{0}fr"] {
+      let loaded = Config::load_from_paths(None, Ok(user.clone()), || Some(value.to_string()));
+      assert_eq!(loaded.language, os_language, "setup value {value:?}");
+    }
+    let loaded = Config::load_from_paths(None, Ok(user), || None);
+    assert_eq!(loaded.language, os_language);
+  }
+
+  #[test]
+  fn a_set_language_never_reads_the_setup_choice() {
+    let folder = tempfile::tempdir().unwrap();
+    let user = folder.path().join("config.json");
+    let read = Cell::new(false);
+    let choice = || {
+      read.set(true);
+      Some(language_other_than_os().to_string())
+    };
+    let saved = Config {
+      language: "de".into(),
+      ..Default::default()
+    };
+    fs::write(&user, serde_json::to_vec(&saved).unwrap()).unwrap();
+    let loaded = Config::load_from_paths(None, Ok(user.clone()), choice);
+    assert_eq!(loaded.language, "de");
+    assert!(
+      !read.get(),
+      "a saved language must not read the setup choice"
+    );
+
+    // Bundled defaults that already name a language count as set as well.
+    fs::remove_file(&user).unwrap();
+    let bundled = folder.path().join("default.json");
+    fs::write(&bundled, serde_json::to_vec(&saved).unwrap()).unwrap();
+    let loaded = Config::load_from_paths(Some(bundled), Ok(user), || {
+      read.set(true);
+      Some(language_other_than_os().to_string())
+    });
+    assert_eq!(loaded.language, "de");
+    assert!(
+      !read.get(),
+      "a bundled language must not read the setup choice"
+    );
+  }
 
   #[test]
   fn real_loader_handles_bundled_defaults_user_overrides_damage_and_unreadable_paths() {
@@ -667,7 +783,7 @@ mod tests {
       ..Default::default()
     };
     fs::write(&bundled, serde_json::to_vec(&config).unwrap()).unwrap();
-    let loaded = Config::load_from_paths(Some(bundled.clone()), Ok(user.clone()));
+    let loaded = load_without_installer(Some(bundled.clone()), Ok(user.clone()));
     assert_eq!(loaded.screenshot_quality, 75);
     assert_eq!(
       loaded.screenshot_area_shortcut,
@@ -677,7 +793,7 @@ mod tests {
       !user.exists(),
       "reading missing preferences must not write them"
     );
-    let no_path = Config::load_from_paths(
+    let no_path = load_without_installer(
       Some(bundled.clone()),
       Err(anyhow::anyhow!("unavailable configuration directory")),
     );
@@ -689,12 +805,12 @@ mod tests {
       ..Default::default()
     };
     fs::write(&user, serde_json::to_vec(&user_config).unwrap()).unwrap();
-    let loaded = Config::load_from_paths(Some(bundled.clone()), Ok(user.clone()));
+    let loaded = load_without_installer(Some(bundled.clone()), Ok(user.clone()));
     assert_eq!(loaded.language, "de");
     assert_eq!(loaded.screenshot_quality, 90);
     assert!(loaded.video_fps <= 60);
     fs::write(&user, b"{broken preferences").unwrap();
-    let loaded = Config::load_from_paths(Some(bundled.clone()), Ok(user.clone()));
+    let loaded = load_without_installer(Some(bundled.clone()), Ok(user.clone()));
     assert_eq!(loaded.screenshot_quality, 75);
     assert!(serde_json::from_slice::<Config>(&fs::read(&user).unwrap()).is_ok());
     let backups = fs::read_dir(folder.path())
@@ -712,7 +828,7 @@ mod tests {
     assert!(Config::take_pending_load_warning().is_some());
     let directory = folder.path().join("unreadable-as-file");
     fs::create_dir(&directory).unwrap();
-    let loaded = Config::load_from_paths(None, Ok(directory.clone()));
+    let loaded = load_without_installer(None, Ok(directory.clone()));
     assert_eq!(
       loaded.screenshot_quality,
       Config::default().screenshot_quality
@@ -722,11 +838,11 @@ mod tests {
     fs::remove_file(&user).unwrap();
     fs::write(&bundled, b"{bad bundled defaults").unwrap();
     assert_eq!(
-      Config::load_from_paths(Some(bundled), Ok(user.clone())).screenshot_quality,
+      load_without_installer(Some(bundled), Ok(user.clone())).screenshot_quality,
       Config::default().screenshot_quality
     );
     assert_eq!(
-      Config::load_from_paths(Some(directory), Ok(user)).screenshot_quality,
+      load_without_installer(Some(directory), Ok(user)).screenshot_quality,
       Config::default().screenshot_quality
     );
   }
@@ -739,7 +855,7 @@ mod tests {
     let user = folder.path().join("config.json");
     fs::write(&user, fixture).unwrap();
 
-    let loaded = Config::load_from_paths(None, Ok(user.clone()));
+    let loaded = load_without_installer(None, Ok(user.clone()));
 
     assert_eq!(fs::read_to_string(&user).unwrap(), fixture);
     let expected: serde_json::Value = serde_json::from_str(fixture).unwrap();
@@ -769,7 +885,7 @@ mod tests {
       let mut file = expected.clone();
       file.insert(field.to_owned(), old.clone());
       fs::write(&user, serde_json::to_string(&file).unwrap()).unwrap();
-      let loaded = serde_json::to_value(Config::load_from_paths(None, Ok(user.clone()))).unwrap();
+      let loaded = serde_json::to_value(load_without_installer(None, Ok(user.clone()))).unwrap();
       assert_eq!(
         loaded.get(field),
         Some(&old),
@@ -804,7 +920,7 @@ mod tests {
       .unwrap();
     fs::write(&user, b"{broken preferences").unwrap();
 
-    let loaded = Config::load_from_paths(Some(bundled), Ok(user.clone()));
+    let loaded = load_without_installer(Some(bundled), Ok(user.clone()));
 
     assert_eq!(loaded.language, "fr");
     assert_eq!(loaded.screenshot_quality, 50);
@@ -840,7 +956,7 @@ mod tests {
     permissions.set_readonly(true);
     fs::set_permissions(&user, permissions.clone()).unwrap();
 
-    let loaded = Config::load_from_paths(None, Ok(user.clone()));
+    let loaded = load_without_installer(None, Ok(user.clone()));
 
     assert_eq!(
       loaded.screenshot_quality,
@@ -883,7 +999,7 @@ mod tests {
     fs::write(backups.join("config-1.1.0.json"), &bytes).unwrap();
     fs::write(&user, &bytes).unwrap();
 
-    let loaded = Config::load_from_paths(None, Ok(user.clone()));
+    let loaded = load_without_installer(None, Ok(user.clone()));
 
     assert_eq!(loaded.video_fps, Config::default().video_fps);
     let actual = serde_json::to_value(&loaded).unwrap();
@@ -921,7 +1037,7 @@ mod tests {
       .unwrap();
     fs::write(&user, br#"{"video_fps":"sixty"}"#).unwrap();
 
-    let loaded = Config::load_from_paths(None, Ok(user));
+    let loaded = load_without_installer(None, Ok(user));
 
     assert_eq!(loaded.screenshot_quality, 50);
   }

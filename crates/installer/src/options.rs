@@ -121,8 +121,10 @@ pub mod native {
     let directory = match if is_machine { machine } else { user } {
       Some(data) => {
         let words: Vec<u16> = data
-          .chunks_exact(2)
-          .map(|p| u16::from_le_bytes([p[0], p[1]]))
+          .as_chunks::<2>()
+          .0
+          .iter()
+          .map(|pair| u16::from_le_bytes(*pair))
           .take_while(|c| *c != 0)
           .collect();
         String::from_utf16(&words).map_err(|e| format!("Read installed folder: {e}"))?
@@ -140,7 +142,8 @@ pub mod native {
     Ok(Choices {
       machine: is_machine,
       directory,
-      start_menu: flag("MenuShortcut", false)?,
+      // Fresh installs offer the Start menu shortcut; installations keep what they saved.
+      start_menu: flag("MenuShortcut", !locked)?,
       desktop: flag("DesktopShortcut", false)?,
       locked,
     })

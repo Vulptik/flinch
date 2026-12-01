@@ -90,6 +90,9 @@ Copy-Item -LiteralPath "$taskRoot/resources/ocr/NOTICE.md" -Destination "$stagin
 Copy-Item -LiteralPath "$taskRoot/resources/ocr/LICENSE-APACHE-2.0.txt" -Destination "$staging/licenses/OCR-LICENSE-APACHE-2.0.txt"
 Copy-Item -LiteralPath "$taskRoot/resources/icons/fluent/LICENSE" -Destination "$staging/licenses/FLUENT-ICONS-LICENSE.txt"
 Copy-Item -LiteralPath "$taskRoot/resources/cursors/CHROMIUM-LICENSE" -Destination "$staging/licenses/CHROMIUM-CURSORS-LICENSE.txt"
+Copy-Item -LiteralPath "$taskRoot/crates/installer/assets/tips/NOTICE.md" -Destination "$staging/licenses/SETUP-TIPS-NOTICE.md"
+Copy-Item -LiteralPath "$taskRoot/crates/installer/ui/assets/NOTICE.md" -Destination "$staging/licenses/SETUP-ICONS-NOTICE.md"
+Copy-Item -LiteralPath "$taskRoot/crates/installer/ui/assets/lucide-LICENSE.txt" -Destination "$staging/licenses/SETUP-LUCIDE-LICENSE.txt"
 function Escape-Xml([string]$Value) { return [Security.SecurityElement]::Escape($Value) }
 function Get-ComponentId([string]$Name,[string]$Prefix) {
     $hash = [Security.Cryptography.SHA256]::Create()

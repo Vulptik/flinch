@@ -25,4 +25,4 @@ try {
         } finally { $probe.Dispose() }
     }
 } finally { $env:FLINCH_INSTALLER_LANGUAGE = $previousLanguage }
-Write-Output 'Installer choices, mouse/keyboard actions, twenty states and twelve entrance frames/input gates passed in all five languages.'
+Write-Output 'Installer screens, choices, mouse/keyboard actions, twenty-nine states, three transitions, transition input in both directions, a held install completion and twelve entrance frames/input gates passed in all five languages.'

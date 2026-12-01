@@ -1551,6 +1551,7 @@ name = "flinch-installer"
 version = "1.3.0"
 dependencies = [
  "anyhow",
+ "image-webp",
  "png",
  "raw-window-handle",
  "serde_json",

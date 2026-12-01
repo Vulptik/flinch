@@ -90,6 +90,43 @@ int main() {
             return 1;
         }
     }
+    events = Events{};
+    BOOL elevate = FALSE;
+    if (application.OnElevateBegin(&elevate) != S_OK || elevate || events.count != 1 || events.kind != 12) {
+        std::fputs("The permission prompt did not tell the UI it is waiting.\n", stderr);
+        return 1;
+    }
+    // The saved language, the related bundle's version and the MSI's registration stage.
+    if (LanguageIndex(L"en") != 0 || LanguageIndex(L"IT") != 4 || LanguageIndex(L"pt") != -1 || LanguageIndex(nullptr) != -1 ||
+        PackVersion(L"1.2.1") != ((1 << 20) | (2 << 10) | 1) || PackVersion(L"v1.3.0.0") != ((1 << 20) | (3 << 10)) ||
+        PackVersion(L"1.2") != -1 || PackVersion(L"1.2.") != -1 || PackVersion(L"1.2.1024") != -1 || PackVersion(nullptr) != -1) {
+        std::fputs("Language or version values reached the UI unchecked.\n", stderr);
+        return 1;
+    }
+    LPCWSTR copying[] = {L"InstallFiles", L"Copying new files", L""};
+    LPCWSTR registering[] = {L"WriteRegistryValues", L"Writing system registry values", L""};
+    if (RegistersApp(3, copying, nullptr) || !RegistersApp(3, registering, nullptr) ||
+        !RegistersApp(0, nullptr, L"Action 12:00:00: PublishProduct. Publishing product information") ||
+        RegistersApp(0, nullptr, L"Action 12:00:00: InstallFiles. Copying new files") || RegistersApp(0, nullptr, nullptr)) {
+        std::fputs("The registering stage did not follow the MSI's ActionStart messages.\n", stderr);
+        return 1;
+    }
+    BOOL started = FALSE;
+    events = Events{};
+    application.OnExecutePackageBegin(L"VisualCppRuntime", TRUE, BOOTSTRAPPER_ACTION_STATE_INSTALL, INSTALLUILEVEL_NONE, FALSE, &started);
+    if (events.count != 0) {
+        std::fputs("The runtime package showed a stage the UI no longer has.\n", stderr);
+        return 1;
+    }
+    application.OnExecutePackageBegin(L"FlinchMsi", TRUE, BOOTSTRAPPER_ACTION_STATE_INSTALL, INSTALLUILEVEL_NONE, FALSE, &started);
+    int message = IDOK;
+    application.OnExecuteMsiMessage(L"FlinchMsi", INSTALLMESSAGE_ACTIONSTART, 0, L"", 3, copying, IDOK, &message);
+    application.OnExecuteMsiMessage(L"FlinchMsi", INSTALLMESSAGE_ACTIONSTART, 0, L"", 3, registering, IDOK, &message);
+    application.OnExecuteMsiMessage(L"FlinchMsi", INSTALLMESSAGE_ACTIONSTART, 0, L"", 3, registering, IDOK, &message);
+    if (started || events.count != 2 || events.kind != 9 || events.status != 3) {
+        std::fputs("Copying and registering stages were not reported once each.\n", stderr);
+        return 1;
+    }
     // The inherited SDK callback leaves IDIGNORE untouched: the old bug.
     int locked = IDIGNORE;
     application.CBootstrapperApplicationBase::OnExecuteFilesInUse(L"FlinchMsi", 0, nullptr, IDIGNORE, BOOTSTRAPPER_FILES_IN_USE_TYPE_MSI_RM, &locked);
@@ -193,6 +230,7 @@ int main() {
     std::puts("Cancellation reaches cache and MSI, stops detection/planning, preserves rollback and resets for retry.");
     std::puts("Restart Manager closes file owners once; cancellation, rollback and unreleased locks stay explicit.");
     std::puts("Elevation success, cancellation and failure each request one UI activation; no OS interaction.");
+    std::puts("The permission prompt, copying and registering stages reach the UI once; saved language and version are checked.");
     std::puts("A newer bundle's related upgrade can remove this bundle; other operations beside a newer version fail.");
     std::puts("Downgrade and dual-scope detection failures keep the codes the UI explains.");
     std::puts("Quiet fresh installs leave the scope to Burn's command line; installed scopes stay.");

@@ -112,6 +112,88 @@ pub fn default_language() -> String {
   .to_string()
 }
 
+/// Reads the language chosen in website setup (`HKCU\Software\FlinchInstaller`, `Language`).
+/// Setup writes it only when the choice differs from the Windows display language, and its
+/// uninstall removes it. A missing key or value, or any read failure, returns `None`; the
+/// caller validates the value.
+pub fn installer_language() -> Option<String> {
+  read_user_short_string(
+    windows::core::w!("Software\\FlinchInstaller"),
+    windows::core::w!("Language"),
+  )
+}
+
+/// Reads a short `REG_SZ` value under `HKEY_CURRENT_USER`. Values longer than the buffer are
+/// treated as unreadable, since no supported language tag is that long.
+fn read_user_short_string(
+  key: windows::core::PCWSTR,
+  name: windows::core::PCWSTR,
+) -> Option<String> {
+  use windows::Win32::{
+    Foundation::{ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND, ERROR_SUCCESS},
+    System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_SZ, RegGetValueW},
+  };
+  let mut data = [0u16; 16];
+  let mut size = std::mem::size_of_val(&data) as u32;
+  // SAFETY: callers pass NUL-terminated `w!` literals, and `size` is the byte capacity of the
+  // initialized `data` buffer, which outlives the call.
+  let status = unsafe {
+    RegGetValueW(
+      HKEY_CURRENT_USER,
+      key,
+      name,
+      RRF_RT_REG_SZ,
+      None,
+      Some(data.as_mut_ptr().cast()),
+      Some(&mut size),
+    )
+  };
+  if status == ERROR_FILE_NOT_FOUND || status == ERROR_PATH_NOT_FOUND {
+    return None;
+  }
+  if status != ERROR_SUCCESS {
+    tracing::debug!(
+      operation = "load_config",
+      field = "language",
+      status = status.0,
+      "Cannot read the setup language choice"
+    );
+    return None;
+  }
+  let units = (size as usize / 2).min(data.len());
+  decode_reg_sz(&data[..units])
+}
+
+/// Decodes `REG_SZ` data, dropping only the trailing NUL terminators Windows adds. A NUL inside
+/// the value or invalid UTF-16 makes the value unreadable rather than cutting it short.
+fn decode_reg_sz(data: &[u16]) -> Option<String> {
+  let end = data
+    .iter()
+    .rposition(|unit| *unit != 0)
+    .map_or(0, |last| last + 1);
+  let value = &data[..end];
+  if value.contains(&0) {
+    tracing::debug!(
+      operation = "load_config",
+      field = "language",
+      "Setup language choice contains an embedded NUL"
+    );
+    return None;
+  }
+  match String::from_utf16(value) {
+    Ok(language) => Some(language),
+    Err(error) => {
+      tracing::debug!(
+        operation = "load_config",
+        field = "language",
+        error = %error,
+        "Setup language choice is not valid text"
+      );
+      None
+    },
+  }
+}
+
 // Notification overlay defaults
 pub fn default_notifications_enabled() -> bool {
   true
@@ -157,6 +239,31 @@ pub fn default_check_for_updates() -> bool {
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  #[test]
+  fn missing_registry_value_reads_as_none() {
+    // Read-only lookups of a key no app creates; nothing is written.
+    assert_eq!(
+      read_user_short_string(
+        windows::core::w!("Software\\FlinchInstallerTestMissing"),
+        windows::core::w!("Language"),
+      ),
+      None
+    );
+  }
+
+  #[test]
+  fn reg_sz_drops_trailing_terminators_and_rejects_embedded_nul() {
+    let units = |text: &str| text.encode_utf16().collect::<Vec<_>>();
+    assert_eq!(decode_reg_sz(&units("fr\0")), Some("fr".to_string()));
+    assert_eq!(decode_reg_sz(&units("fr\0\0\0")), Some("fr".to_string()));
+    assert_eq!(decode_reg_sz(&units("fr")), Some("fr".to_string()));
+    assert_eq!(decode_reg_sz(&units("\0")), Some(String::new()));
+    assert_eq!(decode_reg_sz(&[]), Some(String::new()));
+    assert_eq!(decode_reg_sz(&units("en\0fr\0")), None);
+    assert_eq!(decode_reg_sz(&units("\0fr\0")), None);
+    assert_eq!(decode_reg_sz(&[0xD800, 0]), None, "unpaired surrogate");
+  }
 
   #[test]
   fn test_default_auto_start() {

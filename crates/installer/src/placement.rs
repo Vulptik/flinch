@@ -1,4 +1,8 @@
 //! Center initial placement in monitor work coordinates, including negative origins.
+/// The fixed installer window size in logical pixels.
+pub const WIDTH: f64 = 720.0;
+pub const HEIGHT: f64 = 480.0;
+
 pub fn centered_position(
   work: (i32, i32, i32, i32),
   size: (i32, i32),
@@ -44,8 +48,8 @@ pub fn center(window: &slint::Window) -> Result<(), String> {
   unsafe { GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi_x, &mut dpi_y) }
     .map_err(|error| format!("Read installer monitor DPI: {error}"))?;
   let size = (
-    (640.0 * dpi_x as f64 / 96.0).round() as i32,
-    (420.0 * dpi_y as f64 / 96.0).round() as i32,
+    (WIDTH * dpi_x as f64 / 96.0).round() as i32,
+    (HEIGHT * dpi_y as f64 / 96.0).round() as i32,
   );
   let work = info.rcWork;
   let (x, y) = centered_position((work.left, work.top, work.right, work.bottom), size)?;
@@ -60,12 +64,12 @@ mod tests {
   #[test]
   fn respects_work_area_negative_monitors_and_scaled_size() {
     assert_eq!(
-      centered_position((0, 0, 1920, 1040), (640, 420)),
-      Ok((640, 310))
+      centered_position((0, 0, 1920, 1040), (720, 480)),
+      Ok((600, 280))
     );
     assert_eq!(
-      centered_position((-2560, 40, 0, 1440), (960, 630)),
-      Ok((-1760, 425))
+      centered_position((-2560, 40, 0, 1440), (1080, 720)),
+      Ok((-1820, 380))
     );
     assert_eq!(
       centered_position((1920, 0, 3840, 1040), (1280, 840)),
@@ -75,6 +79,6 @@ mod tests {
       centered_position((-800, -600, 0, 0), (1280, 840)),
       Ok((-800, -600))
     );
-    assert!(centered_position((0, 0, 0, 100), (640, 420)).is_err());
+    assert!(centered_position((0, 0, 0, 100), (720, 480)).is_err());
   }
 }
