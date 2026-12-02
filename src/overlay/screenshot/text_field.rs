@@ -572,6 +572,63 @@ impl Drop for TextField {
     }
   }
 }
+
+/// Messages that can change the field's text.
+fn edits_text(msg: u32) -> bool {
+  matches!(
+    msg,
+    WM_CHAR
+      | WM_KEYDOWN
+      | WM_PASTE
+      | WM_CUT
+      | WM_CLEAR
+      | WM_UNDO
+      | WM_IME_CHAR
+      | WM_IME_COMPOSITION
+  ) || msg == windows::Win32::UI::Controls::EM_UNDO
+    || msg == windows::Win32::UI::Controls::EM_REPLACESEL
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct EditState {
+  length: u32,
+  start: u32,
+  end: u32,
+}
+
+/// Text length and selection of a live EDIT control.
+fn edit_state(hwnd: HWND) -> EditState {
+  let (mut start, mut end) = (0u32, 0u32);
+  // SAFETY: read-only queries of the live EDIT control this subclass is attached to; the
+  // out-pointers outlive the synchronous calls.
+  let length = unsafe {
+    SendMessageW(
+      hwnd,
+      EM_GETSEL,
+      Some(WPARAM(&mut start as *mut u32 as usize)),
+      Some(LPARAM(&mut end as *mut u32 as isize)),
+    );
+    GetWindowTextLengthW(hwnd)
+  };
+  EditState {
+    length: u32::try_from(length).unwrap_or(0),
+    start,
+    end,
+  }
+}
+
+/// Whether an edit left glyphs the transparent field cannot erase on its own: any text change
+/// but typing at the end with nothing selected.
+fn needs_repaint(before: EditState, after: EditState) -> bool {
+  let changed = before.length != after.length || before.start != before.end;
+  let appended = before.start == before.end
+    && before.end == before.length
+    && after.length > before.length
+    && after.start == after.end
+    && after.end == after.length;
+  before != after && changed && !appended
+}
+
 unsafe extern "system" fn edit_proc(
   hwnd: HWND,
   msg: u32,
@@ -624,7 +681,17 @@ unsafe extern "system" fn edit_proc(
     if msg == WM_NCDESTROY && !RemoveWindowSubclass(hwnd, Some(edit_proc), id).as_bool() {
       tracing::warn!("Failed to remove inline text subclass");
     }
+    // The field paints transparently over the screenshot, so Windows redraws only the glyphs
+    // that remain: removed or shifted text would stay on screen. Typing at the end needs
+    // nothing; any other edit repaints the whole field over its backdrop.
+    let before = edits_text(msg).then(|| edit_state(hwnd));
     let result = DefSubclassProc(hwnd, msg, wparam, lparam);
+    if let Some(before) = before
+      && needs_repaint(before, edit_state(hwnd))
+      && !windows::Win32::Graphics::Gdi::InvalidateRect(Some(hwnd), None, true).as_bool()
+    {
+      tracing::warn!("Failed to repaint edited inline text");
+    }
     if matches!(
       msg,
       WM_KEYUP | WM_LBUTTONUP | WM_MOUSEWHEEL | WM_IME_ENDCOMPOSITION
@@ -780,6 +847,23 @@ fn apply_text_backing(
 #[cfg(test)]
 mod text_tests {
   use super::*;
+
+  #[test]
+  fn edits_that_remove_or_shift_text_repaint_the_transparent_field() {
+    let state = |length, start, end| EditState { length, start, end };
+    // Typing at the end draws only new glyphs over the backdrop: no repaint.
+    assert!(!needs_repaint(state(4, 4, 4), state(5, 5, 5)));
+    // Backspace or Delete leaves the removed glyphs behind unless the field repaints.
+    assert!(needs_repaint(state(5, 5, 5), state(4, 4, 4)));
+    assert!(needs_repaint(state(5, 2, 2), state(4, 2, 2)));
+    // Typing in the middle shifts the rest of the line over its old glyphs.
+    assert!(needs_repaint(state(5, 2, 2), state(6, 3, 3)));
+    // Typing over a selection of the same length overlaps the replaced glyphs.
+    assert!(needs_repaint(state(5, 1, 2), state(5, 2, 2)));
+    // Moving the caret changes no text.
+    assert!(!needs_repaint(state(5, 5, 5), state(5, 2, 2)));
+    assert!(!needs_repaint(state(5, 5, 5), state(5, 5, 5)));
+  }
 
   #[test]
   fn native_backdrop_styles_cache_selection_and_move_lifecycle_preserve_hidden_text() {

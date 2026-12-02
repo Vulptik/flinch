@@ -43,6 +43,10 @@ pub struct AudioDiagnostics {
   /// re-anchored on their own QPC (later dates also count as gaps; earlier ones trim overlap).
   #[serde(default)]
   pub clock_realignments: u64,
+  /// Packets an endpoint delivered again at a position already waiting in the reorder reserve
+  /// (a VM microphone while its privacy setting is toggled); the repeat is dropped.
+  #[serde(default)]
+  pub duplicate_packets: u64,
   /// Largest amount (100 ns) by which the endpoint dated a packet after it was read; every packet
   /// date is moved earlier by it. Zero on endpoints whose dates are causal.
   #[serde(default)]
@@ -216,9 +220,9 @@ impl Normalizer {
       queued.raw_device_position == packet.raw_device_position
         && queued.device_rate == packet.device_rate
     }) {
-      return Err(EngineError::protocol(
-        "Duplicate raw endpoint packet in reorder reserve",
-      ));
+      // The same samples delivered twice: keep the first copy, never fail the recording.
+      self.diagnostics.duplicate_packets = self.diagnostics.duplicate_packets.saturating_add(1);
+      return Ok(());
     }
     // Endpoint positions are the device's own order (the source rejects reversals); a noisy QPC
     // must not move a packet ahead of the samples that precede it.
@@ -387,22 +391,16 @@ impl Normalizer {
       SECOND.div_ceil(u64::from(packet.device_rate)) * 2 + SECOND.div_ceil(CLIENT_RATE);
     if let Some(previous) = self.source_end {
       let tolerance = tolerance.max(self.source_tolerance);
-      if (realign || packet.discontinuity) && start.saturating_add(tolerance) < previous {
-        // The same samples dated earlier, or a flagged glitch whose own date is authoritative
-        // (a short 99-frame VM packet 12.9 ms early): re-anchor and trim what was
-        // already placed. Only an unflagged, non-contiguous overlap is a protocol violation.
+      if start.saturating_add(tolerance) < previous {
+        // The same samples dated earlier: a re-aligned clock, a flagged glitch whose own date is
+        // authoritative (a short 99-frame VM packet 12.9 ms early), or a driver that hands back
+        // frames it already delivered (a VM device position stepping back 40 frames, 0.36 ms).
+        // Re-anchor and trim what was already placed; a recording never fails over a few
+        // repeated audio frames.
+        if !(realign || packet.discontinuity) {
+          self.diagnostics.overlaps = self.diagnostics.overlaps.saturating_add(1);
+        }
         self.flush(None)?;
-      } else if start.saturating_add(tolerance) < previous {
-        self.diagnostics.overlaps = self.diagnostics.overlaps.saturating_add(1);
-        return Err(EngineError::protocol(format!(
-          "Overlapping dated PCM packets after reordering: overlap={}us, tolerance={}us, position={}, expected={:?}, frames={frames}, qpc={}, flags={}",
-          (previous - start) / 10,
-          tolerance / 10,
-          packet.raw_device_position,
-          self.next_position,
-          packet.qpc_100ns,
-          packet.wasapi_flags
-        )));
       }
       if start > previous.saturating_add(tolerance) {
         self.flush(None)?;

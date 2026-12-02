@@ -228,19 +228,35 @@ fn a_contiguous_packet_dated_before_the_cut_ends_cleanly_after_the_cut_shortened
   assert_eq!(diagnostics.inserted_silence_frames, 0);
 }
 #[test]
-fn overlapping_source_and_invalid_formats_are_explicit_errors() {
+fn a_repeated_endpoint_packet_is_dropped_once() {
   let mut normalizer = Normalizer::default();
   normalizer.map(EPOCH, 0).expect("map");
   normalizer.ingest(packet(0, 480, 0.2)).expect("packet");
-  assert!(normalizer.ingest(packet(0, 480, 0.2)).is_err());
+  normalizer
+    .ingest(packet(0, 480, 0.2))
+    .expect("a repeat never fails the recording");
+  normalizer.ingest(packet(480, 480, 0.2)).expect("next");
+  normalizer.cut(SECOND).expect("cut");
+  let diagnostics = normalizer.diagnostics();
+  assert_eq!(diagnostics.duplicate_packets, 1);
+  assert_eq!(diagnostics.overlaps, 0);
+}
+#[test]
+fn overlapping_source_is_trimmed_and_invalid_formats_are_explicit_errors() {
+  // A driver that hands back frames it already delivered (a VM device position stepping back)
+  // keeps recording: the repeated frames are dropped, never shifted, and counted.
+  let mut normalizer = Normalizer::default();
+  normalizer.map(EPOCH, 0).expect("map");
+  normalizer.ingest(packet(0, 480, 0.2)).expect("packet");
   normalizer
     .ingest(packet(240, 480, 0.3))
-    .expect("overlapping metadata queued");
-  assert_eq!(
-    normalizer.cut(SECOND).expect_err("overlap").kind,
-    ErrorKind::Protocol
-  );
-  assert_eq!(normalizer.diagnostics().overlaps, 1);
+    .expect("overlapping packet queued");
+  normalizer
+    .cut(SECOND)
+    .expect("an overlap never fails the recording");
+  let diagnostics = normalizer.diagnostics();
+  assert_eq!(diagnostics.overlaps, 1);
+  assert!(diagnostics.overlap_trimmed_frames > 0);
   let mut invalid = packet(0, 10, 0.2);
   invalid.client_rate = 44100;
   assert!(Normalizer::default().ingest(invalid).is_err());
@@ -424,18 +440,19 @@ fn isolated_outliers_are_absorbed_but_persistent_offsets_re_anchor() {
 }
 #[test]
 fn a_position_jump_is_never_absorbed_as_jitter() {
-  // Non-contiguous overlap remains a protocol error, whatever its size.
+  // A non-contiguous overlap is trimmed and counted, never re-dated as jitter.
   let mut overlap = Normalizer::default();
   overlap.map(EPOCH, 0).expect("map");
   overlap.ingest(packet(0, 480, 0.2)).expect("first");
   let mut jumped = packet(400, 480, 0.2);
   jumped.raw_device_position += 200;
   overlap.ingest(jumped).expect("queued");
-  assert_eq!(
-    overlap.cut(SECOND).expect_err("overlap").kind,
-    ErrorKind::Protocol
-  );
-  assert_eq!(overlap.diagnostics().jitter_redated_packets, 0);
+  overlap
+    .cut(SECOND)
+    .expect("an overlap never fails the recording");
+  let diagnostics = overlap.diagnostics();
+  assert_eq!(diagnostics.overlaps, 1);
+  assert_eq!(diagnostics.jitter_redated_packets, 0);
   // A position jump is a real hole even when its QPC is within the jitter bound.
   let mut jump = Normalizer::default();
   jump.map(EPOCH, 0).expect("map");
