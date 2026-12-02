@@ -135,7 +135,6 @@ fn apply_copy(ui: &InstallerWindow, setup: &Setup, shared: &Shared) {
     set_repair => "repair",
     set_uninstall => "uninstall",
     set_uninstall_heading => "uninstall_heading",
-    set_uninstall_detail => "uninstall_detail",
     set_remove_data_label => "del_settings",
     set_captures_kept => "captures_kept",
     set_details => "details",
@@ -169,27 +168,13 @@ fn apply_copy(ui: &InstallerWindow, setup: &Setup, shared: &Shared) {
   setup.set_choose_texts(each("choose_language"));
   setup.set_system_language_texts(each("windows_language"));
   setup.set_system_language_index(shared.system_language as i32);
-  let tip = |name: &str, kind: i32, keys: Vec<slint::SharedString>, label: &str| Tip {
-    name: word(copy, name),
-    kind,
-    keys: model(keys),
-    label: if label.is_empty() {
-      "".into()
-    } else {
-      word(copy, label)
-    },
-  };
-  setup.set_tips(model(vec![
-    tip(
-      "n_shot",
-      0,
-      vec![word(copy, "key_ctrl"), word(copy, "key_print_screen")],
-      "",
-    ),
-    tip("n_video", 1, Vec::new(), "tray"),
-    tip("n_gif", 2, Vec::new(), "settings_hotkeys"),
-    tip("n_ocr", 1, Vec::new(), "tray"),
-  ]));
+  setup.set_tips(model(
+    ["n_shot", "n_video", "n_gif", "n_ocr"]
+      .map(|name| Tip {
+        name: word(copy, name),
+      })
+      .to_vec(),
+  ));
   setup.set_tip_counter(tip_counter(copy, setup.get_tip_index()));
 }
 
@@ -232,14 +217,6 @@ fn present(ui: &InstallerWindow, state: &State, shared: &Shared) {
     setup.set_install_scope(if state.existing_scope == 1 { 1 } else { 0 });
     setup.set_scope_locked(true);
   }
-  setup.set_scope_text(word(
-    copy,
-    if setup.get_install_scope() == 1 {
-      "everyone"
-    } else {
-      "just_me"
-    },
-  ));
   let progress = state.progress();
   // Repair and uninstall name only the check; their file work has no install stages.
   let maintenance = matches!(state.operation, 4 | 8) && progress.label != "checking";
