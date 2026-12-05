@@ -137,7 +137,6 @@ pub fn encode_jpeg<W: Write>(
 /// # Returns
 /// * `Ok(())` on success
 /// * `Err(EncodingError)` with details on failure
-#[allow(dead_code)]
 pub fn encode_jpeg_with_buffer<W: Write>(
   rgba: &[u8],
   width: u32,

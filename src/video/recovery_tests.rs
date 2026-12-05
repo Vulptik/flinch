@@ -272,6 +272,7 @@ fn a_staged_file_from_an_attempt_cut_short_is_replaced() {
   assert!(!stale.exists());
 }
 
+#[cfg(windows)]
 #[test]
 fn a_saved_recording_whose_folder_cannot_be_removed_is_never_saved_twice() {
   use std::os::windows::fs::OpenOptionsExt;

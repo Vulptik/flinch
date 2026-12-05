@@ -2,9 +2,11 @@
 //! Slint dispatch is the owner-thread boundary.
 
 use crate::app::context::AppHandle;
+use global_hotkey::GlobalHotKeyEvent;
+#[cfg(windows)]
+use global_hotkey::GlobalHotKeyManager;
 #[cfg(feature = "native-settings")]
 pub use global_hotkey::HotKeyState as ShortcutState;
-use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager};
 pub use global_hotkey::{GlobalHotKeyEvent as ShortcutEvent, hotkey::HotKey as Shortcut};
 use std::{
   cell::RefCell,
@@ -14,6 +16,14 @@ use std::{
     atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering},
   },
   time::Duration,
+};
+#[cfg(not(windows))]
+#[path = "hotkeys_linux.rs"]
+mod linux;
+#[cfg(not(windows))]
+pub use linux::{
+  HOTKEY_SWITCH, confirm as confirm_shortcut, describe as describe_shortcut,
+  set_language as set_shortcut_language, unconfirmed as shortcut_unconfirmed, uses_portal,
 };
 #[cfg(test)]
 mod test_registry;
@@ -29,35 +39,69 @@ struct Entry {
 static ENTRIES: LazyLock<Mutex<HashMap<u32, Entry>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
 static OWNER: AtomicU32 = AtomicU32::new(0);
 static PENDING: AtomicUsize = AtomicUsize::new(0);
-thread_local! { static MANAGER: RefCell<Option<GlobalHotKeyManager>> = const { RefCell::new(None) }; }
+/// The platform's hotkey owner: the `global-hotkey` manager on Windows, a session-specific backend
+/// on Linux.
+#[cfg(windows)]
+type Manager = GlobalHotKeyManager;
+#[cfg(not(windows))]
+type Manager = linux::Manager;
+thread_local! { static MANAGER: RefCell<Option<Manager>> = const { RefCell::new(None) }; }
+
+/// Identity of the calling OS thread, compared against the owner thread.
+#[cfg(windows)]
+fn current_thread_id() -> u32 {
+  // SAFETY: thread identity is queried without transferring window ownership.
+  unsafe { windows::Win32::System::Threading::GetCurrentThreadId() }
+}
+
+/// Identity of the calling thread, compared against the owner thread: a process-unique,
+/// non-zero number assigned the first time each thread asks.
+#[cfg(not(windows))]
+fn current_thread_id() -> u32 {
+  static NEXT: AtomicU32 = AtomicU32::new(1);
+  thread_local! { static ID: u32 = NEXT.fetch_add(1, Ordering::Relaxed); }
+  ID.with(|id| *id)
+}
 
 pub fn initialize() -> Result<(), String> {
-  let manager = GlobalHotKeyManager::new().map_err(|error| error.to_string())?;
-  // SAFETY: thread identity is queried without transferring window ownership.
-  let owner = unsafe { windows::Win32::System::Threading::GetCurrentThreadId() };
+  let manager = Manager::new().map_err(|error| error.to_string())?;
+  let owner = current_thread_id();
   OWNER
     .compare_exchange(0, owner, Ordering::AcqRel, Ordering::Acquire)
     .map_err(|_| "Native hotkey owner already initialized")?;
   MANAGER.with(|slot| *slot.borrow_mut() = Some(manager));
-  GlobalHotKeyEvent::set_event_handler(Some(|event: GlobalHotKeyEvent| {
-    let handler = match ENTRIES.lock() {
-      Ok(entries) => entries.get(&event.id).map(|entry| entry.handler.clone()),
-      Err(error) => {
-        tracing::error!(%error, "Cannot dispatch native hotkey");
-        None
-      },
-    };
-    // Never invoke capture callbacks while retaining the registry lock.
-    if let Some(handler) = handler {
-      handler(event);
-    }
-  }));
+  GlobalHotKeyEvent::set_event_handler(Some(fire));
   Ok(())
 }
 
+/// Runs the handler registered for `event`'s hotkey.
+fn fire(event: GlobalHotKeyEvent) {
+  let handler = match ENTRIES.lock() {
+    Ok(entries) => entries.get(&event.id).map(|entry| entry.handler.clone()),
+    Err(error) => {
+      tracing::error!(%error, "Cannot dispatch native hotkey");
+      None
+    },
+  };
+  // Never invoke capture callbacks while retaining the registry lock.
+  if let Some(handler) = handler {
+    handler(event);
+  }
+}
+
+/// A hotkey press another Flinch launch forwarded: GNOME runs `flinch --hotkey <id>` for each
+/// shortcut Flinch added to its keyboard settings.
+#[cfg(not(windows))]
+pub fn forwarded(id: u32) {
+  fire(GlobalHotKeyEvent {
+    id,
+    state: global_hotkey::HotKeyState::Pressed,
+  });
+}
+
 pub fn shutdown() {
-  // SAFETY: owner thread identity is read before taking its window-owning manager.
-  let owner = unsafe { windows::Win32::System::Threading::GetCurrentThreadId() };
+  // Owner thread identity is read before taking its window-owning manager.
+  let owner = current_thread_id();
   if OWNER.load(Ordering::Acquire) != owner {
     tracing::error!("Native hotkey shutdown reached the wrong thread");
     return;
@@ -79,9 +123,7 @@ pub fn shutdown() {
   OWNER.store(0, Ordering::Release);
 }
 
-fn with_manager<T>(
-  operation: impl FnOnce(&GlobalHotKeyManager) -> Result<T, String>,
-) -> Result<T, String> {
+fn with_manager<T>(operation: impl FnOnce(&Manager) -> Result<T, String>) -> Result<T, String> {
   MANAGER.with(|manager| {
     let manager = manager.borrow();
     operation(
@@ -154,10 +196,8 @@ fn dispatch<T: Send + 'static>(
   app: &AppHandle,
   operation: impl FnOnce() -> Result<T, String> + Send + 'static,
 ) -> Result<T, String> {
-  // SAFETY: read the current thread ID; direct execution prevents owner-loop deadlock.
-  if unsafe { windows::Win32::System::Threading::GetCurrentThreadId() }
-    == OWNER.load(Ordering::Acquire)
-  {
+  // Direct execution on the owner thread prevents owner-loop deadlock.
+  if current_thread_id() == OWNER.load(Ordering::Acquire) {
     return operation();
   }
   enqueue(

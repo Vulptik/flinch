@@ -33,7 +33,7 @@ impl SelectionOverlayAdapter for ScreenshotSelectionAdapter {
       annotations: state
         .editor
         .as_ref()
-        .map(|editor| editor.annotations.clone())
+        .map(|editor| editor.model.annotations.clone())
         .unwrap_or_default(),
       pin: false,
     }

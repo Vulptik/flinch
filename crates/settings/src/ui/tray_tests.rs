@@ -196,6 +196,7 @@ pub(super) fn recent_states() {
   window.set_copy_label("Copy".into());
   window.set_show_label("Show in Folder".into());
   window.set_folder_label("Open Captures Folder".into());
+  window.set_show_all_label("Show All".into());
   let mut pixels = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::new(4, 4);
   for pixel in pixels.make_mut_slice() {
     *pixel = slint::Rgba8Pixel {
@@ -222,7 +223,10 @@ pub(super) fn recent_states() {
     },
   ];
   window.set_rows(ModelRc::new(VecModel::from(rows)));
-  let (width, height) = (window.get_menu_width(), 4.0 + 2.0 * 52.0 + 9.0 + 32.0 + 4.0);
+  let (width, height) = (
+    window.get_menu_width(),
+    4.0 + 2.0 * 52.0 + 9.0 + 2.0 * 32.0 + 4.0,
+  );
   window.set_menu_height(height);
   window
     .window()
@@ -235,6 +239,9 @@ pub(super) fn recent_states() {
   let folders = Rc::new(Cell::new(0));
   let received = folders.clone();
   window.on_folder(move || received.set(received.get() + 1));
+  let show_alls = Rc::new(Cell::new(0));
+  let received = show_alls.clone();
+  window.on_show_all(move || received.set(received.get() + 1));
   let backs = Rc::new(Cell::new(0));
   let received = backs.clone();
   window.on_back(move || received.set(received.get() + 1));
@@ -275,6 +282,8 @@ pub(super) fn recent_states() {
     [(0, "pin".to_string())]
   );
   crate::interaction_check::click(window.window(), 120.0, 4.0 + 104.0 + 9.0 + 16.0);
+  assert_eq!(show_alls.get(), 1, "Show All row");
+  crate::interaction_check::click(window.window(), 120.0, 4.0 + 104.0 + 9.0 + 32.0 + 16.0);
   assert_eq!(folders.get(), 1, "folder row");
 
   window.set_highlight(-1);
@@ -318,7 +327,7 @@ pub(super) fn recent_states() {
   );
   key(window.window(), Key::UpArrow);
   key(window.window(), Key::UpArrow);
-  assert_eq!(window.get_highlight(), 2, "Up wraps to the folder row");
+  assert_eq!(window.get_highlight(), 3, "Up wraps to the folder row");
   assert_eq!(window.get_part(), 0, "moving rows returns to open");
   key(window.window(), Key::Tab);
   assert_eq!(window.get_part(), 0, "the folder row has no actions");
@@ -329,15 +338,19 @@ pub(super) fn recent_states() {
   assert_eq!(backs.get(), 2, "Left and Escape return to the menu");
 
   window.set_rows(ModelRc::new(VecModel::from(Vec::<TrayRecentRow>::new())));
-  let empty = 4.0 + 36.0 + 9.0 + 32.0 + 4.0;
+  let empty = 4.0 + 36.0 + 9.0 + 2.0 * 32.0 + 4.0;
   window.set_menu_height(empty);
   window.set_highlight(-1);
   key(window.window(), Key::DownArrow);
   assert_eq!(
     window.get_highlight(),
     0,
-    "with no captures only the folder row is selectable"
+    "with no captures Show All comes first"
   );
+  key(window.window(), Key::Return);
+  assert_eq!(show_alls.get(), 2);
+  key(window.window(), Key::DownArrow);
+  assert_eq!(window.get_highlight(), 1, "then the folder row");
   key(window.window(), Key::Return);
   assert_eq!(folders.get(), 3);
   assert!(acts.borrow().is_empty());
@@ -445,5 +458,59 @@ pub(super) fn delay_row_states() {
     })
     .count();
   assert!(detail > 10, "the current delay is drawn, got {detail}");
+  window.hide().expect("hide");
+}
+
+/// Recent Captures: moving from a tile onto its buttons keeps them lit, so each one clicks.
+pub(super) fn recent_captures_window() {
+  let window = RecentCapturesWindow::new().expect("headless component");
+  let tile = |name: &str, kind: &str, x: f32| RecentTile {
+    name: name.into(),
+    time: "14:32".into(),
+    kind: kind.into(),
+    preview: slint::Image::default(),
+    has_preview: false,
+    x,
+    y: 28.0,
+  };
+  window.set_tiles(ModelRc::new(VecModel::from(vec![
+    tile("a.png", "image", 0.0),
+    tile("b.mp4", "video", 175.0),
+  ])));
+  window.set_rows_height(28.0 + 132.0 + 12.0);
+  let (width, height) = (window.get_panel_width(), window.get_panel_height());
+  window
+    .window()
+    .set_size(slint::LogicalSize::new(width, height));
+  window.show().expect("offscreen component");
+  let acts = Rc::new(RefCell::new(Vec::new()));
+  let received = acts.clone();
+  window.on_act(move |index, action| received.borrow_mut().push((index, action.to_string())));
+  // The grid starts below the 8 px padding, the 34 px title row and 8 px of spacing; tiles sit
+  // 8 px into it. The buttons are 28 px wide in a pill 6 px from the tile's top right corner.
+  let (left, top) = (16.0, 50.0 + 28.0);
+  let pill = |tile_x: f32, buttons: f32| left + tile_x + 163.0 - 6.0 - (buttons * 28.0 + 4.0);
+  let button_y = top + 6.0 + 2.0 + 14.0;
+  // The screenshot's pill: pin, copy, show, remove.
+  hover(window.window(), left + 80.0, top + 40.0);
+  let copy = pill(0.0, 4.0) + 2.0 + 28.0 + 14.0;
+  hover(window.window(), copy, button_y);
+  crate::interaction_check::click(window.window(), copy, button_y);
+  // The recording's pill has no pin: copy, show, remove.
+  let remove = pill(175.0, 3.0) + 2.0 + 2.0 * 28.0 + 14.0;
+  hover(window.window(), left + 175.0 + 80.0, top + 40.0);
+  hover(window.window(), remove, button_y);
+  crate::interaction_check::click(window.window(), remove, button_y);
+  hover(window.window(), left + 80.0, top + 110.0);
+  crate::interaction_check::click(window.window(), left + 80.0, top + 110.0);
+  assert_eq!(
+    acts.borrow_mut().drain(..).collect::<Vec<_>>(),
+    [
+      (0, "copy".to_string()),
+      (1, "remove".into()),
+      (0, "open".into())
+    ],
+    "buttons stay clickable once the pointer reaches them"
+  );
   window.hide().expect("hide");
 }

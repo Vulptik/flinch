@@ -48,9 +48,11 @@ pub(crate) struct Motion {
 }
 
 impl Motion {
+  #[cfg(windows)]
   pub fn enabled(&self) -> bool {
     self.enabled
   }
+  #[cfg(windows)]
   pub fn finish(&mut self) {
     self.enabled = false;
     self.pending_frame = false;
@@ -62,7 +64,7 @@ impl Motion {
   }
   pub fn new() -> Self {
     // Static renderer fixtures stay deterministic; timing is tested with explicit Instants.
-    Self::with_enabled(windows_animates() && !cfg!(test), Instant::now())
+    Self::with_enabled(desktop_animates() && !cfg!(test), Instant::now())
   }
 
   fn with_enabled(enabled: bool, now: Instant) -> Self {
@@ -136,14 +138,16 @@ impl Motion {
   pub fn popup_alpha(&self, now: Instant) -> u8 {
     (self.popup.value(now) * 255.0).round() as u8
   }
+  #[cfg(windows)]
   pub fn toolbar_offset(&self, now: Instant) -> i32 {
     ((1.0 - self.toolbar.value(now)) * 6.0).round() as i32
   }
+  #[cfg(windows)]
   pub fn popup_offset(&self, now: Instant) -> i32 {
     ((1.0 - self.popup.value(now)) * 6.0).round() as i32
   }
 
-  #[cfg(test)]
+  #[cfg(all(test, windows))]
   pub fn preview(
     toolbar_age: Duration,
     popup_age: Duration,
@@ -179,6 +183,7 @@ pub fn blend_rgb(from: [u8; 3], to: [u8; 3], amount: u8) -> [u8; 3] {
   })
 }
 
+#[cfg(windows)]
 /// Whether Windows animates controls and elements (Settings > Accessibility > Visual effects).
 /// Unreadable counts as off: a transition is never worth guessing at.
 pub(crate) fn windows_animates() -> bool {
@@ -203,7 +208,7 @@ pub(crate) fn windows_animates() -> bool {
   enabled.as_bool()
 }
 
-#[cfg(test)]
+#[cfg(all(test, windows))]
 mod tests {
   use super::*;
   #[test]
@@ -241,4 +246,13 @@ mod tests {
     assert_eq!(motion.hover_alpha(2, now), 255);
     assert!(!motion.active());
   }
+}
+
+/// Whether the desktop animates: Windows' visual effects setting, or GNOME's animation switch as
+/// the Linux settings windows read it.
+pub(crate) fn desktop_animates() -> bool {
+  #[cfg(windows)]
+  return windows_animates();
+  #[cfg(not(windows))]
+  return flinch_settings::motion_enabled();
 }

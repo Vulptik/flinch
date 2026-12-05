@@ -36,7 +36,24 @@ pub(super) fn check_disk_space(
   Ok(())
 }
 
+/// Bytes available to this user on the file system holding `dir` (blocks reserved for root are
+/// not counted).
+#[cfg(not(windows))]
+fn free_space(dir: &std::path::Path) -> std::io::Result<u64> {
+  use std::os::unix::ffi::OsStrExt;
+  let path = std::ffi::CString::new(dir.as_os_str().as_bytes())?;
+  // SAFETY: statvfs fills a zeroed struct that is not retained.
+  let mut status: libc::statvfs = unsafe { std::mem::zeroed() };
+  // SAFETY: a NUL-terminated path and a writable struct, both alive for the call.
+  if unsafe { libc::statvfs(path.as_ptr(), &mut status) } != 0 {
+    return Err(std::io::Error::last_os_error());
+  }
+  #[allow(clippy::unnecessary_cast)]
+  Ok((status.f_bavail as u64).saturating_mul(status.f_frsize as u64))
+}
+
 /// Bytes available to this user on the volume holding `dir`, honoring disk quotas.
+#[cfg(windows)]
 fn free_space(dir: &std::path::Path) -> windows::core::Result<u64> {
   use windows::{Win32::Storage::FileSystem::GetDiskFreeSpaceExW, core::HSTRING};
   let mut available = 0u64;
@@ -88,7 +105,7 @@ pub(super) fn status(recorder: &mut VideoRecorder) -> RecordingStatus {
   recorder.status
 }
 
-#[cfg(test)]
+#[cfg(all(test, windows))]
 mod free_space_tests {
   use super::free_space;
 

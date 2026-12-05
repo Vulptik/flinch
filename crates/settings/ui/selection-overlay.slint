@@ -1,0 +1,1104 @@
+// The Linux area-selection overlay: the frozen desktop dimmed, the area undimmed inside an accent
+// border, the dimensions panel, and the screenshot editor's toolbar, popovers, live preview and
+// selection handles. All geometry, colours, state and text come from the app's shared selection
+// controller and editor model; this file only draws them and forwards input. Linux builds only.
+
+// One toolbar button. `action` uses the Windows editor's numbering.
+export struct ToolbarButton {
+    action: int,
+    x: length,
+    selected: bool,
+    disabled: bool,
+    open: bool,
+}
+
+// A drawing's edit handle centre. Kind 0 edit, 1 radius or selected node, 2 rotation.
+export struct EditorHandle {
+    x: length,
+    y: length,
+    kind: int,
+}
+
+// A row of the size popover: painted thickness, label, and whether it is chosen.
+export struct WidthRow {
+    thickness: length,
+    label: string,
+    chosen: bool,
+}
+
+// Where one outline copy of outlined text sits, relative to the text.
+export struct TextOffset {
+    x: length,
+    y: length,
+}
+
+// A one-line message pill (the too-small and Alt-to-edit hints), laid out by the app's shared
+// hint models in window pixels.
+export struct HintPill {
+    visible: bool,
+    x: length,
+    y: length,
+    width: length,
+    height: length,
+    opacity: float,
+    text: string,
+    radius: length,
+    padding: length,
+    font-size: length,
+}
+
+component Pill inherits Rectangle {
+    in property <HintPill> pill;
+    in property <color> surface;
+    in property <color> outline;
+    in property <color> text-color;
+    x: pill.x;
+    y: pill.y;
+    width: pill.width;
+    height: pill.height;
+    opacity: pill.opacity;
+    border-radius: pill.radius;
+    background: surface;
+    border-width: 1px;
+    border-color: outline;
+    Text {
+        x: pill.padding;
+        width: max(0px, pill.width - 2 * pill.padding);
+        height: pill.height;
+        text: pill.text;
+        color: text-color;
+        font-size: pill.font-size;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+}
+
+// A toolbar tooltip: a button's name, or what went wrong. Below the toolbar when it fits, else
+// above, kept on the output; it slides 4px toward the toolbar as it fades in, as on Windows.
+component ToolTip inherits Rectangle {
+    in property <string> text;
+    in property <float> alpha;
+    // The button's center (name) or right edge (details), in window pixels.
+    in property <length> anchor;
+    in property <bool> right-aligned;
+    in property <length> toolbar-top;
+    in property <length> toolbar-bottom;
+    in property <length> bounds-left;
+    in property <length> bounds-top;
+    in property <length> bounds-right;
+    in property <length> bounds-bottom;
+    in property <length> pad-x;
+    in property <length> pad-y;
+    in property <length> tallest;
+    in property <color> surface;
+    in property <color> outline;
+    in property <color> text-color;
+
+    property <length> widest: min(300px, root.bounds-right - root.bounds-left);
+    property <length> box-width: min(label.preferred-width + 2 * root.pad-x, root.widest);
+    property <length> box-height: min(label.preferred-height + 2 * root.pad-y, root.tallest);
+    property <bool> below: root.toolbar-bottom + 8px + root.box-height <= root.bounds-bottom;
+    property <length> left: root.right-aligned ? root.anchor - root.box-width : root.anchor - root.box-width / 2;
+    width: root.box-width;
+    height: root.box-height;
+    x: max(root.bounds-left, min(root.left, root.bounds-right - root.box-width));
+    y: (root.below ? root.toolbar-bottom + 8px
+        : max(root.bounds-top, min(root.toolbar-top - root.box-height - 8px, root.bounds-bottom - root.box-height)))
+        + (1 - root.alpha) * 4px * (root.below ? -1 : 1);
+    opacity: root.alpha;
+    border-radius: root.right-aligned ? 8px : 6px;
+    background: root.surface;
+    border-width: 1px;
+    border-color: root.outline;
+    clip: true;
+    label := Text {
+        x: root.pad-x;
+        y: root.pad-y;
+        width: root.box-width - 2 * root.pad-x;
+        text: root.text;
+        color: root.text-color;
+        font-size: 13px;
+        wrap: word-wrap;
+    }
+}
+
+component ToolCell inherits Rectangle {
+    in property <ToolbarButton> button;
+    in property <bool> popover-up;
+    in property <color> swatch;
+    in property <string> width-label;
+    in property <color> accent;
+    in property <color> tile;
+    in property <color> hover;
+    in property <color> active;
+    in property <color> text-color;
+    in property <color> selected-icon;
+    in property <color> muted;
+    in property <color> disabled-color;
+    // Blur is the tool: the size button is Redact All Text, lit while it waits for its lines.
+    in property <bool> blur-mode;
+    in property <bool> redacting;
+    // This button failed or hit a limit: a badge marks it.
+    in property <bool> error;
+    in property <color> surface;
+    callback clicked();
+    callback hover-changed(bool);
+
+    width: 38px;
+    height: 38px;
+    border-radius: 8px;
+    background: root.button.selected
+        ? (touch.pressed ? root.accent.mix(#000000, 0.84) : touch.has-hover ? root.accent.mix(#ffffff, 0.86) : root.accent)
+        : root.button.disabled ? root.tile.with-alpha(0.47)
+        : touch.pressed ? root.active
+        : root.button.open || (root.redact && root.redacting) || touch.has-hover ? root.hover
+        : root.tile;
+
+    property <color> ink: root.button.disabled ? root.disabled-color : root.button.selected ? root.selected-icon : root.text-color;
+    property <bool> redact: root.button.action == 11 && root.blur-mode;
+    property <bool> picker: root.button.action == 7 || (root.button.action == 11 && !root.blur-mode);
+
+    if root.button.action == 7: Rectangle {
+        opacity: root.blur-mode ? 0.31 : 1;
+        width: 24px;
+        height: 24px;
+        border-radius: 12px;
+        background: root.text-color;
+        Rectangle {
+            width: 20px;
+            height: 20px;
+            border-radius: 10px;
+            background: root.swatch;
+        }
+    }
+    if root.button.action == 11 && !root.blur-mode: Text {
+        text: root.width-label;
+        color: root.ink;
+        font-size: 13px;
+        font-weight: 600;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    if !root.picker: Image {
+        width: 20px;
+        height: 20px;
+        colorize: root.ink;
+        source: root.button.action == 0 ? (root.button.selected ? @image-url("../../../resources/icons/fluent/crop_20_filled.svg") : @image-url("../../../resources/icons/fluent/crop_20_regular.svg"))
+            : root.button.action == 12 ? (root.button.selected ? @image-url("../../../resources/icons/fluent/cursor_20_filled.svg") : @image-url("../../../resources/icons/fluent/cursor_20_regular.svg"))
+            : root.button.action == 1 ? (root.button.selected ? @image-url("../../../resources/icons/fluent/pen_20_filled.svg") : @image-url("../../../resources/icons/fluent/pen_20_regular.svg"))
+            : root.button.action == 8 ? (root.button.selected ? @image-url("../../../resources/icons/fluent/highlight_20_filled.svg") : @image-url("../../../resources/icons/fluent/highlight_20_regular.svg"))
+            : root.button.action == 2 ? (root.button.selected ? @image-url("../../../resources/icons/fluent/arrow_up_right_20_filled.svg") : @image-url("../../../resources/icons/fluent/arrow_up_right_20_regular.svg"))
+            : root.button.action == 3 ? (root.button.selected ? @image-url("../../../resources/icons/fluent/square_20_filled.svg") : @image-url("../../../resources/icons/fluent/square_20_regular.svg"))
+            : root.button.action == 4 ? (root.button.selected ? @image-url("../../../resources/icons/fluent/circle_20_filled.svg") : @image-url("../../../resources/icons/fluent/circle_20_regular.svg"))
+            : root.button.action == 16 ? (root.button.selected ? @image-url("../../../resources/icons/fluent/blur_20_filled.svg") : @image-url("../../../resources/icons/fluent/blur_20_regular.svg"))
+            : root.button.action == 11 ? @image-url("../../../resources/icons/fluent/scan_text_20_regular.svg")
+            : root.button.action == 13 ? (root.button.selected ? @image-url("../../../resources/icons/fluent/text_t_20_filled.svg") : @image-url("../../../resources/icons/fluent/text_t_20_regular.svg"))
+            : root.button.action == 14 ? (root.button.selected ? @image-url("../../../resources/icons/fluent/number_circle_1_20_filled.svg") : @image-url("../../../resources/icons/fluent/number_circle_1_20_regular.svg"))
+            : root.button.action == 5 ? @image-url("../../../resources/icons/fluent/arrow_hook_up_left_20_regular.svg")
+            : @image-url("../../../resources/icons/fluent/arrow_hook_up_right_20_regular.svg");
+    }
+    // A corner caret marks buttons that open a popover and points to where it opens.
+    if root.picker: Image {
+        x: parent.width - 12px;
+        y: parent.height - 12px;
+        width: 12px;
+        height: 12px;
+        colorize: root.button.disabled ? root.disabled-color : root.button.open || touch.has-hover ? root.text-color : root.muted;
+        source: root.popover-up ? @image-url("../../../resources/icons/fluent/chevron_up_12_regular.svg") : @image-url("../../../resources/icons/fluent/chevron_down_12_regular.svg");
+    }
+
+    touch := TouchArea {
+        enabled: !root.button.disabled;
+        mouse-cursor: default;
+        changed has-hover => {
+            root.hover-changed(self.has-hover);
+        }
+        clicked => {
+            root.clicked();
+        }
+    }
+    if root.error: Rectangle {
+        x: parent.width - 10px;
+        y: -8px;
+        width: 18px;
+        height: 18px;
+        border-radius: 9px;
+        background: root.surface;
+        Rectangle {
+            width: 14px;
+            height: 14px;
+            border-radius: 7px;
+            background: root.accent;
+        }
+        Text {
+            text: "!";
+            color: #ffffff;
+            font-size: 11px;
+            font-weight: 600;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+        badge := TouchArea {
+            mouse-cursor: default;
+            changed has-hover => {
+                root.hover-changed(self.has-hover);
+            }
+            clicked => {
+                root.clicked();
+            }
+        }
+    }
+}
+
+export component SelectionOverlay inherits Window {
+    no-frame: true;
+    title: "Flinch";
+    background: #000000;
+    default-font-family: "Inter";
+
+    in property <image> frame;
+    in property <color> dim;
+    in property <color> accent;
+    in property <color> surface;
+    in property <color> outline;
+    in property <color> text-color;
+    in property <color> secondary-color;
+    in property <color> tile;
+    in property <color> hover;
+    in property <color> active;
+    in property <color> selected-icon;
+    in property <color> muted;
+    in property <color> disabled-color;
+    in property <color> separator;
+    in property <length> panel-radius;
+    // 0 crosshair, 1 move, 2 nwse, 3 nesw, 4 ns, 5 ew resize, 6 default arrow.
+    in property <int> cursor-shape;
+
+    // The undimmed area, in window pixels and in frame pixels.
+    in property <bool> has-area;
+    in property <length> area-x;
+    in property <length> area-y;
+    in property <length> area-width;
+    in property <length> area-height;
+    in property <int> clip-x;
+    in property <int> clip-y;
+    in property <int> clip-width;
+    in property <int> clip-height;
+    in property <length> border-width;
+
+    in property <bool> has-label;
+    in property <length> label-x;
+    in property <length> label-y;
+    in property <length> label-width;
+    in property <length> label-height;
+    in property <string> dimensions;
+    in property <string> coordinates;
+    out property <length> dimensions-width: dimensions-text.preferred-width;
+    out property <length> coordinates-width: coordinates-text.preferred-width;
+
+    // The editor: the crop with its drawings, the selection chrome and the toolbar.
+    in property <bool> has-preview;
+    in property <image> preview;
+    in property <string> outline-commands;
+    in property <[EditorHandle]> handles;
+    in property <bool> editing;
+    in property <length> toolbar-x;
+    in property <length> toolbar-y;
+    in property <length> toolbar-width;
+    in property <[ToolbarButton]> buttons;
+    in property <[length]> separators;
+    in property <color> swatch;
+    in property <string> width-label;
+    in property <bool> popover-up;
+    in property <bool> color-open;
+    in property <bool> width-open;
+    in property <length> popover-x;
+    in property <length> popover-y;
+    in property <[color]> colors;
+    in property <int> color-index;
+    in property <[WidthRow]> width-rows;
+    in property <length> popover-width: 176px;
+    in property <length> popover-height: 128px;
+    // The size button picks a font size and the text style for text.
+    in property <bool> font-mode;
+    in property <bool> text-style-open;
+    in property <int> text-size;
+    in property <[int]> font-sizes;
+    in property <string> text-style-label;
+    in property <[string]> appearances;
+    in property <int> appearance-index;
+    // The font size the sample shows while the pointer rests on a size.
+    property <int> font-hover;
+
+    // The open text field, in window pixels. Appearance 0 plain, 1 outline, 2 background.
+    in property <bool> field-open;
+    in-out property <string> field-content;
+    in property <length> field-x;
+    in property <length> field-y;
+    in property <length> field-width;
+    in property <length> field-height;
+    in property <length> field-font-size;
+    in property <color> field-color;
+    in property <color> field-contrast;
+    in property <int> field-appearance;
+    in property <length> field-extent-width;
+    in property <length> field-extent-height;
+    in property <length> field-pad;
+    in property <[TextOffset]> field-outline;
+
+    callback pointer-moved(length, length);
+    callback pointer-pressed(length, length);
+    callback pointer-released(length, length);
+    callback secondary-pressed(length, length);
+    callback side-button(bool);
+    // Key text, then whether Ctrl and Alt are held, and whether the key repeats.
+    callback key-pressed(string, bool, bool, bool) -> bool;
+    callback key-released(string) -> bool;
+    callback toolbar-action(int);
+    callback toolbar-hover(int, bool);
+    callback toolbar-grab();
+    callback toolbar-drag(length, length);
+    // The name tooltip and the error details, by their button's place in `buttons`.
+    in property <bool> has-tip;
+    in property <string> tip-text;
+    in property <int> tip-index;
+    in property <float> tip-alpha;
+    in property <bool> has-details;
+    in property <string> details-text;
+    in property <int> details-index;
+    in property <float> details-alpha;
+    in property <int> error-action: -1;
+    in property <length> bounds-left;
+    in property <length> bounds-top;
+    in property <length> bounds-right;
+    in property <length> bounds-bottom;
+    in property <bool> blur-mode;
+    in property <bool> redacting;
+    callback color-chosen(int);
+    callback width-chosen(int);
+    callback font-size-chosen(int);
+    callback text-style-opened();
+    callback appearance-chosen(int);
+    // The field's content changed; it closed, keeping what was typed or not.
+    callback text-edited(string);
+    callback text-done(bool);
+
+    // A new field takes the keyboard with its content selected, as on Windows.
+    public function begin-text() {
+        field.focus();
+        field.select-all();
+    }
+
+    public function focus-text() {
+        field.focus();
+    }
+
+    public function focus-keys() {
+        keys.focus();
+    }
+    // A wheel movement in logical pixels; true when the lens took it.
+    callback wheel(length) -> bool;
+
+    // The magnifier lens, laid out by the app's shared lens model, in window pixels. Its image
+    // area shows the frame pixels `lens-clip-*`, placed at `lens-source-*` and scaled up.
+    in property <bool> lens-visible;
+    in property <float> lens-opacity;
+    in property <length> lens-x;
+    in property <length> lens-y;
+    in property <length> lens-width;
+    in property <length> lens-height;
+    in property <length> lens-inset;
+    in property <length> lens-image;
+    in property <length> lens-radius;
+    in property <length> lens-panel-radius;
+    in property <int> lens-clip-x;
+    in property <int> lens-clip-y;
+    in property <int> lens-clip-width;
+    in property <int> lens-clip-height;
+    in property <length> lens-source-x;
+    in property <length> lens-source-y;
+    in property <length> lens-source-width;
+    in property <length> lens-source-height;
+    // Grid line offsets inside the image, and the marked pixel's cell and marks.
+    in property <[length]> lens-grid;
+    in property <color> lens-grid-color;
+    in property <length> lens-cell-x;
+    in property <length> lens-cell-y;
+    in property <length> lens-zoom;
+    in property <length> lens-line;
+    in property <length> lens-tick;
+    in property <length> lens-tick-x;
+    in property <length> lens-tick-y;
+    // The Color Picker's row: the marked pixel's swatch and HEX.
+    in property <bool> lens-swatch-visible;
+    in property <color> lens-swatch;
+    in property <string> lens-hex;
+    in property <length> lens-swatch-size;
+    in property <length> lens-swatch-radius;
+    in property <length> lens-swatch-gap;
+    in property <length> lens-row-y;
+    in property <length> lens-row-height;
+
+    // The too-small and Alt-to-edit hints. The app sets each text and font size, reads its width
+    // here and lays the pills out.
+    in property <HintPill> hint;
+    in property <HintPill> edit-hint;
+    in property <string> hint-measure;
+    in property <length> hint-measure-size;
+    out property <length> hint-measure-width: hint-measure-text.preferred-width;
+
+    // This window's part of the frozen frame, in fractions of the window's size: everything sits
+    // on a stage spanning the whole frame, offset so this window's output shows. With one window
+    // the stage is the window. Every length above is on the stage.
+    in property <float> stage-left: 0;
+    in property <float> stage-top: 0;
+    in property <float> stage-columns: 1;
+    in property <float> stage-rows: 1;
+
+    init => {
+        keys.focus();
+    }
+
+    stage := Rectangle {
+        x: -root.width * root.stage-left;
+        y: -root.height * root.stage-top;
+        width: root.width * root.stage-columns;
+        height: root.height * root.stage-rows;
+
+        Image {
+            width: 100%;
+            height: 100%;
+            source: root.frame;
+            image-fit: fill;
+        }
+
+        Rectangle {
+            background: root.dim;
+        }
+
+        if root.has-area && !root.has-preview: Image {
+            x: root.area-x;
+            y: root.area-y;
+            width: root.area-width;
+            height: root.area-height;
+            source: root.frame;
+            image-fit: fill;
+            source-clip-x: root.clip-x;
+            source-clip-y: root.clip-y;
+            source-clip-width: root.clip-width;
+            source-clip-height: root.clip-height;
+        }
+
+        if root.has-area && root.has-preview: Image {
+            x: root.area-x;
+            y: root.area-y;
+            width: root.area-width;
+            height: root.area-height;
+            source: root.preview;
+            image-fit: fill;
+        }
+
+        if root.has-area: Rectangle {
+            x: root.area-x;
+            y: root.area-y;
+            width: root.area-width;
+            height: root.area-height;
+            border-width: root.border-width;
+            border-color: root.accent;
+        }
+
+        if root.has-label: Rectangle {
+            x: root.label-x;
+            y: root.label-y;
+            width: root.label-width;
+            height: root.label-height;
+            border-radius: root.panel-radius;
+            background: root.surface;
+            border-width: 1px;
+            border-color: root.outline;
+        }
+
+        dimensions-text := Text {
+            visible: root.has-label;
+            x: root.label-x + 14px;
+            y: root.label-y + 7px;
+            width: max(0px, root.label-width - 28px);
+            height: 22px;
+            text: root.dimensions;
+            color: root.text-color;
+            font-size: 18px;
+            font-weight: 600;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+
+        coordinates-text := Text {
+            visible: root.has-label;
+            x: root.label-x + 14px;
+            y: root.label-y + 29px;
+            width: max(0px, root.label-width - 28px);
+            height: 20px;
+            text: root.coordinates;
+            color: root.secondary-color;
+            font-size: 13px;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+
+        keys := FocusScope {
+            // Only the overlay gives the keys away, to the text field and back.
+            focus-on-click: false;
+            key-pressed(event) => {
+                root.key-pressed(event.text, event.modifiers.control, event.modifiers.alt, event.repeat) ? EventResult.accept : EventResult.reject
+            }
+            key-released(event) => {
+                root.key-released(event.text) ? EventResult.accept : EventResult.reject
+            }
+
+            pointer := TouchArea {
+                mouse-cursor: root.cursor-shape == 1 ? MouseCursor.move : root.cursor-shape == 2 ? MouseCursor.nwse-resize : root.cursor-shape == 3 ? MouseCursor.nesw-resize : root.cursor-shape == 4 ? MouseCursor.ns-resize : root.cursor-shape == 5 ? MouseCursor.ew-resize : root.cursor-shape == 6 ? MouseCursor.default : root.cursor-shape == 7 ? MouseCursor.text : MouseCursor.crosshair;
+                changed mouse-x => {
+                    root.pointer-moved(self.mouse-x, self.mouse-y);
+                }
+                changed mouse-y => {
+                    root.pointer-moved(self.mouse-x, self.mouse-y);
+                }
+                scroll-event(event) => {
+                    root.wheel(event.delta-y) ? EventResult.accept : EventResult.reject
+                }
+                pointer-event(event) => {
+                    if event.button == PointerEventButton.left {
+                        if event.kind == PointerEventKind.down {
+                            root.pointer-pressed(self.mouse-x, self.mouse-y);
+                        } else if event.kind == PointerEventKind.up {
+                            root.pointer-released(self.mouse-x, self.mouse-y);
+                        }
+                    } else if event.button == PointerEventButton.right && event.kind == PointerEventKind.up {
+                        root.secondary-pressed(self.mouse-x, self.mouse-y);
+                    } else if event.button == PointerEventButton.back && event.kind == PointerEventKind.down {
+                        root.side-button(false);
+                    } else if event.button == PointerEventButton.forward && event.kind == PointerEventKind.down {
+                        root.side-button(true);
+                    }
+                }
+            }
+        }
+
+        // The text field shows what is typed in the text's own font, size and colour, over its
+        // background or outline; the drawing it becomes is the shared model's.
+        if root.field-open && root.field-appearance == 2: Rectangle {
+            x: root.field-x - root.field-pad;
+            y: root.field-y - root.field-pad;
+            width: root.field-extent-width + root.field-pad * 2;
+            height: root.field-extent-height + root.field-pad * 2;
+            background: root.field-contrast;
+        }
+
+        if root.field-open && root.field-appearance == 1: Rectangle {
+            for offset in root.field-outline: Text {
+                x: root.field-x + offset.x;
+                y: root.field-y + offset.y;
+                width: root.field-width;
+                text: root.field-content;
+                color: root.field-contrast;
+                font-size: root.field-font-size;
+                wrap: word-wrap;
+            }
+        }
+
+        text-keys := FocusScope {
+            x: root.field-x;
+            y: root.field-y;
+            width: root.field-width;
+            height: root.field-height;
+            visible: root.field-open;
+            enabled: root.field-open;
+            focus-on-click: false;
+            // Escape cancels and Enter commits; Shift+Enter starts a new line, Ctrl+Enter does nothing.
+            capture-key-pressed(event) => {
+                if event.text == Key.Escape {
+                    root.text-done(false);
+                    return EventResult.accept;
+                }
+                if event.text == Key.Return && !event.modifiers.shift {
+                    if !event.modifiers.control {
+                        root.text-done(true);
+                    }
+                    return EventResult.accept;
+                }
+                EventResult.reject
+            }
+            // No overlay shortcut runs while typing.
+            key-pressed(event) => {
+                EventResult.accept
+            }
+            key-released(event) => {
+                root.key-released(event.text) ? EventResult.accept : EventResult.reject
+            }
+
+            field := TextInput {
+                width: 100%;
+                height: 100%;
+                enabled: root.field-open;
+                text <=> root.field-content;
+                color: root.field-color;
+                font-size: root.field-font-size;
+                single-line: false;
+                wrap: word-wrap;
+                edited => {
+                    root.text-edited(self.text);
+                }
+            }
+        }
+
+        // Selection chrome: outlines and handles, drawn over the drawings and never exported.
+        if root.outline-commands != "": Path {
+            x: 0;
+            y: 0;
+            width: stage.width;
+            height: stage.height;
+            viewbox-x: 0;
+            viewbox-y: 0;
+            viewbox-width: stage.width / 1px;
+            viewbox-height: stage.height / 1px;
+            commands: root.outline-commands;
+            stroke: #60a5fa;
+            stroke-width: 1px;
+            fill: transparent;
+        }
+
+        for handle in root.handles: Rectangle {
+            x: handle.x - 6.5px;
+            y: handle.y - 6.5px;
+            width: 13px;
+            height: 13px;
+            border-radius: 6.5px;
+            background: #f5f5f5;
+            Rectangle {
+                width: 9px;
+                height: 9px;
+                border-radius: 4.5px;
+                background: handle.kind == 1 ? #f5b941 : handle.kind == 2 ? #64d2a0 : #60a5fa;
+            }
+        }
+
+        if root.editing: Rectangle {
+            x: root.toolbar-x;
+            y: root.toolbar-y;
+            width: root.toolbar-width;
+            height: 50px;
+            border-radius: root.panel-radius;
+            background: root.surface;
+            border-width: 1px;
+            border-color: root.outline;
+            drop-shadow-blur: 16px;
+            drop-shadow-offset-y: 4px;
+            drop-shadow-color: #00000066;
+
+            // The panel takes its own presses, so they never reach the canvas below.
+            TouchArea {
+                mouse-cursor: default;
+            }
+            // The grip drags the toolbar; each move reports how far the pointer has gone from
+            // where it took hold, since the grip moves along with the toolbar.
+            grip := TouchArea {
+                x: 0;
+                y: 0;
+                width: 32px + 6px;
+                height: parent.height;
+                mouse-cursor: self.pressed ? MouseCursor.grabbing : MouseCursor.grab;
+                pointer-event(event) => {
+                    if (event.kind == PointerEventKind.down && event.button == PointerEventButton.left) {
+                        root.toolbar-grab();
+                    }
+                }
+                moved => {
+                    if (self.pressed) {
+                        root.toolbar-drag(self.mouse-x - self.pressed-x, self.mouse-y - self.pressed-y);
+                    }
+                }
+            }
+            Rectangle {
+                x: 6px;
+                y: 6px;
+                width: 26px;
+                height: 38px;
+                border-radius: 8px;
+                background: grip.pressed ? root.active : grip.has-hover ? root.hover : transparent;
+                Image {
+                    width: 20px;
+                    height: 20px;
+                    colorize: root.muted;
+                    source: @image-url("../../../resources/icons/fluent/re_order_dots_vertical_20_regular.svg");
+                }
+            }
+
+            for x in root.separators: Rectangle {
+                x: x;
+                y: 14px;
+                width: 1px;
+                height: 22px;
+                background: root.separator;
+            }
+
+            for button in root.buttons: ToolCell {
+                x: button.x;
+                y: 6px;
+                button: button;
+                popover-up: root.popover-up;
+                swatch: root.swatch;
+                width-label: root.width-label;
+                accent: root.accent;
+                tile: root.tile;
+                hover: root.hover;
+                active: root.active;
+                text-color: root.text-color;
+                selected-icon: root.selected-icon;
+                muted: root.muted;
+                disabled-color: root.disabled-color;
+                blur-mode: root.blur-mode;
+                redacting: root.redacting;
+                clicked => {
+                    root.toolbar-action(button.action);
+                }
+                error: button.action == root.error-action;
+                surface: root.surface;
+                hover-changed(inside) => {
+                    root.toolbar-hover(button.action, inside);
+                }
+            }
+        }
+
+        if root.editing && root.has-tip: ToolTip {
+            text: root.tip-text;
+            alpha: root.tip-alpha;
+            anchor: root.toolbar-x + root.buttons[root.tip-index].x + 19px;
+            right-aligned: false;
+            toolbar-top: root.toolbar-y;
+            toolbar-bottom: root.toolbar-y + 50px;
+            bounds-left: root.bounds-left;
+            bounds-top: root.bounds-top;
+            bounds-right: root.bounds-right;
+            bounds-bottom: root.bounds-bottom;
+            pad-x: 8px;
+            pad-y: 5px;
+            tallest: root.bounds-bottom - root.bounds-top;
+            surface: root.surface;
+            outline: root.outline;
+            text-color: root.text-color;
+        }
+        if root.editing && root.has-details: ToolTip {
+            text: root.details-text;
+            alpha: root.details-alpha;
+            anchor: root.toolbar-x + root.buttons[root.details-index].x + 38px;
+            right-aligned: true;
+            toolbar-top: root.toolbar-y;
+            toolbar-bottom: root.toolbar-y + 50px;
+            bounds-left: root.bounds-left;
+            bounds-top: root.bounds-top;
+            bounds-right: root.bounds-right;
+            bounds-bottom: root.bounds-bottom;
+            pad-x: 12px;
+            pad-y: 10px;
+            tallest: 100px;
+            surface: root.surface;
+            outline: root.outline;
+            text-color: root.text-color;
+        }
+
+        if root.editing && (root.color-open || root.width-open): Rectangle {
+            x: root.popover-x;
+            y: root.popover-y;
+            width: root.popover-width;
+            height: root.popover-height;
+            border-radius: root.panel-radius;
+            background: root.surface;
+            border-width: 1px;
+            border-color: root.outline;
+            drop-shadow-blur: 16px;
+            drop-shadow-offset-y: 4px;
+            drop-shadow-color: #00000066;
+
+            TouchArea {
+                mouse-cursor: default;
+            }
+
+            if root.color-open: Rectangle {
+                for swatch[index] in root.colors: Rectangle {
+                    x: 8px + Math.mod(index, 4) * 40px + 3.5px;
+                    y: 8px + Math.floor(index / 4) * 37px + 2px;
+                    width: 33px;
+                    height: 33px;
+                    border-radius: 16.5px;
+                    background: index == root.color-index ? root.text-color : cell.has-hover ? root.text-color.with-alpha(0.5) : transparent;
+                    Rectangle {
+                        width: 27px;
+                        height: 27px;
+                        border-radius: 13.5px;
+                        background: swatch;
+                    }
+                    cell := TouchArea {
+                        mouse-cursor: default;
+                        clicked => {
+                            root.color-chosen(index);
+                        }
+                    }
+                }
+            }
+
+            if root.width-open && root.font-mode && !root.text-style-open: Rectangle {
+                init => {
+                    root.font-hover = 0;
+                }
+                Text {
+                    x: 8px;
+                    y: 8px;
+                    width: parent.width - 16px;
+                    height: 80px;
+                    text: "Aa";
+                    color: root.text-color;
+                    font-size: (root.font-hover > 0 ? root.font-hover : root.text-size) * 1px;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+                for size[index] in root.font-sizes: Rectangle {
+                    x: 8px + Math.mod(index, 3) * 58px;
+                    y: 96px + Math.floor(index / 3) * 30px;
+                    width: 55px;
+                    height: 28px;
+                    border-radius: 6px;
+                    background: size == root.text-size ? root.accent : font-cell.has-hover ? root.hover : transparent;
+                    Text {
+                        text: size;
+                        color: size == root.text-size ? root.selected-icon : root.text-color;
+                        font-size: 13px;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                    font-cell := TouchArea {
+                        mouse-cursor: default;
+                        changed has-hover => {
+                            if self.has-hover {
+                                root.font-hover = size;
+                            } else if root.font-hover == size {
+                                root.font-hover = 0;
+                            }
+                        }
+                        clicked => {
+                            root.font-size-chosen(index);
+                        }
+                    }
+                }
+                Rectangle {
+                    x: 8px;
+                    y: parent.height - 36px;
+                    width: parent.width - 16px;
+                    height: 28px;
+                    border-radius: 6px;
+                    background: style-button.has-hover ? root.hover : transparent;
+                    Text {
+                        text: root.text-style-label;
+                        color: root.muted;
+                        font-size: 13px;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                    style-button := TouchArea {
+                        mouse-cursor: default;
+                        clicked => {
+                            root.text-style-opened();
+                        }
+                    }
+                }
+            }
+
+            if root.width-open && root.font-mode && root.text-style-open: Rectangle {
+                for label[index] in root.appearances: Rectangle {
+                    x: 8px;
+                    y: 8px + index * 37px;
+                    width: parent.width - 16px;
+                    height: 35px;
+                    border-radius: 6px;
+                    background: index == root.appearance-index ? root.accent : style-row.has-hover ? root.hover : transparent;
+                    Text {
+                        text: label;
+                        color: index == root.appearance-index ? root.selected-icon : root.text-color;
+                        font-size: 13px;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                    style-row := TouchArea {
+                        mouse-cursor: default;
+                        clicked => {
+                            root.appearance-chosen(index);
+                        }
+                    }
+                }
+            }
+
+            if root.width-open && !root.font-mode: Rectangle {
+                for row[index] in root.width-rows: Rectangle {
+                    x: 8px;
+                    y: 8px + index * 37px;
+                    width: 160px;
+                    height: 35px;
+                    border-radius: 6px;
+                    background: row.chosen ? root.accent : line.has-hover ? root.hover : transparent;
+                    Rectangle {
+                        x: 12px;
+                        y: (parent.height - row.thickness) / 2;
+                        width: 36px;
+                        height: row.thickness;
+                        background: row.chosen ? root.selected-icon : root.text-color;
+                    }
+                    Text {
+                        x: 55px;
+                        width: parent.width - 55px;
+                        text: row.label;
+                        color: row.chosen ? root.selected-icon : root.text-color;
+                        font-size: 13px;
+                        vertical-alignment: center;
+                    }
+                    line := TouchArea {
+                        mouse-cursor: default;
+                        clicked => {
+                            root.width-chosen(index);
+                        }
+                    }
+                }
+            }
+        }
+
+        // The magnifier lens: drawn last, over everything, and never taking input.
+        if root.lens-visible: Rectangle {
+            x: root.lens-x;
+            y: root.lens-y;
+            width: root.lens-width;
+            height: root.lens-height;
+            opacity: root.lens-opacity;
+            border-radius: root.lens-panel-radius;
+            background: root.surface;
+            border-width: 1px;
+            border-color: root.outline;
+            drop-shadow-blur: 16px;
+            drop-shadow-offset-y: 4px;
+            drop-shadow-color: #00000066;
+
+            Rectangle {
+                x: root.lens-inset;
+                y: root.lens-inset;
+                width: root.lens-image;
+                height: root.lens-image;
+                border-radius: root.lens-radius;
+                background: root.surface;
+                clip: true;
+
+                Image {
+                    x: root.lens-source-x;
+                    y: root.lens-source-y;
+                    width: root.lens-source-width;
+                    height: root.lens-source-height;
+                    source: root.frame;
+                    image-fit: fill;
+                    image-rendering: pixelated;
+                    source-clip-x: root.lens-clip-x;
+                    source-clip-y: root.lens-clip-y;
+                    source-clip-width: root.lens-clip-width;
+                    source-clip-height: root.lens-clip-height;
+                }
+                for offset in root.lens-grid: Rectangle {
+                    x: offset;
+                    width: root.lens-line;
+                    background: root.lens-grid-color;
+                }
+                for offset in root.lens-grid: Rectangle {
+                    y: offset;
+                    height: root.lens-line;
+                    background: root.lens-grid-color;
+                }
+                // A box around the marked pixel and ticks pointing at it, in the accent over a dark
+                // outline so they read over any capture.
+                Rectangle {
+                    x: root.lens-cell-x - 2 * root.lens-line;
+                    y: root.lens-cell-y - 2 * root.lens-line;
+                    width: root.lens-zoom + 4 * root.lens-line;
+                    height: root.lens-zoom + 4 * root.lens-line;
+                    border-width: root.lens-line;
+                    border-color: #000000;
+                }
+                Rectangle {
+                    x: root.lens-cell-x - root.lens-line;
+                    y: root.lens-cell-y - root.lens-line;
+                    width: root.lens-zoom + 2 * root.lens-line;
+                    height: root.lens-zoom + 2 * root.lens-line;
+                    border-width: root.lens-line;
+                    border-color: root.accent;
+                }
+                for tick in [
+                    { x: root.lens-tick-x, y: root.lens-cell-y - 2 * root.lens-line - root.lens-tick, vertical: true },
+                    { x: root.lens-tick-x, y: root.lens-cell-y + root.lens-zoom + 2 * root.lens-line, vertical: true },
+                    { x: root.lens-cell-x - 2 * root.lens-line - root.lens-tick, y: root.lens-tick-y, vertical: false },
+                    { x: root.lens-cell-x + root.lens-zoom + 2 * root.lens-line, y: root.lens-tick-y, vertical: false },
+                ]: Rectangle {
+                    x: tick.vertical ? tick.x - root.lens-line : tick.x;
+                    y: tick.vertical ? tick.y : tick.y - root.lens-line;
+                    width: tick.vertical ? 3 * root.lens-line : root.lens-tick;
+                    height: tick.vertical ? root.lens-tick : 3 * root.lens-line;
+                    background: #000000;
+                    Rectangle {
+                        x: tick.vertical ? root.lens-line : 0;
+                        y: tick.vertical ? 0 : root.lens-line;
+                        width: tick.vertical ? root.lens-line : root.lens-tick;
+                        height: tick.vertical ? root.lens-tick : root.lens-line;
+                        background: root.accent;
+                    }
+                }
+            }
+
+            if root.lens-swatch-visible: HorizontalLayout {
+                y: root.lens-row-y;
+                height: root.lens-row-height;
+                alignment: center;
+                spacing: root.lens-swatch-gap;
+                VerticalLayout {
+                    alignment: center;
+                    Rectangle {
+                        width: root.lens-swatch-size;
+                        height: root.lens-swatch-size;
+                        border-radius: root.lens-swatch-radius;
+                        background: root.lens-swatch;
+                        border-width: root.lens-line;
+                        border-color: root.outline;
+                    }
+                }
+                Text {
+                    text: root.lens-hex;
+                    color: root.text-color;
+                    font-size: 13px;
+                    vertical-alignment: center;
+                }
+            }
+        }
+
+        hint-measure-text := Text {
+            visible: false;
+            text: root.hint-measure;
+            font-size: root.hint-measure-size;
+        }
+
+        if root.hint.visible: Pill {
+            pill: root.hint;
+            surface: root.surface;
+            outline: root.outline;
+            text-color: root.text-color;
+        }
+
+        if root.edit-hint.visible: Pill {
+            pill: root.edit-hint;
+            surface: root.surface;
+            outline: root.outline;
+            text-color: root.text-color;
+        }
+    }
+}

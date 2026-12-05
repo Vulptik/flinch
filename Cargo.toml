@@ -9,9 +9,11 @@ license = "GPL-3.0-only"
 members = ["crates/settings", "crates/installer", "crates/xtask", "crates/video-engine", "crates/video-lab", "crates/blur"]
 default-members = ["."]
 resolver = "3"
-exclude = ["vendor/i-slint-renderer-skia", "vendor/smallpeg"]
+exclude = ["vendor/arboard", "vendor/i-slint-renderer-skia", "vendor/smallpeg"]
 
 [patch.crates-io]
+# Image and file in one Linux clipboard copy; see vendor/arboard/FLINCH-PATCH.md.
+arboard = { path = "vendor/arboard" }
 # Windows LCD text rendering; see vendor/i-slint-renderer-skia/FLINCH-PATCH.md.
 i-slint-renderer-skia = { path = "vendor/i-slint-renderer-skia" }
 # Multithreaded JPG encoding; see vendor/smallpeg/FLINCH-PATCH.md.
@@ -103,7 +105,7 @@ panic = "abort"
 [profile.release-store.build-override]
 strip = false
 
-[build-dependencies]
+[target.'cfg(windows)'.build-dependencies]
 winresource = "0.1.31" # Executable icon, version info and manifest
 
 [dependencies]
@@ -118,8 +120,7 @@ mimalloc = "0.1.50"
 # Windows integration
 tray-icon = { version = "0.26.1", default-features = false }
 global-hotkey = "0.10.0" # Shortcuts on the platform owner thread
-winreg = "0.56.0"        # Run-key startup registration for installer builds
-arboard = "3.6"          # Clipboard
+arboard = "3.7"          # Clipboard; vendored for Linux image+file copies, see [patch]
 dirs = "7.0.0"           # Known folders
 sys-locale = "0.3"       # Interface language detection
 
@@ -150,6 +151,46 @@ rodio = { version = "0.23.0", default-features = false, features = ["mp3", "play
 tracing = "0.1"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter", "fmt", "chrono"] }
 tracing-appender = "0.2.5"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# Linux tray needs a backend; ksni is StatusNotifierItem over D-Bus, without GTK.
+tray-icon = { version = "0.26.1", default-features = false, features = ["ksni"] }
+# XDG desktop portals: Screenshot for capture on Wayland (and sandboxed X11), FileChooser for pickers,
+# Background for Start at Boot inside Flatpak, GlobalShortcuts for hotkeys there and on other Wayland
+# desktops than GNOME.
+ashpd = { version = "0.14.3", default-features = false, features = ["tokio", "screenshot", "screencast", "file_chooser", "background", "global_shortcuts"] }
+# Linux drawing renderer: the Skia build Slint already draws its windows with.
+skia-safe = "0.153.3"
+# Linux annotation text layout (shaping, wrapping, font fallback): the version Slint uses.
+parley = "0.11.1"
+# Desktop notifications and the file manager's ShowItems over the session bus: the zbus ashpd uses.
+zbus = { version = "6.3.0", default-features = false, features = ["tokio", "proxy"] }
+futures-util = { version = "0.3.34", default-features = false }
+percent-encoding = "2.3.2"
+# The native packages' version check over HTTPS (WinHTTP does it on Windows), trusting the system's
+# certificate store as WinHTTP does.
+ureq = { version = "3.5.2", default-features = false, features = ["rustls", "platform-verifier"] }
+# Display layout on Wayland (wl_output and xdg-output): the versions Slint's winit backend uses.
+wayland-client = "0.31.15"
+wayland-protocols = { version = "0.32.13", features = ["client", "unstable", "staging"] }
+# Screenshots straight from wlroots compositors and KWin (`screenshot/platform/linux/`): the
+# protocol crate winit already builds, and the shared memory and pipe crates its toolkit uses.
+wayland-protocols-wlr = { version = "0.3.12", features = ["client"] }
+memmap2 = "0.9.12"
+rustix = { version = "1.1.6", features = ["fs", "event", "pipe"] }
+# The Settings window's OpenGL check (`settings/chrome_linux.rs`): the EGL loader and libwayland
+# connection Slint's renderer uses.
+glutin = { version = "0.32.3", default-features = false, features = ["egl", "wayland"] }
+raw-window-handle = "0.6.2"
+wayland-backend = { version = "0.3.17", features = ["client_system"] }
+# Keys on the pins' own Wayland windows (`overlay/pin/linux.rs`), read as the layout gives them: the
+# xkbcommon loader winit already uses.
+xkbcommon-dl = "0.4.2"
+# Free disk space (statvfs) before a recording.
+libc = "0.2.191"
+
+[target.'cfg(windows)'.dependencies]
+winreg = "0.56.0"        # Run-key startup registration for installer builds
 
 # Windows API bindings. windows 0.62 is the latest release; windows-core and windows-numerics
 # stay on the 0.62-compatible versions it is built on (their 0.100 releases do not mix).
@@ -203,6 +244,8 @@ windows = { version = "0.62.2", features = [
 ] }
 
 [dev-dependencies]
-windows-core = "0.62.2" # Scripted COM capture interfaces; no desktop duplication in quiet tests
 slint = { version = "=1.18.1", default-features = false, features = ["std", "renderer-software"] } # Headless presenter regressions only
 serial_test = "4.0.1"
+
+[target.'cfg(windows)'.dev-dependencies]
+windows-core = "0.62.2" # Scripted COM capture interfaces; no desktop duplication in quiet tests

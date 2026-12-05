@@ -174,16 +174,16 @@ struct FragmentTimes {
   samples: Vec<(u32, u64)>,
 }
 #[derive(Clone, Copy)]
-struct Header {
-  start: u64,
-  size: u64,
-  header: u64,
-  kind: [u8; 4],
+pub(crate) struct Header {
+  pub(crate) start: u64,
+  pub(crate) size: u64,
+  pub(crate) header: u64,
+  pub(crate) kind: [u8; 4],
 }
 fn malformed(reason: &str) -> EngineError {
   EngineError::new(ErrorKind::Io, "mp4 structure", reason)
 }
-fn u32_at(bytes: &[u8], at: usize) -> Result<u32> {
+pub(crate) fn u32_at(bytes: &[u8], at: usize) -> Result<u32> {
   let slice = bytes
     .get(at..at.saturating_add(4))
     .ok_or_else(|| malformed("Truncated box field"))?;
@@ -192,7 +192,7 @@ fn u32_at(bytes: &[u8], at: usize) -> Result<u32> {
 fn u64_at(bytes: &[u8], at: usize) -> Result<u64> {
   Ok((u64::from(u32_at(bytes, at)?) << 32) | u64::from(u32_at(bytes, at + 4)?))
 }
-fn header(reader: &mut File, at: u64, length: u64) -> Result<Option<Header>> {
+pub(crate) fn header(reader: &mut File, at: u64, length: u64) -> Result<Option<Header>> {
   if length.saturating_sub(at) < 8 {
     return Ok(None);
   }
@@ -231,7 +231,7 @@ fn header(reader: &mut File, at: u64, length: u64) -> Result<Option<Header>> {
     kind,
   }))
 }
-fn children(bytes: &[u8]) -> Result<Vec<([u8; 4], &[u8])>> {
+pub(crate) fn children(bytes: &[u8]) -> Result<Vec<([u8; 4], &[u8])>> {
   let mut offset = 0usize;
   let mut out = Vec::new();
   while offset < bytes.len() {
@@ -540,7 +540,7 @@ fn fragment(
     samples: starts,
   })
 }
-fn metadata(file: &mut File, h: Header) -> Result<Vec<u8>> {
+pub(crate) fn metadata(file: &mut File, h: Header) -> Result<Vec<u8>> {
   let n = h.size - h.header;
   if n > MAX_METADATA {
     return Err(malformed("Metadata exceeds 8 MiB"));

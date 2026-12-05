@@ -1,15 +1,28 @@
 //! The "Hold Alt to edit" pill at the top center of the pointer's monitor, owned by the selection
 //! window thread. It shows before a press too, since snapping a window or the screen accepts Alt
 //! like a drag does. It is chrome only: painted after the scene, so no capture can contain it.
+//!
+//! This module holds the pill's timing and placement for every platform; Windows paints it with
+//! GDI here, and the Linux overlay draws it in Slint from what `linux` publishes.
 
 use std::time::{Duration, Instant};
 
+#[cfg(windows)]
 use windows::Win32::Foundation::RECT;
+#[cfg(windows)]
 use windows::Win32::Graphics::Gdi::HDC;
 
+#[cfg(windows)]
 use crate::overlay::chrome::Renderer;
 use crate::overlay::motion::Tween;
-use crate::overlay::selection_hint::{HEIGHT, paint_pill, pill_width};
+use crate::overlay::selection_hint::{HEIGHT, zoomed};
+#[cfg(windows)]
+use crate::overlay::selection_hint::{paint_pill, pill_width};
+#[cfg(not(windows))]
+use crate::screenshot::annotations::RECT;
+
+#[cfg(not(windows))]
+pub(crate) mod linux;
 
 /// Distance from the monitor's top or bottom edge.
 const EDGE_GAP: i32 = 24;
@@ -35,9 +48,14 @@ pub(crate) struct EditHint {
   monitor: Option<RECT>,
   bottom: bool,
   rect: Option<RECT>,
+  /// Frame pixels per screen pixel on the pointer's monitor, and on the monitor `rect` was placed
+  /// on (`selection_hint` explains it; 1 on Windows).
+  zoom: f32,
+  placed_zoom: f32,
   fade: Tween,
   frame: Option<Frame>,
   active: bool,
+  #[cfg(windows)]
   chrome: Renderer,
 }
 
@@ -51,9 +69,12 @@ impl EditHint {
       monitor: None,
       bottom: false,
       rect: None,
+      zoom: 1.0,
+      placed_zoom: 1.0,
       fade: Tween::new(0.0, FADE_IN, Instant::now()),
       frame: None,
       active: false,
+      #[cfg(windows)]
       chrome: Renderer::default(),
     }
   }
@@ -99,15 +120,14 @@ impl EditHint {
     animate: bool,
   ) -> Result<[Option<RECT>; 2], String> {
     let visible = visible && !self.failed && !self.text.is_empty();
-    if visible {
-      let width = match self.width {
-        Some(width) => width,
-        None => {
-          let width = pill_width(&mut self.chrome, self.text)?;
-          self.width = Some(width);
-          width
-        },
-      };
+    let width = if visible {
+      self.measured_width()?
+    } else {
+      None
+    };
+    // Unmeasured (the Linux window has not handed its width over yet), it waits unseen.
+    let visible = visible && width.is_some();
+    if let Some(width) = width {
       if self
         .monitor
         .is_none_or(|monitor| !contains(monitor, pointer))
@@ -117,8 +137,10 @@ impl EditHint {
         self.rect = None;
       }
       let monitor = self.monitor.unwrap_or_default();
-      let bottom = choose_bottom(self.bottom, pointer, width, monitor, avoid);
-      let rect = place(monitor, width, bottom);
+      let zoom = self.zoom;
+      let bottom = choose_bottom(self.bottom, pointer, width, monitor, avoid, zoom);
+      let rect = place(monitor, width, bottom, zoom);
+      self.placed_zoom = zoom;
       if self.rect.is_some_and(|old| old != rect) && animate {
         // A new spot starts a fresh entrance rather than sliding across the screen.
         self.fade = Tween::new(0.0, FADE_IN, now);
@@ -139,7 +161,7 @@ impl EditHint {
     self.active = fading;
     self.frame = self.rect.filter(|_| opacity > 0.0).map(|rect| {
       let monitor = self.monitor.unwrap_or(rect);
-      let rise = ((1.0 - opacity) * RISE as f32).round() as i32;
+      let rise = ((1.0 - opacity) * RISE as f32 * self.placed_zoom).round() as i32;
       // It rises toward its resting place from the monitor edge it sits against.
       let rise = if self.bottom {
         rise.min((monitor.bottom - rect.bottom).max(0))
@@ -164,6 +186,22 @@ impl EditHint {
     ])
   }
 
+  /// The pill's width, measured once.
+  #[cfg(windows)]
+  fn measured_width(&mut self) -> Result<Option<i32>, String> {
+    if self.width.is_none() {
+      self.width = Some(pill_width(&mut self.chrome, self.text)?);
+    }
+    Ok(self.width)
+  }
+
+  /// The Linux overlay window measures the text and hands the width over (`set_width`).
+  #[cfg(not(windows))]
+  fn measured_width(&mut self) -> Result<Option<i32>, String> {
+    Ok(self.width)
+  }
+
+  #[cfg(windows)]
   pub fn paint(&mut self, dc: HDC, damage: RECT) -> Result<(), String> {
     let Some(frame) = self.frame.filter(|_| !self.failed) else {
       return Ok(());
@@ -196,20 +234,22 @@ fn grow(rect: RECT, by: i32) -> RECT {
   }
 }
 
-/// Centered at the top of `monitor`, or at its bottom.
-fn place(monitor: RECT, width: i32, bottom: bool) -> RECT {
-  let width = width.min(monitor.right - monitor.left).max(1);
+/// Centered at the top of `monitor`, or at its bottom. `width` and the pill's metrics are screen
+/// pixels, laid out in frame pixels at `zoom`.
+fn place(monitor: RECT, width: i32, bottom: bool, zoom: f32) -> RECT {
+  let (height, gap) = (zoomed(HEIGHT, zoom), zoomed(EDGE_GAP, zoom));
+  let width = zoomed(width, zoom).min(monitor.right - monitor.left).max(1);
   let left = monitor.left + (monitor.right - monitor.left - width) / 2;
   let top = if bottom {
-    (monitor.bottom - EDGE_GAP - HEIGHT).max(monitor.top)
+    (monitor.bottom - gap - height).max(monitor.top)
   } else {
-    (monitor.top + EDGE_GAP).min((monitor.bottom - HEIGHT).max(monitor.top))
+    (monitor.top + gap).min((monitor.bottom - height).max(monitor.top))
   };
   RECT {
     left,
     top,
     right: left + width,
-    bottom: top + HEIGHT,
+    bottom: top + height,
   }
 }
 
@@ -221,13 +261,14 @@ fn choose_bottom(
   width: i32,
   monitor: RECT,
   avoid: &[Option<RECT>],
+  zoom: f32,
 ) -> bool {
   let crowded = |rect: RECT, clearance: i32| {
-    contains(grow(rect, clearance), pointer)
+    contains(grow(rect, zoomed(clearance, zoom)), pointer)
       || avoid.iter().flatten().any(|other| overlaps(rect, *other))
   };
-  let top = place(monitor, width, false);
-  let low = place(monitor, width, true);
+  let top = place(monitor, width, false, zoom);
+  let low = place(monitor, width, true, zoom);
   if bottom {
     crowded(top, RETURN_CLEARANCE) && !crowded(low, CLEARANCE)
   } else {
@@ -247,7 +288,13 @@ mod tests {
   };
 
   fn hint() -> EditHint {
-    EditHint::new(Some("Hold Alt to edit"))
+    #[cfg(windows)]
+    let hint = EditHint::new(Some("Hold Alt to edit"));
+    #[cfg(not(windows))]
+    let mut hint = EditHint::new(Some("Hold Alt to edit"));
+    #[cfg(not(windows))]
+    hint.set_width(140);
+    hint
   }
 
   fn step(hint: &mut EditHint, visible: bool, pointer: (i32, i32), now: Instant) -> Option<RECT> {
@@ -265,6 +312,20 @@ mod tests {
     assert_eq!(rect.bottom - rect.top, HEIGHT);
     assert_eq!(rect.left + rect.right, 1920);
     assert!(rect.right - rect.left > 60);
+  }
+
+  #[test]
+  fn at_a_zoom_the_pill_its_gap_and_clearance_keep_their_screen_size() {
+    let top = place(MONITOR, 200, false, 2.0);
+    assert_eq!((top.left, top.right), (760, 1160));
+    assert_eq!(
+      (top.top, top.bottom),
+      (EDGE_GAP * 2, EDGE_GAP * 2 + HEIGHT * 2)
+    );
+    // A pointer just past the unzoomed clearance below the pill still crowds it.
+    let near = (960, top.bottom + CLEARANCE + 10);
+    assert!(!choose_bottom(false, near, 200, MONITOR, &[], 1.0));
+    assert!(choose_bottom(false, near, 200, MONITOR, &[], 2.0));
   }
 
   #[test]
@@ -359,6 +420,7 @@ mod tests {
     assert!(!hint.active());
   }
 
+  #[cfg(windows)]
   #[test]
   fn the_pill_paints_its_panel_and_text() {
     use crate::overlay::gdi::bitmap::ScreenshotBitmap;

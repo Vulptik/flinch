@@ -6,10 +6,11 @@
 //! counts those lines as unexecuted even when the surrounding branch is tested. This
 //! subscriber enables every level and formats each event into a sink, so the code runs.
 
-/// Installed before `main` by the MSVC C runtime, the same mechanism as the `ctor` crate,
-/// so it is in place before the test harness starts any test thread.
+/// Installed before `main` by the MSVC C runtime (`.init_array` on Linux), the same mechanism
+/// as the `ctor` crate, so it is in place before the test harness starts any test thread.
 #[used]
-#[unsafe(link_section = ".CRT$XCU")]
+#[cfg_attr(windows, unsafe(link_section = ".CRT$XCU"))]
+#[cfg_attr(target_os = "linux", unsafe(link_section = ".init_array"))]
 static INSTALL: extern "C" fn() = install;
 
 extern "C" fn install() {

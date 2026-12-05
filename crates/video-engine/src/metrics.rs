@@ -1,6 +1,7 @@
 use crate::{EngineError, Result};
 use serde::{Deserialize, Serialize};
 pub mod resources;
+pub mod timings;
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
 pub struct MediaMilestones {
   pub start_qpc_100ns: Option<u64>,

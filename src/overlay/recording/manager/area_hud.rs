@@ -31,8 +31,8 @@ use crate::overlay::recording_shell::{
   spawn_overlay_thread, start_overlay_timer,
 };
 use crate::overlay::recording_toolbar::{
-  HoverTarget, MicrophoneState, RecordingPhase, TOOLBAR_GAP, TOOLBAR_MARGIN, TimerTextStyle,
-  fitted_metrics, toolbar_hover, toolbar_layout,
+  Click, HoverTarget, RecordingPhase, TOOLBAR_GAP, TOOLBAR_MARGIN, TimerTextStyle, fitted_metrics,
+  toolbar_hover, toolbar_layout,
 };
 
 const HUD_TIMER_ID: usize = 1;
@@ -42,9 +42,7 @@ struct AreaHudMode {
   bitmap: LayeredBitmap,
   win_x: i32,
   win_y: i32,
-  #[allow(dead_code)]
   win_w: i32,
-  #[allow(dead_code)]
   win_h: i32,
   sel_l: i32,
   sel_t: i32,
@@ -135,9 +133,9 @@ fn build_area_hud(
   let sel_b = sel_y2 as i32 - win_y;
 
   let mut shell = RecordingOverlayShell::new(start_time, lang);
-  shell.metrics = fitted_metrics(
+  shell.model.metrics = fitted_metrics(
     &mut shell.chrome,
-    &shell.lang,
+    &shell.model.lang,
     RecordingPhase::Starting,
     std::time::Duration::ZERO,
     TimerTextStyle::Hms,
@@ -253,75 +251,16 @@ impl AreaHudMode {
     client_y: i32,
     redraw: impl FnOnce(&mut RecordingOverlayWindow<Self>),
   ) {
-    match Self::hover_target(window, client_x, client_y) {
-      HoverTarget::Stop => {
-        window.mode.controls.request_stop();
-        destroy_overlay_window(hwnd);
-      },
-      HoverTarget::Pause => {
-        if !window.shell.phase.can_pause() {
-          return;
-        }
-        let paused = !window.shell.is_paused();
-        window.mode.controls.request_pause(paused);
-        window.shell.phase = if paused {
-          RecordingPhase::Pausing
-        } else {
-          RecordingPhase::Resuming
-        };
-        redraw(window);
-      },
-      HoverTarget::Microphone => {
-        let controls = &window.mode.controls;
-        let audible = match window.shell.microphone {
-          Some(MicrophoneState::Audible) => false,
-          Some(MicrophoneState::Muted) => true,
-          Some(MicrophoneState::Lost) | None => return,
-        };
-        if !window.shell.phase.can_pause() || controls.microphone_pending() {
-          return;
-        }
-        controls.request_microphone(audible);
-        if controls.microphone_pending() {
-          // Shown at once; the recorder's answer corrects it if the switch is refused.
-          window.shell.microphone = Some(if audible {
-            MicrophoneState::Audible
-          } else {
-            MicrophoneState::Muted
-          });
-          redraw(window);
-        }
-      },
-      HoverTarget::None | HoverTarget::Drag => {},
+    let target = Self::hover_target(window, client_x, client_y);
+    match window.shell.model.click(&window.mode.controls, target) {
+      Click::Stop => destroy_overlay_window(hwnd),
+      Click::Changed => redraw(window),
+      Click::Nothing => {},
     }
   }
 
   fn sync_controls(window: &mut RecordingOverlayWindow<Self>) {
-    let controls = &window.mode.controls;
-    let now_paused = controls.paused();
-    window.shell.phase = if !controls.ready.load(Ordering::SeqCst) {
-      RecordingPhase::Starting
-    } else if controls.pause_pending.load(Ordering::SeqCst) {
-      if now_paused {
-        RecordingPhase::Resuming
-      } else {
-        RecordingPhase::Pausing
-      }
-    } else if now_paused {
-      RecordingPhase::Paused
-    } else {
-      RecordingPhase::Recording
-    };
-    window.shell.confirmed_elapsed = Some(std::time::Duration::from_millis(
-      controls.elapsed_ms.load(Ordering::SeqCst),
-    ));
-    window
-      .shell
-      .pause_state
-      .sync_from_flag(now_paused, Instant::now());
-    if !controls.microphone_pending() {
-      window.shell.microphone = controls.microphone();
-    }
+    window.shell.model.sync_controls(&window.mode.controls);
   }
 
   fn render_with(

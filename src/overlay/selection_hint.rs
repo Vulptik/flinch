@@ -1,18 +1,31 @@
 //! Brief message near the pointer for a selection that was too small, owned by the selection
 //! window thread. It is chrome only: painted after the scene, so no capture can contain it.
+//!
+//! This module holds the message's timing and placement for every platform; Windows paints it
+//! with GDI here, and the Linux overlay draws it in Slint from what `linux` publishes.
 
 use std::time::{Duration, Instant};
 
+#[cfg(windows)]
 use windows::Win32::Foundation::RECT;
+#[cfg(windows)]
 use windows::Win32::Graphics::Gdi::HDC;
 
+#[cfg(windows)]
 use crate::error::ErrorExt;
+#[cfg(windows)]
 use crate::overlay::chrome::{Renderer, Scene, TextStyle};
 use crate::overlay::motion::Tween;
+#[cfg(windows)]
 use crate::overlay::theme;
+#[cfg(not(windows))]
+use crate::screenshot::annotations::RECT;
+
+#[cfg(not(windows))]
+pub(crate) mod linux;
 
 pub(crate) const HEIGHT: i32 = 38;
-const PADDING_X: i32 = 16;
+pub(crate) const PADDING_X: i32 = 16;
 const POINTER_GAP: i32 = 24;
 const RISE: i32 = 4;
 const HOLD: Duration = Duration::from_millis(1800);
@@ -32,9 +45,15 @@ pub(crate) struct SelectionHint {
   failed: bool,
   expires: Option<Instant>,
   rect: Option<RECT>,
+  /// Frame pixels per screen pixel on the pointer's monitor, for the next placement, and on the
+  /// monitor `rect` was placed on. Always 1 on Windows, where the frame is the screen's pixels;
+  /// a Linux desktop whose outputs differ in scale sets it so the pill keeps one screen size.
+  zoom: f32,
+  placed_zoom: f32,
   fade: Tween,
   frame: Option<Frame>,
   active: bool,
+  #[cfg(windows)]
   chrome: Renderer,
 }
 
@@ -53,9 +72,12 @@ impl SelectionHint {
       failed: false,
       expires: None,
       rect: None,
+      zoom: 1.0,
+      placed_zoom: 1.0,
       fade: Tween::new(0.0, FADE_IN, Instant::now()),
       frame: None,
       active: false,
+      #[cfg(windows)]
       chrome: Renderer::default(),
     }
   }
@@ -65,7 +87,7 @@ impl SelectionHint {
     self.active
   }
 
-  #[cfg(test)]
+  #[cfg(all(test, windows))]
   pub fn frame_rect(&self) -> Option<RECT> {
     self.frame.map(|frame| frame.rect)
   }
@@ -92,19 +114,30 @@ impl SelectionHint {
     if self.text.is_empty() || self.failed {
       return Ok(());
     }
-    let width = match self.width {
-      Some(width) => width,
-      None => {
-        let width = pill_width(&mut self.chrome, self.text)?;
-        self.width = Some(width);
-        width
-      },
+    let Some(width) = self.measured_width()? else {
+      return Ok(());
     };
-    self.rect = Some(place(pointer, width, monitor, avoid));
+    self.rect = Some(place(pointer, width, monitor, avoid, self.zoom));
+    self.placed_zoom = self.zoom;
     self.expires = Some(now + HOLD);
     self.set_shown(true, now, animate);
     self.active = true;
     Ok(())
+  }
+
+  /// The pill's width, measured once.
+  #[cfg(windows)]
+  fn measured_width(&mut self) -> Result<Option<i32>, String> {
+    if self.width.is_none() {
+      self.width = Some(pill_width(&mut self.chrome, self.text)?);
+    }
+    Ok(self.width)
+  }
+
+  /// The Linux overlay window measures the text and hands the width over (`set_width`).
+  #[cfg(not(windows))]
+  fn measured_width(&mut self) -> Result<Option<i32>, String> {
+    Ok(self.width)
   }
 
   pub fn dismiss(&mut self, now: Instant, animate: bool) {
@@ -133,7 +166,8 @@ impl SelectionHint {
       .filter(|_| opacity > 0.0 && !self.failed)
       .map(|rect| {
         let room_below = (window_height - rect.bottom).max(0);
-        let rise = (((1.0 - opacity) * RISE as f32).round() as i32).min(room_below);
+        let rise =
+          (((1.0 - opacity) * RISE as f32 * self.placed_zoom).round() as i32).min(room_below);
         Frame {
           rect: RECT {
             top: rect.top + rise,
@@ -152,6 +186,7 @@ impl SelectionHint {
     ]
   }
 
+  #[cfg(windows)]
   pub fn paint(&mut self, dc: HDC, damage: RECT) -> Result<(), String> {
     let Some(frame) = self.frame else {
       return Ok(());
@@ -168,15 +203,22 @@ impl SelectionHint {
 }
 
 /// Width of a one-line message pill holding `text`.
+#[cfg(windows)]
 pub(crate) fn pill_width(chrome: &mut Renderer, text: &str) -> Result<i32, String> {
   let measured = chrome
     .measure_text(text, TextStyle::LABEL)
     .map_err(|error| error.to_rich_string())?;
-  Ok(measured.ceil() as i32 + PADDING_X * 2)
+  Ok(pill_width_around(measured))
+}
+
+/// Width of a one-line message pill around text `text_width` pixels wide.
+pub(crate) fn pill_width_around(text_width: f32) -> i32 {
+  text_width.ceil() as i32 + PADDING_X * 2
 }
 
 /// Paints a one-line message pill. A translucent frame lands only on fully restored damage, or
 /// it would build up; a fade invalidates the whole pill every tick, so the next frame covers it.
+#[cfg(windows)]
 pub(crate) fn paint_pill(
   chrome: &mut Renderer,
   dc: HDC,
@@ -216,17 +258,28 @@ fn overlaps(a: RECT, b: RECT) -> bool {
   a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom
 }
 
-/// Centered above the pointer, below it when the monitor edge or `avoid` is in the way.
-fn place(pointer: (i32, i32), width: i32, monitor: RECT, avoid: Option<RECT>) -> RECT {
+/// `value` screen pixels in frame pixels at `zoom` (exact at 1).
+pub(crate) fn zoomed(value: i32, zoom: f32) -> i32 {
+  (value as f32 * zoom).round() as i32
+}
+
+/// Centered above the pointer, below it when the monitor edge or `avoid` is in the way. `width`
+/// and the pill's metrics are screen pixels, laid out in frame pixels at `zoom`.
+fn place(pointer: (i32, i32), width: i32, monitor: RECT, avoid: Option<RECT>, zoom: f32) -> RECT {
+  let (width, height, gap) = (
+    zoomed(width, zoom),
+    zoomed(HEIGHT, zoom),
+    zoomed(POINTER_GAP, zoom),
+  );
   let left = (pointer.0 - width / 2).clamp(monitor.left, (monitor.right - width).max(monitor.left));
   let at = |top: i32| RECT {
     left,
     top,
     right: left + width,
-    bottom: top + HEIGHT,
+    bottom: top + height,
   };
-  let above = at(pointer.1 - POINTER_GAP - HEIGHT);
-  let below = at(pointer.1 + POINTER_GAP);
+  let above = at(pointer.1 - gap - height);
+  let below = at(pointer.1 + gap);
   let usable = |rect: RECT| {
     rect.top >= monitor.top
       && rect.bottom <= monitor.bottom
@@ -254,16 +307,16 @@ mod tests {
 
   #[test]
   fn hint_sits_above_the_pointer_and_stays_on_the_monitor() {
-    let rect = place((960, 540), 200, DESKTOP, None);
+    let rect = place((960, 540), 200, DESKTOP, None, 1.0);
     assert_eq!((rect.left, rect.right), (860, 1060));
     assert_eq!(rect.bottom, 540 - POINTER_GAP);
 
-    let top = place((960, 10), 200, DESKTOP, None);
+    let top = place((960, 10), 200, DESKTOP, None, 1.0);
     assert_eq!(top.top, 10 + POINTER_GAP);
 
-    let corner = place((1915, 500), 200, DESKTOP, None);
+    let corner = place((1915, 500), 200, DESKTOP, None, 1.0);
     assert_eq!(corner.right, 1920);
-    let left = place((5, 500), 200, DESKTOP, None);
+    let left = place((5, 500), 200, DESKTOP, None, 1.0);
     assert_eq!(left.left, 0);
   }
 
@@ -275,12 +328,22 @@ mod tests {
       right: 1100,
       bottom: 520,
     };
-    let rect = place((960, 540), 200, DESKTOP, Some(lens));
+    let rect = place((960, 540), 200, DESKTOP, Some(lens), 1.0);
     assert_eq!(rect.top, 540 + POINTER_GAP);
+  }
+
+  #[test]
+  fn at_a_zoom_the_pill_and_its_gap_keep_their_screen_size() {
+    let rect = place((960, 540), 200, DESKTOP, None, 2.0);
+    assert_eq!((rect.left, rect.right), (760, 1160));
+    assert_eq!(rect.bottom - rect.top, HEIGHT * 2);
+    assert_eq!(rect.bottom, 540 - POINTER_GAP * 2);
   }
 
   fn shown(animate: bool, now: Instant) -> SelectionHint {
     let mut hint = SelectionHint::new("Too small");
+    #[cfg(not(windows))]
+    hint.set_width(120);
     hint
       .show((960, 540), DESKTOP, None, now, animate)
       .expect("text measures");
@@ -362,6 +425,7 @@ mod tests {
     assert!(!hint.active());
   }
 
+  #[cfg(windows)]
   #[test]
   fn hint_paints_text_on_the_panel_without_building_up_while_fading() {
     use crate::overlay::gdi::bitmap::ScreenshotBitmap;

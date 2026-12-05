@@ -100,7 +100,7 @@ impl RecordingCoordinator {
       return;
     }
 
-    let options = crate::overlay::selection_host::SelectionOptions::for_app(&app);
+    let options = crate::overlay::SelectionOptions::for_app(&app);
     Self::select_area_with(
       app,
       crate::recording_visibility::ensure_recording_visibility_policy,
@@ -273,7 +273,7 @@ impl RecordingCoordinator {
     }
 
     let window_rect = {
-      use crate::video::capture::windows::{get_foreground_window_handle, get_window_rect};
+      use crate::video::capture::platform::{get_foreground_window_handle, get_window_rect};
       get_foreground_window_handle().and_then(get_window_rect)
     };
 

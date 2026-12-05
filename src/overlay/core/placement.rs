@@ -13,7 +13,7 @@ pub fn place_toolbar_near_selection(
   margin: i32,
   overlay_size: (i32, i32),
 ) -> (i32, i32) {
-  let (sel_l, sel_t, sel_r, sel_b) = selection;
+  let (_, sel_t, sel_r, _) = selection;
   let (toolbar_w, toolbar_h) = toolbar_size;
   let (overlay_w, overlay_h) = overlay_size;
 
@@ -28,11 +28,32 @@ pub fn place_toolbar_near_selection(
     })
     .unwrap_or((0, 0, overlay_w, overlay_h));
 
+  toolbar_spot_outside(monitor, selection, toolbar_size, gap).unwrap_or_else(|| {
+    let max_left = (monitor.2 - toolbar_w).max(monitor.0);
+    let max_top = (monitor.3 - toolbar_h).max(monitor.1);
+    (
+      (sel_r - toolbar_w - margin).clamp(monitor.0, max_left),
+      (sel_t + margin).clamp(monitor.1, max_top),
+    )
+  })
+}
+
+/// The first spot outside `selection` where the toolbar fits inside `bounds` (left, top, right,
+/// bottom), in the order the toolbar prefers: under or over the right edge, then the left edge,
+/// then beside the bottom.
+pub fn toolbar_spot_outside(
+  bounds: (i32, i32, i32, i32),
+  selection: (i32, i32, i32, i32),
+  toolbar_size: (i32, i32),
+  gap: i32,
+) -> Option<(i32, i32)> {
+  let (sel_l, sel_t, sel_r, sel_b) = selection;
+  let (toolbar_w, toolbar_h) = toolbar_size;
   let try_pos = |left: i32, top: i32| -> Option<(i32, i32)> {
-    if left >= monitor.0
-      && top >= monitor.1
-      && left + toolbar_w <= monitor.2
-      && top + toolbar_h <= monitor.3
+    if left >= bounds.0
+      && top >= bounds.1
+      && left + toolbar_w <= bounds.2
+      && top + toolbar_h <= bounds.3
     {
       Some((left, top))
     } else {
@@ -46,14 +67,6 @@ pub fn place_toolbar_near_selection(
     .or_else(|| try_pos(sel_l, sel_t - gap - toolbar_h))
     .or_else(|| try_pos(sel_r + gap, sel_b - toolbar_h))
     .or_else(|| try_pos(sel_l - gap - toolbar_w, sel_b - toolbar_h))
-    .unwrap_or_else(|| {
-      let max_left = (monitor.2 - toolbar_w).max(monitor.0);
-      let max_top = (monitor.3 - toolbar_h).max(monitor.1);
-      (
-        (sel_r - toolbar_w - margin).clamp(monitor.0, max_left),
-        (sel_t + margin).clamp(monitor.1, max_top),
-      )
-    })
 }
 
 fn pick_monitor_for_selection(

@@ -1,10 +1,14 @@
 // GIF overlay module — independent overlay for GIF recording with area selection
 
 mod commands;
+#[cfg(windows)]
 pub mod manager;
+mod session;
 
+#[cfg(windows)]
 use anyhow::Result;
 use std::path::PathBuf;
+#[cfg(windows)]
 use std::sync::Arc;
 
 pub use commands::GifRecordingConfig;
@@ -23,6 +27,7 @@ pub struct GifResult {
 }
 
 /// Show the GIF selection overlay, then record. Blocks until complete or cancelled.
+#[cfg(windows)]
 pub async fn show_gif_selection(
   width: u32,
   height: u32,
@@ -40,14 +45,25 @@ pub async fn show_gif_selection(
 
 /// Stop the current GIF recording (if any is active).
 /// Fire-and-forget — the result comes via the original response channel.
+#[cfg(windows)]
 pub fn stop_gif_recording() {
   manager::stop_gif_recording_external();
 }
 
+#[cfg(windows)]
 pub fn pause_gif_recording() {
   manager::pause_gif_recording_external();
 }
 
+#[cfg(windows)]
 pub fn resume_gif_recording() {
   manager::resume_gif_recording_external();
 }
+
+/// Linux: the area picker, then recording controlled from the tray, the notice and the shortcut.
+#[cfg(not(windows))]
+mod linux;
+#[cfg(not(windows))]
+pub use linux::{
+  pause_gif_recording, resume_gif_recording, show_gif_selection, stop_gif_recording,
+};

@@ -182,9 +182,11 @@ mod quiet_tests {
   }
 }
 
+/// Linux compositors expose no frame attributes for borderless windows; the window keeps the
+/// look its Slint content draws.
 #[cfg(not(windows))]
 pub fn configure_chrome(
   _: &slint::winit_030::winit::window::Window,
 ) -> Result<(), Box<dyn std::error::Error>> {
-  Err("Flinch window chrome requires Windows".into())
+  Ok(())
 }

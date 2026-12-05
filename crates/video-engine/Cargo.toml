@@ -10,6 +10,8 @@ serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 # GIF writing (MIT/Apache, already in the app tree through image).
 gif = "0.14.2"
+
+[target.'cfg(windows)'.dependencies]
 windows-core = "0.62.2"
 windows = { version = "0.62.2", features = [
   "Foundation", "Graphics_Capture", "Graphics_DirectX", "Graphics_DirectX_Direct3D11",
@@ -30,8 +32,25 @@ windows = { version = "0.62.2", features = [
   "Win32_UI_HiDpi", "Win32_UI_Input_KeyboardAndMouse",
 ] }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2.191"
+# PipeWire screen capture; links the system libpipewire (LGPL, dynamic).
+pipewire = "0.10.1"
+# AAC-LC for recordings with audio (Apache-2.0, pure Rust, no dependencies). Pinned: the
+# encoder's output is what every recording carries.
+rusty_aac = "=2.3.0"
+# Pure-Rust H.264 decoder (BSD-2) for GIF from a finished recording. Pinned: a decoder reads
+# untrusted bytes, so updates go through the golden test. No default features: its default
+# `global-alloc` installs a global allocator, which the app already chooses.
+rusty_h264-decoder = { version = "=0.17.4", default-features = false, features = ["std", "asm"] }
+
 [dev-dependencies]
 tempfile = "3.27"
+
+# The portal test asks the desktop for a screen stream, as the app does.
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+ashpd = { version = "0.14.3", default-features = false, features = ["tokio", "screencast"] }
+tokio = { version = "1", features = ["rt", "macros"] }
 
 [build-dependencies]
 cc = "1.2"

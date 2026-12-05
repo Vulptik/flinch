@@ -38,6 +38,10 @@ pub async fn set_enabled(app: &crate::app::context::AppHandle, enable: bool) -> 
   #[cfg(not(feature = "msix"))]
   {
     let blocked = crate::i18n::autostart_blocked(&crate::i18n::get_lang(app));
+    #[cfg(not(windows))]
+    if crate::app::desktop_entry::sandboxed() {
+      return request_background(enable, blocked).await;
+    }
     tokio::task::spawn_blocking(move || set_unpacked_startup(enable, blocked)).await??;
     Ok(())
   }
@@ -73,7 +77,7 @@ pub async fn set_enabled(app: &crate::app::context::AppHandle, enable: bool) -> 
   }
 }
 
-#[cfg(not(feature = "msix"))]
+#[cfg(all(windows, not(feature = "msix")))]
 fn set_unpacked_startup(enable: bool, blocked: &str) -> anyhow::Result<()> {
   use winreg::{
     RegKey,
@@ -128,7 +132,97 @@ fn set_unpacked_startup(enable: bool, blocked: &str) -> anyhow::Result<()> {
   Ok(())
 }
 
-#[cfg(not(feature = "msix"))]
+/// Inside Flatpak the app cannot write the host's autostart folder: the Background portal
+/// writes the entry, which runs the sandboxed app with `--background`. The desktop may ask the
+/// user first, so the wait is bounded generously.
+#[cfg(not(windows))]
+async fn request_background(enable: bool, blocked: &str) -> anyhow::Result<()> {
+  use ashpd::desktop::background::Background;
+  let request = Background::request()
+    .auto_start(enable)
+    .command(["flinch", crate::app::instance::BACKGROUND_SWITCH])
+    .dbus_activatable(false);
+  let answer = tokio::time::timeout(std::time::Duration::from_secs(60), async {
+    request.send().await?.response()
+  })
+  .await
+  .map_err(|_| anyhow::anyhow!("The Background portal did not answer"))?;
+  match answer {
+    Ok(background) if background.auto_start() == enable => Ok(()),
+    Ok(_) | Err(ashpd::Error::Response(_)) => Err(anyhow::anyhow!("{blocked}")),
+    Err(error) => Err(error.into()),
+  }
+}
+
+/// Linux: an XDG autostart entry in the user's config directory. Removing a missing entry is
+/// already the requested state.
+#[cfg(not(windows))]
+fn set_unpacked_startup(enable: bool, _blocked: &str) -> anyhow::Result<()> {
+  use anyhow::Context;
+  let directory = dirs::config_dir()
+    .context("No user config directory for the autostart entry")?
+    .join("autostart");
+  let entry = directory.join("flinch.desktop");
+  if !enable {
+    return match std::fs::remove_file(&entry) {
+      Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+        Err(error).with_context(|| format!("Remove {}", entry.display()))
+      },
+      _ => Ok(()),
+    };
+  }
+  let executable = std::env::current_exe().context("Locate the Flinch executable")?;
+  let exec = desktop_exec(&executable)?;
+  std::fs::create_dir_all(&directory).with_context(|| format!("Create {}", directory.display()))?;
+  std::fs::write(
+    &entry,
+    format!(
+      "[Desktop Entry]\nType=Application\nName=Flinch\nExec={exec} {}\nIcon={}\nTerminal=false\nX-GNOME-Autostart-enabled=true\n",
+      crate::app::instance::BACKGROUND_SWITCH,
+      crate::app::desktop_entry::APP_ID
+    ),
+  )
+  .with_context(|| format!("Write {}", entry.display()))
+}
+
+/// Quote an absolute path for a desktop entry's `Exec` key, escaping the characters the
+/// Desktop Entry specification reserves inside quotes.
+#[cfg(not(windows))]
+pub(crate) fn desktop_exec(executable: &std::path::Path) -> anyhow::Result<String> {
+  let path = executable
+    .to_str()
+    .ok_or_else(|| anyhow::anyhow!("Startup executable path is not valid Unicode"))?;
+  anyhow::ensure!(
+    executable.is_absolute() && !path.contains(['\0', '\r', '\n']),
+    "Startup executable path is invalid"
+  );
+  let mut quoted = String::with_capacity(path.len() + 2);
+  quoted.push('"');
+  for character in path.chars() {
+    if matches!(character, '"' | '`' | '$' | '\\') {
+      quoted.push('\\');
+    }
+    quoted.push(character);
+  }
+  quoted.push('"');
+  Ok(quoted)
+}
+
+#[cfg(all(test, not(windows)))]
+mod linux_tests {
+  use super::*;
+  #[test]
+  fn desktop_exec_quotes_reserved_characters_and_rejects_bad_paths() {
+    assert_eq!(
+      desktop_exec(std::path::Path::new("/opt/My $App/flinch")).expect("absolute path"),
+      r#""/opt/My \$App/flinch""#
+    );
+    assert!(desktop_exec(std::path::Path::new("relative/flinch")).is_err());
+    assert!(desktop_exec(std::path::Path::new("/opt/flinch\n--other")).is_err());
+  }
+}
+
+#[cfg(all(windows, not(feature = "msix")))]
 fn startup_command(executable: &std::path::Path) -> anyhow::Result<String> {
   let path = executable
     .to_str()
@@ -140,7 +234,7 @@ fn startup_command(executable: &std::path::Path) -> anyhow::Result<String> {
   Ok(format!("\"{path}\""))
 }
 
-#[cfg(all(test, not(feature = "msix")))]
+#[cfg(all(test, windows, not(feature = "msix")))]
 mod unpacked_tests {
   use super::*;
   #[test]

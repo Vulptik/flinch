@@ -7,6 +7,9 @@ use flinch_settings::edit::PreferenceEdit;
 pub use flinch_settings::model::Section;
 use flinch_settings::model::SettingsSnapshot;
 
+#[cfg(all(feature = "native-settings", not(windows)))]
+#[path = "chrome_linux.rs"]
+pub(crate) mod chrome;
 pub(crate) mod config_actions;
 pub(crate) mod config_service;
 #[cfg(feature = "native-settings")]
@@ -19,6 +22,8 @@ pub(crate) mod native_keys;
 pub(crate) mod native_probe;
 #[cfg(feature = "native-settings")]
 mod placement;
+#[cfg(feature = "native-settings")]
+pub(crate) mod recent_window;
 #[cfg(feature = "native-settings")]
 pub(crate) mod shortcut_capture;
 #[cfg(feature = "native-settings")]
@@ -51,6 +56,43 @@ pub(crate) fn template_draft_previews_at(
       &crate::capture_subfolder::SubfolderContext { now },
     ),
   )
+}
+
+/// The hotkey a Settings shortcut row edits.
+fn shortcut_type(
+  action: flinch_settings::edit::ShortcutAction,
+) -> crate::shortcuts::state::ShortcutType {
+  use crate::shortcuts::state::ShortcutType;
+  use flinch_settings::edit::ShortcutAction;
+  match action {
+    ShortcutAction::ScreenshotArea => ShortcutType::ScreenshotArea,
+    ShortcutAction::ScreenshotFullscreen => ShortcutType::ScreenshotFullscreen,
+    ShortcutAction::ScreenshotWindow => ShortcutType::ScreenshotActiveWindow,
+    ShortcutAction::ScreenshotEdit => ShortcutType::ScreenshotEdit,
+    ShortcutAction::CopyText => ShortcutType::CopyText,
+    ShortcutAction::PickColor => ShortcutType::PickColor,
+    ShortcutAction::LastRegion => ShortcutType::LastRegion,
+    ShortcutAction::Gif => ShortcutType::Gif,
+    ShortcutAction::VideoArea => ShortcutType::RecordArea,
+    ShortcutAction::VideoFullscreen => ShortcutType::RecordFullscreen,
+    ShortcutAction::VideoWindow => ShortcutType::RecordActiveWindow,
+  }
+}
+
+/// Whether `value` is the combination the row's hotkey already has.
+pub(crate) fn is_saved_shortcut(
+  config: &Config,
+  action: flinch_settings::edit::ShortcutAction,
+  value: &str,
+) -> bool {
+  use crate::shortcuts::registry::{canonicalize_shortcut, shortcut_value};
+  let parse = |value: &str| {
+    canonicalize_shortcut(value)
+      .parse::<crate::app::hotkeys::Shortcut>()
+      .ok()
+  };
+  let saved = shortcut_value(config, shortcut_type(action));
+  matches!((parse(value), parse(saved)), (Some(value), Some(saved)) if value == saved)
 }
 
 /// Apply one edit to the latest authoritative configuration. Never reconstruct
@@ -124,19 +166,7 @@ impl TryFrom<(Config, PreferenceEdit)> for Config {
             .parse()
             .map_err(|error| anyhow::anyhow!("Invalid shortcut: {error}"))?;
           use crate::shortcuts::state::ShortcutType;
-          let edited_type = match action {
-            ShortcutAction::ScreenshotArea => ShortcutType::ScreenshotArea,
-            ShortcutAction::ScreenshotFullscreen => ShortcutType::ScreenshotFullscreen,
-            ShortcutAction::ScreenshotWindow => ShortcutType::ScreenshotActiveWindow,
-            ShortcutAction::ScreenshotEdit => ShortcutType::ScreenshotEdit,
-            ShortcutAction::CopyText => ShortcutType::CopyText,
-            ShortcutAction::PickColor => ShortcutType::PickColor,
-            ShortcutAction::LastRegion => ShortcutType::LastRegion,
-            ShortcutAction::Gif => ShortcutType::Gif,
-            ShortcutAction::VideoArea => ShortcutType::RecordArea,
-            ShortcutAction::VideoFullscreen => ShortcutType::RecordFullscreen,
-            ShortcutAction::VideoWindow => ShortcutType::RecordActiveWindow,
-          };
+          let edited_type = shortcut_type(action);
           for definition in crate::shortcuts::registry::shortcut_definitions() {
             if definition.shortcut_type != edited_type {
               let other = crate::shortcuts::registry::canonicalize_shortcut(
@@ -258,6 +288,33 @@ impl From<&Config> for SettingsSnapshot {
 #[cfg(test)]
 mod tests {
   #[test]
+  fn only_the_row_s_own_saved_combination_counts_as_unchanged() {
+    use flinch_settings::edit::ShortcutAction;
+    let config = crate::config::Config {
+      screenshot_area_shortcut: "Ctrl+Shift+ArrowUp".into(),
+      gif_shortcut: String::new(),
+      ..Default::default()
+    };
+    let area = ShortcutAction::ScreenshotArea;
+    assert!(super::is_saved_shortcut(
+      &config,
+      area,
+      "ctrl + shift + arrowup"
+    ));
+    assert!(!super::is_saved_shortcut(
+      &config,
+      area,
+      "Ctrl+Shift+ArrowDown"
+    ));
+    assert!(!super::is_saved_shortcut(
+      &config,
+      ShortcutAction::Gif,
+      "Ctrl+Shift+ArrowUp"
+    ));
+    assert!(!super::is_saved_shortcut(&config, ShortcutAction::Gif, ""));
+  }
+
+  #[test]
   fn template_edits_preserve_the_frozen_preview_timestamp() {
     let frozen = chrono::Local::now();
     let template = "%DATETIME%_%TIMESTAMP%";
@@ -346,6 +403,7 @@ mod tests {
   }
 
   #[test]
+  #[cfg_attr(not(windows), ignore = "Windows path fixture")]
   fn save_folder_edits_apply_to_their_own_target_and_reset_to_the_built_in_folder() {
     use flinch_settings::edit::FolderTarget;
     let config = Config::try_from((

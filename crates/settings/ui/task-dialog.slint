@@ -1,0 +1,111 @@
+import { Copy } from "copy.slint";
+import { Typography, Interaction, Icon, ClickSurface, SmallButton, ErrorStyle } from "widgets.slint";
+import { Palette } from "std-widgets.slint";
+
+export struct TaskDialogButtonData { id: int, label: string, primary: bool }
+
+// A message the app must answer before going on (Linux): a warning or a question with its
+// buttons, and an optional "don't show again" box. Escape and the close button dismiss it.
+export component TaskDialogWindow inherits Window {
+    init => { Palette.color-scheme = ColorScheme.dark; Interaction.editable = true; }
+    icon: @image-url("assets/logo.svg");
+    out property <length> fixed-width: 460px;
+    // A transparent margin for the rounded corners and shadow on Wayland, as in Settings.
+    in property <length> chrome-inset: 0px;
+    private property <length> outer-width: root.fixed-width + 2 * root.chrome-inset;
+    preferred-width: root.outer-width; min-width: root.outer-width; max-width: root.outer-width;
+    // Wrapped text is as tall as the fixed width makes it; the window follows its content.
+    min-height: content.preferred-height + 2 * root.chrome-inset;
+    preferred-height: content.preferred-height + 2 * root.chrome-inset;
+    no-frame: true; resize-border-width: 0px;
+    background: root.chrome-inset > 0 ? transparent : #1c1c1f;
+    default-font-family: Typography.text-family; default-font-size: 14px;
+    in property <string> window-title;
+    title: root.window-title;
+    in property <string> heading;
+    in property <string> body;
+    in property <bool> warning;
+    in property <[TaskDialogButtonData]> buttons;
+    in property <string> verification;
+    in-out property <bool> verified;
+    callback chosen(int);
+    callback dismissed;
+
+    Rectangle {
+        x: root.chrome-inset; y: root.chrome-inset;
+        width: root.fixed-width; height: content.preferred-height;
+        background: #1c1c1f;
+        border-radius: root.chrome-inset > 0 ? 12px : 0px;
+        clip: root.chrome-inset > 0;
+        drop-shadow-blur: root.chrome-inset > 0 ? 18px : 0px;
+        drop-shadow-offset-y: root.chrome-inset > 0 ? 4px : 0px;
+        drop-shadow-color: root.chrome-inset > 0 ? #00000080 : transparent;
+        FocusScope {
+            key-pressed(event) => {
+                if event.text == Key.Escape { root.dismissed(); return accept; }
+                return reject;
+            }
+            content := VerticalLayout {
+                padding: 8px; padding-bottom: 16px; spacing: 12px;
+                HorizontalLayout {
+                    height: 34px; spacing: 8px;
+                    WindowMoveArea {
+                        horizontal-stretch: 1;
+                        Image { source: @image-url("assets/logo.svg"); x: 4px; y: 3px; width: 28px; height: 28px; image-fit: contain; }
+                        Text { x: 40px; height: parent.height; text: root.title; color: #f1f1f2; font-family: Typography.display-family; font-size: 14px; font-weight: 600; vertical-alignment: center; }
+                    }
+                    close-button := ClickSurface {
+                        width: 34px; height: 34px; border-radius: 8px;
+                        accessible-label: Copy.native_settings_close;
+                        background: self.hovered ? #ffffff21 : transparent;
+                        activated => { root.dismissed(); }
+                        Icon { x: 10px; y: 10px; source: @image-url("assets/x.svg"); width: 14px; height: 14px; colorize: close-button.hovered ? #f1f1f2 : #a8a8ae; }
+                    }
+                }
+                HorizontalLayout {
+                    padding-left: 12px; padding-right: 12px; spacing: 12px;
+                    if root.warning: VerticalLayout {
+                        alignment: start;
+                        // A warning triangle with its mark, drawn so no icon file is needed.
+                        Path {
+                            width: 22px; height: 20px;
+                            viewbox-width: 22; viewbox-height: 20;
+                            stroke: ErrorStyle.color; stroke-width: 1.8px;
+                            commands: "M 11 1.5 L 20.5 18.5 L 1.5 18.5 Z M 11 7.5 L 11 12.5 M 11 15 L 11 15.6";
+                        }
+                    }
+                    VerticalLayout {
+                        spacing: 8px;
+                        Text { text: root.heading; color: #f1f1f2; font-size: 15px; font-weight: 600; wrap: word-wrap; }
+                        if root.body != "": Text { text: root.body; color: #c4c4ca; font-size: 14px; wrap: word-wrap; }
+                        if root.verification != "": check := ClickSurface {
+                            height: 28px; border-radius: 6px;
+                            accessible-role: checkbox;
+                            accessible-checked: root.verified;
+                            accessible-label: root.verification;
+                            activated => { root.verified = !root.verified; }
+                            HorizontalLayout {
+                                spacing: 8px; alignment: start;
+                                Rectangle {
+                                    y: (parent.height - self.height) / 2;
+                                    width: 16px; height: 16px; border-radius: 4px;
+                                    background: root.verified ? #d92f2f : transparent;
+                                    border-width: 1px; border-color: root.verified ? #ef4b4b : check.hovered ? #8a8a92 : #5c5c64;
+                                    if root.verified: Icon { x: 2px; y: 2px; width: 12px; height: 12px; source: @image-url("assets/check.svg"); colorize: #ffffff; }
+                                }
+                                Text { text: root.verification; color: #c4c4ca; font-size: 13px; vertical-alignment: center; }
+                            }
+                        }
+                    }
+                }
+                HorizontalLayout {
+                    padding-left: 12px; padding-right: 12px; spacing: 8px; alignment: end;
+                    for button in root.buttons: SmallButton {
+                        label: button.label; primary: button.primary;
+                        activated => { root.chosen(button.id); }
+                    }
+                }
+            }
+        }
+    }
+}

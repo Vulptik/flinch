@@ -45,6 +45,7 @@ fn script_picker(export: bool, path: Option<PathBuf>) -> anyhow::Result<()> {
   *picker = Some((export, path));
   Ok(())
 }
+#[cfg(windows)]
 pub(super) fn update_manifest() -> Vec<u8> {
   MANIFEST_READS.fetch_add(1, Ordering::Relaxed);
   br#"{"version":"9.0.0"}"#.to_vec()

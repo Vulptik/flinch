@@ -1,0 +1,89 @@
+//! The Linux worker process: the shared request loop serving sessions from the screen stream its
+//! host handed over, or from the synthetic source.
+use super::session::{PreparedSession, Source};
+use super::supervisor::INHERITED_FD;
+use crate::{EngineError, ErrorKind, Result};
+use std::os::fd::{FromRawFd, OwnedFd};
+
+/// Followed by the stream's PipeWire node; the connection is file descriptor 3.
+pub const PIPEWIRE_NODE_ARGUMENT: &str = "--pipewire-node";
+/// Records the synthetic source instead of a screen stream.
+pub const SYNTHETIC_ARGUMENT: &str = "--synthetic";
+
+/// Runs a worker with the arguments after the app's worker switch.
+pub fn worker(arguments: &[String]) -> Result<()> {
+  let mut source = Some(source(arguments)?);
+  crate::worker::serve::<super::media::Software, ()>(
+    None,
+    || Ok(()),
+    move |spec, interrupts, watchdog| {
+      // One screen stream serves one recording; the host launches a worker per recording.
+      let source = source.take().ok_or_else(|| {
+        EngineError::new(
+          ErrorKind::InvalidState,
+          "prepare",
+          "This worker's screen stream was already used",
+        )
+      })?;
+      PreparedSession::prepare(spec, source, interrupts, watchdog)
+    },
+  )
+}
+
+fn source(arguments: &[String]) -> Result<Source> {
+  match arguments {
+    [flag] if flag == SYNTHETIC_ARGUMENT => Ok(Source::Synthetic),
+    [flag, node] if flag == PIPEWIRE_NODE_ARGUMENT => {
+      let node = node
+        .parse()
+        .map_err(|_| EngineError::protocol("Invalid PipeWire node"))?;
+      Ok(Source::ScreenCast {
+        remote: inherited()?,
+        node,
+      })
+    },
+    _ => Err(EngineError::protocol(
+      "The Linux worker needs a screen stream or the synthetic source",
+    )),
+  }
+}
+
+/// Takes ownership of the inherited connection after checking it is an open socket.
+fn inherited() -> Result<OwnedFd> {
+  // SAFETY: fstat writes into a zeroed stat that is not retained.
+  let mut status: libc::stat = unsafe { std::mem::zeroed() };
+  // SAFETY: fstat only reads the descriptor table entry.
+  if unsafe { libc::fstat(INHERITED_FD, &mut status) } != 0
+    || status.st_mode & libc::S_IFMT != libc::S_IFSOCK
+  {
+    return Err(EngineError::new(
+      ErrorKind::Capability,
+      "PipeWire connection",
+      "The worker was not given the screen stream's connection",
+    ));
+  }
+  // SAFETY: descriptor 3 is open, a socket, and owned by nothing else in this process: the host
+  // placed it there for the worker alone.
+  Ok(unsafe { OwnedFd::from_raw_fd(INHERITED_FD) })
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  #[test]
+  fn worker_arguments_name_one_source() {
+    assert!(matches!(
+      source(&[SYNTHETIC_ARGUMENT.into()]),
+      Ok(Source::Synthetic)
+    ));
+    for arguments in [
+      vec![],
+      vec![PIPEWIRE_NODE_ARGUMENT.to_owned()],
+      vec![PIPEWIRE_NODE_ARGUMENT.to_owned(), "node".to_owned()],
+      vec!["--other".to_owned()],
+    ] {
+      assert!(source(&arguments).is_err(), "{arguments:?}");
+    }
+  }
+}

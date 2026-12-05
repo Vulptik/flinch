@@ -29,7 +29,11 @@ pub mod settings;
 pub mod shortcuts;
 pub mod state;
 pub(crate) mod thumbnails;
+#[cfg(not(windows))]
+pub(crate) mod unsupported;
 pub mod video;
+#[cfg(not(windows))]
+pub(crate) mod wayland_shm;
 
 // Re-export internal modules needed for testing
 pub(crate) mod app;
@@ -40,6 +44,12 @@ mod test_tracing;
 
 /// Start the native application and its owned worker runtime.
 pub fn run() -> anyhow::Result<()> {
+  // A desktop shortcut or desktop action launches Flinch again; the running instance takes the
+  // request before this launch opens logs or connects to the display.
+  #[cfg(not(windows))]
+  if app::instance::forward(probe_profile::identity_suffix()) {
+    return Ok(());
+  }
   if let Err(error) = logging::init_logging() {
     eprintln!("Logging initialization failed: {error}");
   }

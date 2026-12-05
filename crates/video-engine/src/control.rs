@@ -32,7 +32,7 @@ impl Interrupts {
   pub fn pending(&self) -> bool {
     self.stop.load(Ordering::Acquire) || self.abort.load(Ordering::Acquire)
   }
-  #[cfg(test)]
+  #[cfg(all(test, windows))]
   pub(crate) fn abort_for_test(&self) {
     self.abort.store(true, Ordering::Release);
   }

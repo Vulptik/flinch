@@ -28,6 +28,9 @@ pub struct Services {
   test_config_path: Mutex<Option<PathBuf>>,
   pub config: ConfigState,
   pub clipboard: Option<ClipboardState>,
+  /// Arboard found no clipboard at startup, so `wl-copy` stands in (Flatpak on GNOME).
+  #[cfg(not(windows))]
+  wl_copy_fallback: bool,
   pub recorder: VideoRecorderState,
   pub language: LanguageState,
   pub shortcuts: crate::shortcuts::ShortcutStateHolder,
@@ -90,6 +93,8 @@ impl AppHandle {
       language: LanguageState(Mutex::new(config.language.clone())),
       config: ConfigState::new(config),
       clipboard: None,
+      #[cfg(not(windows))]
+      wl_copy_fallback: false,
       recorder: VideoRecorderState::new(crate::video::controller::VideoRecorder::new(video_config)),
       shortcuts: crate::shortcuts::ShortcutStateHolder::new(),
       notifications: crate::overlay::notification::NotificationManager::isolated(),
@@ -141,6 +146,9 @@ impl AppHandle {
         None
       },
     };
+    // Inside Flatpak on GNOME arboard has no clipboard; `wl-copy` stands in.
+    #[cfg(not(windows))]
+    let wl_copy_fallback = clipboard.is_none();
     Self(Arc::new(Services {
       #[cfg(test)]
       test_hotkeys: None,
@@ -149,6 +157,8 @@ impl AppHandle {
       language: LanguageState(Mutex::new(config.language.clone())),
       config: ConfigState::new(config),
       clipboard,
+      #[cfg(not(windows))]
+      wl_copy_fallback,
       recorder: VideoRecorderState::new(crate::video::controller::VideoRecorder::new(video_config)),
       shortcuts: crate::shortcuts::ShortcutStateHolder::new(),
       notifications: crate::overlay::notification::NotificationManager::new(),
@@ -167,6 +177,10 @@ impl AppHandle {
   }
   pub fn resources(&self) -> &std::path::Path {
     &self.0.resources
+  }
+  #[cfg(not(windows))]
+  pub(crate) fn wl_copy_fallback(&self) -> bool {
+    self.0.wl_copy_fallback
   }
   pub fn run_on_main_thread(&self, task: impl FnOnce() + Send + 'static) -> Result<(), String> {
     flinch_settings::slint::invoke_from_event_loop(task).map_err(|error| error.to_string())

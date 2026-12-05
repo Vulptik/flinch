@@ -210,15 +210,13 @@ fn fixture_with_size(
   let factory = unsafe { CreateDXGIFactory1() }.unwrap();
   let capture = DxgiCapture {
     inner: Some(DxgiCaptureInner {
-      factory,
+      _factory: factory,
       device,
       context: context.unwrap(),
       duplication,
       staging: None,
       width,
       height,
-      monitor_x: 0,
-      monitor_y: 0,
       cached_bgra: Vec::new(),
       cache_valid: AtomicBool::new(false),
     }),
@@ -243,7 +241,7 @@ fn aligned_staging_rows_preserve_every_pixel_in_warmup_screenshots_and_video() {
       let old = capture.inner.take().unwrap();
       capture.inner = Some(
         build_dxgi_pipeline(
-          old.factory,
+          old._factory,
           old.device,
           old.context,
           (0, 0, width, 2),
@@ -291,7 +289,7 @@ fn initialization_warmup_validates_frames_and_releases_every_acquisition() {
     let (mut capture, script) = fixture(events, [10, 20, 30, 255]);
     let old = capture.inner.take().unwrap();
     let inner = build_dxgi_pipeline(
-      old.factory,
+      old._factory,
       old.device,
       old.context,
       (-30, 17, 3, 2),
@@ -299,10 +297,7 @@ fn initialization_warmup_validates_frames_and_releases_every_acquisition() {
       |_| Ok(old.duplication),
     )
     .unwrap();
-    assert_eq!(
-      (inner.monitor_x, inner.monitor_y, inner.width, inner.height),
-      (-30, 17, 3, 2)
-    );
+    assert_eq!((inner.width, inner.height), (3, 2));
     assert_eq!(inner.cache_valid.load(Ordering::Acquire), expected);
     assert!(inner.staging.is_some());
     if expected {
@@ -323,7 +318,7 @@ fn initialization_warmup_validates_frames_and_releases_every_acquisition() {
     let (mut capture, script) = fixture(vec![], [0; 4]);
     let old = capture.inner.take().unwrap();
     let error = build_dxgi_pipeline(
-      old.factory,
+      old._factory,
       old.device,
       old.context,
       (0, 0, 3, 2),
@@ -374,7 +369,7 @@ fn software_texture_capture_packs_rows_reuses_cache_and_recreates_trimmed_stagin
       .iter()
       .all(|&timeout| timeout <= 100)
   );
-  capture.shutdown();
+  capture.recreate_if_needed();
   assert!(capture.inner.is_none());
 }
 

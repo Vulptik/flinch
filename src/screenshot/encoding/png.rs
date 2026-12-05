@@ -212,7 +212,6 @@ pub fn encode_png_limited(
 }
 
 /// Encode RGBA buffer to PNG with default compression.
-#[allow(dead_code)]
 #[inline]
 pub fn encode_png_default<W: Write>(rgba: &[u8], width: u32, height: u32, writer: W) -> Result<()> {
   encode_png(rgba, width, height, writer, PngCompression::Default)

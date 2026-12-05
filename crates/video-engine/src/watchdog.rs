@@ -203,9 +203,11 @@ impl Watchdog {
       deadline,
     })
   }
+  #[cfg(windows)]
   pub fn pending_output(&self) -> Result<()> {
     self.pending_at(self.now()?)
   }
+  #[cfg(any(windows, test))]
   fn pending_at(&self, now: u64) -> Result<()> {
     let deadline = Self::deadline(now, crate::limits::ENCODER_STALL_TIMEOUT)?;
     // Accepting another input must not extend the deadline of the existing backlog.
@@ -217,6 +219,7 @@ impl Watchdog {
     );
     Ok(())
   }
+  #[cfg(any(windows, test))]
   pub fn output_progress(&self, pending: bool) -> Result<()> {
     let now = self.now()?;
     let previous = self.deadlines[Stage::EncoderOutput as usize].load(Ordering::Acquire);

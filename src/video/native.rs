@@ -174,6 +174,12 @@ pub fn gif_options() -> GifOptions {
   }
 }
 
+#[cfg(not(windows))]
+pub use flinch_video_engine::linux::gif as gif_engine;
+/// The platform's native GIF encoder: Media Foundation decoding on Windows, rusty_h264 on Linux.
+#[cfg(windows)]
+pub use flinch_video_engine::windows::gif as gif_engine;
+
 #[cfg(test)]
 mod tests {
   use super::*;

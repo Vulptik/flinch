@@ -369,12 +369,7 @@ fn asynchronous_open_coalesces_navigation_and_keeps_preferences_editable_after_s
       Rc::ptr_eq(&controller, &current().unwrap().1),
       "navigation must reuse one presenter"
     );
-    drain_until(|| {
-      !window
-        .global::<SettingsState>()
-        .get_windows_build()
-        .is_empty()
-    });
+    drain_until(|| !window.global::<SettingsState>().get_system().is_empty());
     let generation = controller.borrow().generation;
     close_requested(generation);
     assert!(current().is_none());
@@ -438,9 +433,11 @@ fn asynchronous_save_capture_and_action_completion_keep_thread_and_disk_ownershi
       .is_empty()
   );
   let state = f.window.global::<SettingsState>();
-  state.set_windows_build("".into());
+  state.set_system("".into());
   load_diagnostics(10, f.app.clone());
-  drain_until(|| !state.get_windows_build().is_empty());
+  drain_until(|| !state.get_system().is_empty());
+  // A Linux runner without a desktop session lists no monitors.
+  #[cfg(windows)]
   assert!(!state.get_displays().is_empty());
   let copied = state.get_diagnostics_copy_generation();
   receive_action(10, "copy-diagnostics");
@@ -637,7 +634,7 @@ fn update_and_diagnostic_completions_reject_stale_or_disabled_views() {
     "background failures stay in the log"
   );
   let info = || Diagnostics {
-    windows: "Windows fixture".into(),
+    system: "Windows fixture".into(),
     graphics: "GPU fixture".into(),
     graphics_adapters: vec![("GPU A".into(), "1.2".into())],
     displays: "Display fixture".into(),
@@ -645,9 +642,9 @@ fn update_and_diagnostic_completions_reject_stale_or_disabled_views() {
     copy: "copy fixture".into(),
   };
   finish_diagnostics_result(9, Ok(info()));
-  assert_ne!(state.get_windows_build(), "Windows fixture");
+  assert_ne!(state.get_system(), "Windows fixture");
   finish_diagnostics_result(10, Ok(info()));
-  assert_eq!(state.get_windows_build(), "Windows fixture");
+  assert_eq!(state.get_system(), "Windows fixture");
   assert_eq!(state.get_graphics_adapters().row_count(), 1);
   assert_eq!(
     state.get_graphics_adapters().row_data(0).unwrap().driver,
@@ -662,12 +659,12 @@ fn update_and_diagnostic_completions_reject_stale_or_disabled_views() {
     state.get_action_message().is_empty(),
     "background failures stay in the log"
   );
-  assert_eq!(state.get_windows_build(), "Windows fixture");
+  assert_eq!(state.get_system(), "Windows fixture");
 }
 
 #[test]
 fn support_diagnostics_formatting_preserves_errors_locales_and_negative_display_origins() {
-  let info = serde_json::json!({"windowsBuild":"Windows 11 fixture", "version":"1.1.0", "channel":"msix",
+  let info = serde_json::json!({"system":"Windows 11 fixture", "version":"1.1.0", "channel":"msix",
     "graphics":{"gpus":[{"name":"GPU A","driver":"1.2"},{"name":"GPU B","driverError":"driver read denied"},{}],
     "outputs":[{"x":-320,"y":-200,"hdr":true},{"x":0,"y":0,"hdr":false},{"x":320,"y":0,"error":"HDR query denied"}]}});
   let monitors = || {
@@ -692,20 +689,29 @@ fn support_diagnostics_formatting_preserves_errors_locales_and_negative_display_
   for language in ["en", "fr", "de", "es", "it"] {
     let unavailable = crate::i18n::native_settings(language, "about_unavailable").unwrap();
     let result = format_diagnostics(language, &unavailable, &info, monitors()).unwrap();
-    assert_eq!(result.windows, "Windows 11 fixture");
+    assert_eq!(result.system, "Windows 11 fixture");
     assert_eq!(result.graphics_adapters.len(), 3);
     assert_eq!(result.graphics_adapters[1].1, "driver read denied");
     assert_eq!(result.graphics_adapters[2].0, unavailable);
     assert_eq!(result.display_details.len(), 3);
-    assert_eq!(
-      result.display_details[0].1,
-      crate::i18n::native_settings(language, "about_hdr_enabled").unwrap()
+    #[cfg(windows)]
+    {
+      assert_eq!(
+        result.display_details[0].1,
+        crate::i18n::native_settings(language, "about_hdr_enabled").unwrap()
+      );
+      assert_eq!(
+        result.display_details[1].1,
+        crate::i18n::native_settings(language, "about_hdr_disabled").unwrap()
+      );
+      assert_eq!(result.display_details[2].1, "HDR query denied");
+    }
+    // Linux lists no HDR state.
+    #[cfg(not(windows))]
+    assert!(
+      result.display_details.iter().all(|(_, hdr)| hdr.is_empty())
+        && !result.displays.contains("HDR")
     );
-    assert_eq!(
-      result.display_details[1].1,
-      crate::i18n::native_settings(language, "about_hdr_disabled").unwrap()
-    );
-    assert_eq!(result.display_details[2].1, "HDR query denied");
     assert!(result.displays.contains("150%"));
     assert!(
       result.copy.contains("Flinch 1.1.0")
@@ -719,8 +725,9 @@ fn support_diagnostics_formatting_preserves_errors_locales_and_negative_display_
   let result = format_diagnostics("en", "unavailable", &failed, monitors()).unwrap();
   assert_eq!(result.graphics, "DXGI unavailable");
   assert!(result.graphics_adapters.is_empty());
+  #[cfg(windows)]
   assert_eq!(result.display_details[0].1, "unavailable");
-  for key in ["windowsBuild", "version", "channel"] {
+  for key in ["system", "version", "channel"] {
     let mut malformed = info.clone();
     malformed.as_object_mut().unwrap().remove(key);
     assert!(

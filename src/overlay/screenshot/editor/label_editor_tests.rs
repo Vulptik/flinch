@@ -45,8 +45,8 @@ fn pen_and_arrow_double_click_nodes_drag_delete_and_escape_are_transactional() {
     resizing: None,
   };
   let mut editor = AnnotationEditor::new("en".into());
-  editor.tool = Tool::Select;
-  editor.object_mode = true;
+  editor.model.tool = Tool::Select;
+  editor.model.object_mode = true;
   let original = Annotation {
     id: 1,
     tool: Tool::Pen,
@@ -60,67 +60,67 @@ fn pen_and_arrow_double_click_nodes_drag_delete_and_escape_are_transactional() {
     curve_controls: Vec::new(),
     pen_nodes: Vec::new(),
   };
-  editor.annotations.push(original.clone());
-  editor.selected = Some(1);
+  editor.model.annotations.push(original.clone());
+  editor.model.selected = Some(1);
   controller.cursor_pos = (125.0, 125.0);
   assert!(editor.pointer_down(&controller, parent.0));
   assert!(editor.pointer_up(&controller, parent.0));
   assert!(editor.pointer_down(&controller, parent.0));
-  assert_eq!(editor.node_mode, Some(1));
+  assert_eq!(editor.model.node_mode, Some(1));
   assert_eq!(
-    editor.annotations[0], original,
+    editor.model.annotations[0], original,
     "entering node mode preserves captured samples"
   );
   controller.cursor_pos = (175.0, 125.0);
   assert!(editor.pointer_down(&controller, parent.0));
   assert!(editor.pointer_up(&controller, parent.0));
   assert!(editor.pointer_down(&controller, parent.0));
-  let inserted = editor.annotations[0].clone();
+  let inserted = editor.model.annotations[0].clone();
   assert_eq!(inserted.points.len(), 4);
   assert_eq!(inserted.pen_nodes, vec![0, 1, 2, 3]);
   assert!(editor.pointer_down(&controller, parent.0));
-  assert_eq!(editor.geometry_handle, Some(18));
+  assert_eq!(editor.model.geometry_handle, Some(18));
   controller.cursor_pos = (175.0, 165.0);
   assert!(editor.pointer_up(&controller, parent.0));
-  let moved = editor.annotations[0].clone();
+  let moved = editor.model.annotations[0].clone();
   assert_eq!(moved.points[2], (175, 165));
-  editor.undo();
-  assert_eq!(editor.annotations[0], inserted);
-  editor.redo();
-  assert_eq!(editor.annotations[0], moved);
-  assert!(editor.node_indices.contains(&2));
-  editor.selected_node = Some(2);
+  editor.model.undo();
+  assert_eq!(editor.model.annotations[0], inserted);
+  editor.model.redo();
+  assert_eq!(editor.model.annotations[0], moved);
+  assert!(editor.model.node_indices.contains(&2));
+  editor.model.selected_node = Some(2);
   assert!(editor.keydown(&controller, parent.0, 0x2e));
-  assert_eq!(editor.annotations[0].points.len(), 3);
-  editor.undo();
-  assert_eq!(editor.annotations[0], moved);
+  assert_eq!(editor.model.annotations[0].points.len(), 3);
+  editor.model.undo();
+  assert_eq!(editor.model.annotations[0], moved);
   assert!(editor.pointer_down(&controller, parent.0));
   controller.cursor_pos = (175.0, 180.0);
-  editor.update_move(&controller);
+  editor.model.update_move(&controller);
   assert!(editor.keydown(&controller, parent.0, 0x1b));
-  assert_eq!(editor.annotations[0], moved);
-  assert!(editor.node_mode.is_some());
+  assert_eq!(editor.model.annotations[0], moved);
+  assert!(editor.model.node_mode.is_some());
   assert!(editor.keydown(&controller, parent.0, 0x1b));
-  assert!(editor.node_mode.is_none());
+  assert!(editor.model.node_mode.is_none());
   let mut arrow = original.clone();
   arrow.id = 2;
   arrow.tool = Tool::Arrow;
   arrow.points = vec![(300, 100), (400, 160), (500, 100)];
-  editor.annotations.push(arrow.clone());
-  editor.selected = Some(2);
+  editor.model.annotations.push(arrow.clone());
+  editor.model.selected = Some(2);
   controller.cursor_pos = crate::screenshot::arrow::Arrow::from_annotation(&arrow)
     .expect("arrow")
     .at(0.25);
   assert!(editor.pointer_down(&controller, parent.0));
   assert!(editor.pointer_up(&controller, parent.0));
   assert!(editor.pointer_down(&controller, parent.0));
-  assert_eq!(editor.annotations[1].points.len(), 4);
-  assert_eq!(editor.annotations[1].curve_controls.len(), 4);
-  let inserted_arrow = editor.annotations[1].clone();
+  assert_eq!(editor.model.annotations[1].points.len(), 4);
+  assert_eq!(editor.model.annotations[1].curve_controls.len(), 4);
+  let inserted_arrow = editor.model.annotations[1].clone();
   assert!(editor.keydown(&controller, parent.0, 0x2e));
-  assert_eq!(editor.annotations[1].points.len(), 3);
-  editor.undo();
-  assert_eq!(editor.annotations[1], inserted_arrow);
+  assert_eq!(editor.model.annotations[1].points.len(), 3);
+  editor.model.undo();
+  assert_eq!(editor.model.annotations[1], inserted_arrow);
 }
 unsafe extern "system" fn text_preview_parent(
   hwnd: HWND,
@@ -196,7 +196,7 @@ fn live_text_formatting_resize_and_double_click_preserve_transactions() {
   editor
     .start_text(&controller, parent.0, None)
     .expect("start text");
-  assert!(!editor.text_error, "empty input is a valid draft");
+  assert!(!editor.model.text_error, "empty input is a valid draft");
   let field = editor.text_edit.as_ref().expect("edit").field.hwnd;
   let mut initial_input = RECT::default();
   // SAFETY: read only the test's live native child.
@@ -213,7 +213,7 @@ fn live_text_formatting_resize_and_double_click_preserve_transactions() {
   }
   editor.text_changed(&controller, parent.0, Some(field));
   assert!(
-    editor.annotations.is_empty(),
+    editor.model.annotations.is_empty(),
     "preview must not mutate committed document"
   );
   assert!(editor.text_edit.as_ref().expect("draft").preview.is_some());
@@ -234,7 +234,7 @@ fn live_text_formatting_resize_and_double_click_preserve_transactions() {
   );
   let panel = editor.picker_rect(&controller, rect);
   click(&mut editor, &mut controller, font_cell(panel, 4, UNSCALED));
-  assert_eq!(editor.text_size, 48);
+  assert_eq!(editor.model.text_size, 48);
   click(
     &mut editor,
     &mut controller,
@@ -246,7 +246,7 @@ fn live_text_formatting_resize_and_double_click_preserve_transactions() {
     &mut controller,
     style_menu_button(panel, UNSCALED),
   );
-  assert!(editor.text_style_open);
+  assert!(editor.model.text_style_open);
   let panel = editor.picker_rect(&controller, rect);
   click(
     &mut editor,
@@ -264,7 +264,7 @@ fn live_text_formatting_resize_and_double_click_preserve_transactions() {
     editor.text_edit.as_ref().expect("same edit").field.hwnd,
     field
   );
-  assert_eq!(editor.color, 2);
+  assert_eq!(editor.model.color, 2);
   let mut grown_input = RECT::default();
   // SAFETY: read the same child after multiline/font updates.
   unsafe { GetClientRect(field, &mut grown_input) }.expect("grown input size");
@@ -425,13 +425,13 @@ fn live_text_formatting_resize_and_double_click_preserve_transactions() {
       (TextAppearance::Outline, "text-editor-outline.png"),
       (TextAppearance::Background, "text-editor-background.png"),
     ] {
-      editor.text_appearance = appearance;
+      editor.model.text_appearance = appearance;
       editor.text_changed(&controller, parent.0, None);
       let mut bitmap = ScreenshotBitmap::from_rgba(&source, 1200, 900).expect("scene");
       // SAFETY: stock font is borrowed for the test-owned DC.
       let font = unsafe { HFONT(GetStockObject(DEFAULT_GUI_FONT).0) };
       editor.draw(&controller, bitmap.dc, font);
-      assert!(!editor.render_failed);
+      assert!(!editor.model.render_failed);
       let mut native_rect = RECT::default();
       // SAFETY: read live child geometry on this thread.
       unsafe { GetClientRect(field, &mut native_rect) }.expect("field size");
@@ -488,7 +488,7 @@ fn live_text_formatting_resize_and_double_click_preserve_transactions() {
         image::ColorType::Rgba8,
       )
       .expect("live PNG");
-      editor.width_open = true;
+      editor.model.width_open = true;
       let mut bitmap = ScreenshotBitmap::from_rgba(&source, 1200, 900).expect("picker scene");
       editor.draw(&controller, bitmap.dc, font);
       // SAFETY: composite the same native child into the picker QA image.
@@ -514,7 +514,7 @@ fn live_text_formatting_resize_and_double_click_preserve_transactions() {
         image::ColorType::Rgba8,
       )
       .expect("picker PNG");
-      editor.width_open = false;
+      editor.model.width_open = false;
     }
     assert_ne!(
       style_pixels[0], style_pixels[1],
@@ -526,25 +526,25 @@ fn live_text_formatting_resize_and_double_click_preserve_transactions() {
     );
   }
   editor.complete_text(parent.0, true, Some(field));
-  assert_eq!(editor.annotations.len(), 1);
-  let committed = editor.annotations[0].clone();
-  editor.undo();
+  assert_eq!(editor.model.annotations.len(), 1);
+  let committed = editor.model.annotations[0].clone();
+  editor.model.undo();
   assert!(
-    editor.annotations.is_empty(),
+    editor.model.annotations.is_empty(),
     "whole draft is one undo step"
   );
-  editor.redo();
-  assert_eq!(editor.annotations, vec![committed.clone()]);
+  editor.model.redo();
+  assert_eq!(editor.model.annotations, vec![committed.clone()]);
   editor
     .start_text(&controller, parent.0, Some(committed.clone()))
     .expect("reopen");
-  editor.text_size = 64;
-  editor.text_appearance = TextAppearance::Background;
-  editor.color = 4;
+  editor.model.text_size = 64;
+  editor.model.text_appearance = TextAppearance::Background;
+  editor.model.color = 4;
   editor.text_changed(&controller, parent.0, None);
   editor.complete_text(parent.0, false, None);
   assert_eq!(
-    editor.annotations[0], committed,
+    editor.model.annotations[0], committed,
     "cancel restores all style/content changes"
   );
   let handle = text_width_handle(editor.text_selection_bounds().expect("selection"));
@@ -555,20 +555,20 @@ fn live_text_formatting_resize_and_double_click_preserve_transactions() {
   assert!(editor.pointer_down(&controller, parent.0));
   controller.cursor_pos.0 += 120.0;
   assert!(editor.pointer_up(&controller, parent.0));
-  assert_ne!(editor.annotations[0], committed);
-  editor.undo();
-  assert_eq!(editor.annotations[0], committed);
+  assert_ne!(editor.model.annotations[0], committed);
+  editor.model.undo();
+  assert_eq!(editor.model.annotations[0], committed);
   controller.cursor_pos = (90.0, 95.0);
   assert!(editor.pointer_down(&controller, parent.0));
   controller.cursor_pos = (150.0, 125.0);
   assert!(editor.pointer_up(&controller, parent.0));
   assert_eq!(
-    editor.annotations[0].points[0],
+    editor.model.annotations[0].points[0],
     (140, 110),
     "text drags from its original anchor"
   );
-  editor.undo();
-  assert_eq!(editor.annotations[0], committed);
+  editor.model.undo();
+  assert_eq!(editor.model.annotations[0], committed);
   controller.cursor_pos = (90.0, 95.0);
   assert!(editor.pointer_down(&controller, parent.0));
   assert!(editor.pointer_up(&controller, parent.0));
@@ -578,16 +578,16 @@ fn live_text_formatting_resize_and_double_click_preserve_transactions() {
   let old_child = field;
   editor.text_changed(&controller, parent.0, Some(old_child));
   editor.complete_text(parent.0, false, None);
-  let mut rotated = editor.annotations[0].clone();
+  let mut rotated = editor.model.annotations[0].clone();
   rotated.rotation_millidegrees = 30_000;
-  editor.annotations[0] = rotated.clone();
+  editor.model.annotations[0] = rotated.clone();
   editor
     .start_text(&controller, parent.0, Some(rotated))
     .expect("reopen rotated text");
   editor.text_changed(&controller, parent.0, None);
   editor.complete_text(parent.0, true, None);
   assert_eq!(
-    editor.annotations[0].rotation_millidegrees, 30_000,
+    editor.model.annotations[0].rotation_millidegrees, 30_000,
     "upright native editing preserves saved rotation"
   );
 }
@@ -637,8 +637,8 @@ fn toolbar_clicks_dismiss_other_pickers_and_apply_tools_immediately() {
   for picker in [7, 11] {
     for action in ACTIONS.into_iter().chain(std::iter::once(-1)) {
       let mut editor = AnnotationEditor::new("en".into());
-      editor.color_open = picker == 7;
-      editor.width_open = picker == 11;
+      editor.model.color_open = picker == 7;
+      editor.model.width_open = picker == 11;
       let toolbar = toolbar_rect(&controller, rect, &editor.monitors);
       let m = editor.metrics(&controller, rect);
       let cell = if action == -1 {
@@ -656,24 +656,24 @@ fn toolbar_clicks_dismiss_other_pickers_and_apply_tools_immediately() {
       };
       assert!(editor.pointer_down(&controller, parent.0));
       assert_eq!(
-        editor.color_open,
+        editor.model.color_open,
         action == 7 && picker != 7,
         "picker {picker}, action {action}"
       );
       assert_eq!(
-        editor.width_open,
+        editor.model.width_open,
         action == 11 && picker != 11,
         "picker {picker}, action {action}"
       );
       if (0..=4).contains(&action) {
-        assert_eq!(editor.tool, TOOLS[action as usize]);
+        assert_eq!(editor.model.tool, TOOLS[action as usize]);
       }
       if action == 8 {
         assert_eq!(
-          editor.tool,
+          editor.model.tool,
           crate::screenshot::annotations::Tool::Highlighter
         );
-        assert_eq!(editor.active_tool_button(), 8);
+        assert_eq!(editor.model.active_tool_button(), 8);
       }
       assert!(editor.pointer_up(&controller, parent.0));
     }
@@ -723,30 +723,34 @@ fn text_commit_cancel_reopen_empty_delete_and_style_undo_are_transactional() {
   // SAFETY: field belongs to this test; set bounded test content.
   unsafe { SetWindowTextW(field, w!("Café 日本語\r\nSecond line")) }.expect("write text");
   editor.complete_text(parent.0, true, Some(field));
-  assert_eq!(editor.annotations.len(), 1);
-  let original = editor.annotations[0].clone();
+  assert_eq!(editor.model.annotations.len(), 1);
+  let original = editor.model.annotations[0].clone();
   editor
     .start_text(&controller, parent.0, Some(original.clone()))
     .expect("reopen");
   assert!(editor.keydown(&controller, parent.0, 0x1b));
-  assert_eq!(editor.annotations[0], original);
-  editor.selected = Some(original.id);
-  editor.text_size = 32;
+  assert_eq!(editor.model.annotations[0], original);
+  editor.model.selected = Some(original.id);
+  editor.model.text_size = 32;
   editor.edit_selected_style();
-  assert!(matches!(&editor.annotations[0].label,Some(Label::Text(t)) if t.size==32));
-  editor.undo();
-  assert_eq!(editor.annotations[0], original);
-  editor.redo();
+  assert!(matches!(&editor.model.annotations[0].label,Some(Label::Text(t)) if t.size==32));
+  editor.model.undo();
+  assert_eq!(editor.model.annotations[0], original);
+  editor.model.redo();
   editor
-    .start_text(&controller, parent.0, Some(editor.annotations[0].clone()))
+    .start_text(
+      &controller,
+      parent.0,
+      Some(editor.model.annotations[0].clone()),
+    )
     .expect("reopen for delete");
   let field = editor.text_edit.as_ref().expect("field").field.hwnd;
   // SAFETY: replace only the test field's text, leaving the committed document intact until completion.
   unsafe { SetWindowTextW(field, w!("")) }.expect("blank text");
   editor.complete_text(parent.0, true, None);
-  assert!(editor.annotations.is_empty());
-  editor.undo();
-  assert_eq!(editor.annotations.len(), 1);
+  assert!(editor.model.annotations.is_empty());
+  editor.model.undo();
+  assert_eq!(editor.model.annotations.len(), 1);
   editor.clear();
   controller.interaction = SelectionInteraction::Confirmed {
     rect: Rect {
@@ -787,28 +791,28 @@ fn text_commit_cancel_reopen_empty_delete_and_style_undo_are_transactional() {
 #[test]
 fn markers_keep_numbers_through_delete_and_restore_counter_on_undo() {
   let mut editor = AnnotationEditor::new("en".into());
-  editor.place_marker((80, 80));
-  editor.place_marker((120, 80));
-  assert_eq!(editor.annotations[1].label, Some(Label::Number(2)));
-  editor.selected = Some(editor.annotations[1].id);
-  editor.delete_selected();
-  editor.place_marker((160, 80));
-  assert_eq!(editor.annotations[1].label, Some(Label::Number(3)));
-  editor.undo();
-  editor.redo();
-  assert_eq!(editor.annotations[1].label, Some(Label::Number(3)));
-  editor.undo();
-  editor.place_marker((180, 80));
-  assert_eq!(editor.annotations[1].label, Some(Label::Number(3)));
+  editor.model.place_marker((80, 80));
+  editor.model.place_marker((120, 80));
+  assert_eq!(editor.model.annotations[1].label, Some(Label::Number(2)));
+  editor.model.selected = Some(editor.model.annotations[1].id);
+  editor.model.delete_selected();
+  editor.model.place_marker((160, 80));
+  assert_eq!(editor.model.annotations[1].label, Some(Label::Number(3)));
+  editor.model.undo();
+  editor.model.redo();
+  assert_eq!(editor.model.annotations[1].label, Some(Label::Number(3)));
+  editor.model.undo();
+  editor.model.place_marker((180, 80));
+  assert_eq!(editor.model.annotations[1].label, Some(Label::Number(3)));
   editor.clear();
-  editor.place_marker((60, 60));
-  assert_eq!(editor.annotations[0].label, Some(Label::Number(1)));
+  editor.model.place_marker((60, 60));
+  assert_eq!(editor.model.annotations[0].label, Some(Label::Number(1)));
   for _ in 0..998 {
-    editor.annotations.clear();
-    editor.place_marker((60, 60));
+    editor.model.annotations.clear();
+    editor.model.place_marker((60, 60));
   }
-  assert_eq!(editor.history.next_marker(), None);
-  let before = editor.annotations.clone();
-  editor.place_marker((70, 70));
-  assert_eq!(editor.annotations, before);
+  assert_eq!(editor.model.history.next_marker(), None);
+  let before = editor.model.annotations.clone();
+  editor.model.place_marker((70, 70));
+  assert_eq!(editor.model.annotations, before);
 }

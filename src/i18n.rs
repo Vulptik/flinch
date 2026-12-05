@@ -114,6 +114,9 @@ pub struct RecordingControlLabels {
   pub pause: &'static str,
   pub resume: &'static str,
   pub stop: &'static str,
+  /// The Linux recording notification's title while recording and while paused.
+  pub recording: &'static str,
+  pub paused: &'static str,
 }
 
 pub fn recording_controls(lang: &str) -> RecordingControlLabels {
@@ -122,26 +125,36 @@ pub fn recording_controls(lang: &str) -> RecordingControlLabels {
       pause: "Pause",
       resume: "Reprendre",
       stop: "Arrêter",
+      recording: "Enregistrement en cours",
+      paused: "Enregistrement en pause",
     },
     "de" => RecordingControlLabels {
       pause: "Pause",
       resume: "Fortsetzen",
       stop: "Stopp",
+      recording: "Aufnahme läuft",
+      paused: "Aufnahme pausiert",
     },
     "es" => RecordingControlLabels {
       pause: "Pausar",
       resume: "Reanudar",
       stop: "Detener",
+      recording: "Grabando",
+      paused: "Grabación en pausa",
     },
     "it" => RecordingControlLabels {
       pause: "Pausa",
       resume: "Riprendi",
       stop: "Ferma",
+      recording: "Registrazione in corso",
+      paused: "Registrazione in pausa",
     },
     _ => RecordingControlLabels {
       pause: "Pause",
       resume: "Resume",
       stop: "Stop",
+      recording: "Recording",
+      paused: "Recording Paused",
     },
   }
 }
@@ -169,6 +182,13 @@ pub struct TrayLabels {
   pub pin: &'static str,
   pub recent_folder: &'static str,
   pub recent_copied: &'static str,
+  /// The Recent Captures window: its Remove button, the tray row that opens it from the Windows
+  /// flyout, its type filters (all, screenshots, videos, GIFs) and its day headings (today,
+  /// yesterday, earlier).
+  pub recent_remove: &'static str,
+  pub recent_show_all: &'static str,
+  pub recent_filters: [&'static str; 4],
+  pub recent_days: [&'static str; 3],
   /// The Capture Delay submenu row and its choices, matching `capture_delay::CHOICES`.
   pub delay: &'static str,
   pub delay_choices: [&'static str; 4],
@@ -206,6 +226,10 @@ static TRAY_EN: TrayLabels = TrayLabels {
   pin: "Pin to Screen",
   recent_folder: "Open Captures Folder",
   recent_copied: "Copied to clipboard",
+  recent_remove: "Remove from List",
+  recent_show_all: "Show All",
+  recent_filters: ["All", "Screenshots", "Videos", "GIFs"],
+  recent_days: ["Today", "Yesterday", "Earlier"],
   delay: "Capture Delay",
   delay_choices: ["Off", "3 seconds", "5 seconds", "10 seconds"],
   delay_failed: "Capture Delay couldn’t be changed",
@@ -232,6 +256,10 @@ static TRAY_FR: TrayLabels = TrayLabels {
   pin: "Épingler à l’écran",
   recent_folder: "Ouvrir le dossier des captures",
   recent_copied: "Copié dans le presse-papiers",
+  recent_remove: "Retirer de la liste",
+  recent_show_all: "Tout afficher",
+  recent_filters: ["Tout", "Captures", "Vidéos", "GIF"],
+  recent_days: ["Aujourd’hui", "Hier", "Plus tôt"],
   delay: "Délai de capture",
   delay_choices: ["Désactivé", "3 secondes", "5 secondes", "10 secondes"],
   delay_failed: "Impossible de modifier le délai de capture",
@@ -258,6 +286,10 @@ static TRAY_DE: TrayLabels = TrayLabels {
   pin: "Am Bildschirm anheften",
   recent_folder: "Aufnahmeordner öffnen",
   recent_copied: "In die Zwischenablage kopiert",
+  recent_remove: "Aus der Liste entfernen",
+  recent_show_all: "Alle anzeigen",
+  recent_filters: ["Alle", "Screenshots", "Videos", "GIFs"],
+  recent_days: ["Heute", "Gestern", "Früher"],
   delay: "Aufnahmeverzögerung",
   delay_choices: ["Aus", "3 Sekunden", "5 Sekunden", "10 Sekunden"],
   delay_failed: "Aufnahmeverzögerung konnte nicht geändert werden",
@@ -284,6 +316,10 @@ static TRAY_ES: TrayLabels = TrayLabels {
   pin: "Fijar en pantalla",
   recent_folder: "Abrir carpeta de capturas",
   recent_copied: "Copiado al portapapeles",
+  recent_remove: "Quitar de la lista",
+  recent_show_all: "Mostrar todo",
+  recent_filters: ["Todo", "Capturas", "Vídeos", "GIF"],
+  recent_days: ["Hoy", "Ayer", "Anteriores"],
   delay: "Retraso de captura",
   delay_choices: ["Desactivado", "3 segundos", "5 segundos", "10 segundos"],
   delay_failed: "No se pudo cambiar el retraso de captura",
@@ -310,6 +346,10 @@ static TRAY_IT: TrayLabels = TrayLabels {
   pin: "Fissa sullo schermo",
   recent_folder: "Apri cartella delle catture",
   recent_copied: "Copiato negli appunti",
+  recent_remove: "Rimuovi dall’elenco",
+  recent_show_all: "Mostra tutto",
+  recent_filters: ["Tutto", "Screenshot", "Video", "GIF"],
+  recent_days: ["Oggi", "Ieri", "Precedenti"],
   delay: "Ritardo di cattura",
   delay_choices: ["Disattivato", "3 secondi", "5 secondi", "10 secondi"],
   delay_failed: "Impossibile cambiare il ritardo di cattura",
@@ -370,6 +410,30 @@ pub fn video_notif_titles(lang: &str) -> VideoNotifTitles {
   VideoNotifTitles {
     saved: t.video_saved,
   }
+}
+
+/// The notice when the desktop bound hotkeys without keys, such as KDE once its confirmation was
+/// cancelled: title and body.
+#[cfg(not(windows))]
+pub fn hotkeys_without_keys(lang: &str) -> (&'static str, &'static str) {
+  let body = match lang {
+    "fr" => {
+      "Certains raccourcis n'ont aucune touche attribuée. Attribuez-les dans les paramètres de raccourcis clavier de votre bureau."
+    },
+    "de" => {
+      "Einigen Tastenkürzeln sind keine Tasten zugewiesen. Weisen Sie sie in den Tastenkürzel-Einstellungen Ihrer Arbeitsumgebung zu."
+    },
+    "es" => {
+      "Algunos atajos no tienen teclas asignadas. Asígnalas en los ajustes de atajos de teclado de tu escritorio."
+    },
+    "it" => {
+      "Alcuni tasti rapidi non hanno una combinazione assegnata. Assegnala nelle impostazioni delle scorciatoie da tastiera del desktop."
+    },
+    _ => {
+      "Some hotkeys have no keys assigned. Assign them in your desktop's keyboard shortcut settings."
+    },
+  };
+  (get(lang).shortcut_warning_title, body)
 }
 
 pub fn get(lang: &str) -> &'static NotifTitles {

@@ -4,10 +4,12 @@
 
 use super::annotations::{Annotation, Tool};
 use crate::overlay::Selection;
+#[cfg(any(windows, test))]
+pub(crate) use flinch_blur::Layer;
 use flinch_blur::Order;
 #[cfg(test)]
 pub(crate) use flinch_blur::Patch;
-pub(crate) use flinch_blur::{Layer, SOFT_EDGE};
+pub(crate) use flinch_blur::SOFT_EDGE;
 
 /// The region a blur drawing covers; other drawings have none.
 fn region(annotation: &Annotation) -> Option<flinch_blur::Region> {
@@ -77,6 +79,7 @@ pub(crate) fn layer<'a>(
 }
 
 /// The same layer in the opaque BGRA the overlay's GDI device takes.
+#[cfg(windows)]
 pub(crate) fn preview_layer<'a>(
   source: &[u8],
   source_width: u32,

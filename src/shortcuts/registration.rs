@@ -32,21 +32,17 @@ struct RegistrationResult {
   shortcut_type: ShortcutType,
   shortcut: String,
   status: ShortcutStatus,
-  #[allow(dead_code)]
-  error: Option<String>,
 }
 
 fn registration_result(
   shortcut_type: ShortcutType,
   shortcut: String,
   status: ShortcutStatus,
-  error: Option<String>,
 ) -> RegistrationResult {
   RegistrationResult {
     shortcut_type,
     shortcut,
     status,
-    error,
   }
 }
 
@@ -78,7 +74,7 @@ where
         empty_message
       ),
     }
-    return registration_result(shortcut_type, String::new(), ShortcutStatus::Disabled, None);
+    return registration_result(shortcut_type, String::new(), ShortcutStatus::Disabled);
   }
 
   match register() {
@@ -93,7 +89,6 @@ where
         shortcut_type,
         shortcut.to_string(),
         ShortcutStatus::Registered,
-        None,
       )
     },
     Err(e) => {
@@ -108,7 +103,6 @@ where
         shortcut_type,
         shortcut.to_string(),
         ShortcutStatus::Conflicted,
-        Some(e),
       )
     },
   }
@@ -146,8 +140,22 @@ fn register_plugin_shortcuts(
   }
 
   let mut results = Vec::with_capacity(entries.len());
+  #[cfg(not(windows))]
+  if crate::app::hotkeys::uses_portal() {
+    crate::app::hotkeys::set_shortcut_language(crate::i18n::get_lang(app));
+  }
 
   for entry in entries {
+    // The GlobalShortcuts portal shows each shortcut by name when it asks the user to add it.
+    #[cfg(not(windows))]
+    if crate::app::hotkeys::uses_portal()
+      && let Ok(shortcut) = entry.shortcut.parse::<crate::app::hotkeys::Shortcut>()
+    {
+      crate::app::hotkeys::describe_shortcut(
+        &shortcut,
+        portal_label(app, entry.definition.shortcut_type),
+      );
+    }
     let result = try_register_optional(
       app,
       &entry.shortcut,
@@ -159,6 +167,33 @@ fn register_plugin_shortcuts(
   }
 
   results
+}
+
+/// A shortcut's name in the desktop's "Add Keyboard Shortcuts" dialog: Settings' own section and
+/// row labels, such as "Screenshots – Area", in the app's language.
+#[cfg(not(windows))]
+fn portal_label(app: &AppHandle, shortcut_type: ShortcutType) -> String {
+  use ShortcutType::*;
+  let (section, item) = match shortcut_type {
+    ScreenshotArea => (Some("hotkeys_screenshots"), "hotkeys_area"),
+    ScreenshotFullscreen => (Some("hotkeys_screenshots"), "hotkeys_fullscreen"),
+    ScreenshotActiveWindow => (Some("hotkeys_screenshots"), "hotkeys_active_window"),
+    RecordArea => (Some("hotkeys_videos"), "hotkeys_area"),
+    RecordFullscreen => (Some("hotkeys_videos"), "hotkeys_fullscreen"),
+    RecordActiveWindow => (Some("hotkeys_videos"), "hotkeys_active_window"),
+    Gif => (None, "hotkeys_record_gif"),
+    ScreenshotEdit => (None, "hotkeys_capture_edit"),
+    CopyText => (None, "hotkeys_copy_text"),
+    PickColor => (None, "hotkeys_color_picker"),
+    LastRegion => (None, "hotkeys_last_region"),
+  };
+  let language = crate::i18n::get_lang(app);
+  let text = |key| crate::i18n::native_settings(&language, key);
+  match (section.map(text), text(item)) {
+    (Some(Ok(section)), Ok(item)) => format!("{section} – {item}"),
+    (None, Ok(item)) => item,
+    _ => shortcut_type.human_label().to_owned(),
+  }
 }
 
 /// Update the shortcut state holder with registration results.
@@ -258,7 +293,6 @@ enum ShortcutConflictDialogAction {
   Dismissed,
 }
 
-#[cfg(target_os = "windows")]
 fn show_shortcut_conflict_dialog(
   title: &str,
   body: &str,
@@ -296,16 +330,6 @@ fn show_shortcut_conflict_dialog(
   } else {
     ShortcutConflictDialogAction::Dismissed
   })
-}
-
-#[cfg(not(target_os = "windows"))]
-fn show_shortcut_conflict_dialog(
-  _title: &str,
-  _body: &str,
-  _open_settings_label: &str,
-  _dismiss_label: &str,
-) -> Result<ShortcutConflictDialogAction, String> {
-  Ok(ShortcutConflictDialogAction::Dismissed)
 }
 
 /// Retry registration with 500ms then 1000ms delays. Used when initial registration fails.
@@ -486,6 +510,13 @@ pub fn test_shortcut_registration(app: &AppHandle, shortcut: &str) -> Result<(),
     .parse()
     .map_err(|e| rich_display_context("Invalid shortcut format", e))?;
 
+  // The GlobalShortcuts portal reports no conflicts, and a trial registration there would be a
+  // shortcut the desktop asks the user to add; the desktop settles any clash when binding.
+  #[cfg(not(windows))]
+  if crate::app::hotkeys::uses_portal() {
+    return Ok(());
+  }
+
   let global_shortcut = app.global_shortcut();
 
   // Check if already registered by us (use string slice form)
@@ -564,7 +595,6 @@ mod tests {
       shortcut_type,
       shortcut: shortcut.to_string(),
       status,
-      error: None,
     }
   }
 
@@ -610,7 +640,6 @@ mod tests {
     assert_eq!(result.shortcut_type, ShortcutType::Gif);
     assert_eq!(result.shortcut, "");
     assert_eq!(result.status, ShortcutStatus::Disabled);
-    assert_eq!(result.error, None);
   }
 
   #[test]
@@ -624,7 +653,6 @@ mod tests {
 
     assert_eq!(result.status, ShortcutStatus::Registered);
     assert_eq!(result.shortcut, "Ctrl+Shift+S");
-    assert_eq!(result.error, None);
   }
 
   #[test]
@@ -637,7 +665,6 @@ mod tests {
     );
 
     assert_eq!(result.status, ShortcutStatus::Conflicted);
-    assert_eq!(result.error.as_deref(), Some("already registered"));
   }
 
   fn isolated_app() -> AppHandle {

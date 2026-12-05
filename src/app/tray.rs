@@ -7,15 +7,17 @@ use std::{
   cell::RefCell,
   sync::atomic::{AtomicBool, Ordering},
 };
+#[cfg(windows)]
+use tray_icon::menu::ContextMenu;
 use tray_icon::{
   MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent,
-  menu::{CheckMenuItem, ContextMenu, Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu},
+  menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu},
 };
 /// The captures the current menu lists, so a click acts on exactly what was shown.
 static MENU_RECENT: std::sync::Mutex<Vec<crate::recent_captures::RecentCapture>> =
   std::sync::Mutex::new(Vec::new());
 /// Tests that replace the menu's recent captures hold this, so parallel cases never interleave.
-#[cfg(test)]
+#[cfg(all(test, windows))]
 pub(super) static MENU_RECENT_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 struct Tray {
   icon: TrayIcon,
@@ -23,6 +25,7 @@ struct Tray {
 thread_local! { static TRAY: RefCell<Option<Tray>> = const { RefCell::new(None) }; }
 static UPDATE_PENDING: AtomicBool = AtomicBool::new(false);
 pub fn setup_tray_icon(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
+  #[cfg(windows)]
   if let Err(error) = super::tray_theme::enable_system_theme() {
     tracing::warn!(%error, "Cannot enable Windows tray menu theme");
   }
@@ -35,6 +38,7 @@ pub fn setup_tray_icon(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>
     .with_icon(icon)
     .with_menu_on_left_click(false)
     .build()?;
+  #[cfg(windows)]
   if let Err(error) = super::tray_theme::watch_system_theme(icon.window_handle()) {
     tracing::warn!(%error, "Cannot watch Windows tray menu theme changes");
   }
@@ -80,7 +84,7 @@ pub fn setup_tray_icon(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>
 pub(super) fn use_native_menu(app: &AppHandle, show: bool) {
   let language = crate::i18n::get_lang(app);
   let paused = crate::state::current_recording_session(app).map(|session| session.paused);
-  let recent = crate::recent_captures::list(app);
+  let recent = crate::recent_captures::menu_list(app);
   let delay = crate::config::Config::current(app).capture_delay;
   match build_menu(crate::i18n::tray(&language), paused, &recent, delay) {
     Ok(menu) => TRAY.with(|slot| {
@@ -156,18 +160,21 @@ fn build_menu(
     &MenuItem::with_id("settings", labels.settings, true, None),
     &MenuItem::with_id("quit", labels.quit, true, None),
   ])?;
-  use windows::Win32::UI::WindowsAndMessaging::{
-    HMENU, MENUINFO, MIM_STYLE, MNS_CHECKORBMP, SetMenuInfo,
-  };
-  let info = MENUINFO {
-    cbSize: std::mem::size_of::<MENUINFO>() as u32,
-    fMask: MIM_STYLE,
-    dwStyle: MNS_CHECKORBMP,
-    ..Default::default()
-  };
-  // SAFETY: the popup is owned by menu on this thread. Share the icon/check gutter
-  // instead of reserving two columns; Windows still measures and paints the menu.
-  unsafe { SetMenuInfo(HMENU(menu.hpopupmenu() as _), &info) }?;
+  #[cfg(windows)]
+  {
+    use windows::Win32::UI::WindowsAndMessaging::{
+      HMENU, MENUINFO, MIM_STYLE, MNS_CHECKORBMP, SetMenuInfo,
+    };
+    let info = MENUINFO {
+      cbSize: std::mem::size_of::<MENUINFO>() as u32,
+      fMask: MIM_STYLE,
+      dwStyle: MNS_CHECKORBMP,
+      ..Default::default()
+    };
+    // SAFETY: the popup is owned by menu on this thread. Share the icon/check gutter
+    // instead of reserving two columns; Windows still measures and paints the menu.
+    unsafe { SetMenuInfo(HMENU(menu.hpopupmenu() as _), &info) }?;
+  }
   Ok(menu)
 }
 
@@ -189,8 +196,24 @@ fn delay_menu(labels: &crate::i18n::TrayLabels, delay: u32) -> anyhow::Result<Su
   Ok(submenu)
 }
 
+/// GNOME's tray menus expand a submenu in place and barely nest one in another, so on Linux Recent
+/// Captures is one row that opens the Recent Captures window.
+#[cfg(not(windows))]
+fn recent_menu(
+  labels: &crate::i18n::TrayLabels,
+  _: &[crate::recent_captures::RecentCapture],
+) -> anyhow::Result<MenuItem> {
+  Ok(MenuItem::with_id(
+    "recent-window",
+    labels.recent,
+    true,
+    None,
+  ))
+}
+
 /// One submenu per capture, file name on the left and time on the right, each with Open, Copy and
-/// Show in Folder; then the captures folder.
+/// Show in Folder; then Show All (the Recent Captures window) and the captures folder.
+#[cfg(windows)]
 fn recent_menu(
   labels: &crate::i18n::TrayLabels,
   recent: &[crate::recent_captures::RecentCapture],
@@ -246,6 +269,7 @@ fn recent_menu(
   }
   submenu.append_items(&[
     &PredefinedMenuItem::separator(),
+    &MenuItem::with_id("recent-window", labels.recent_show_all, true, None),
     &MenuItem::with_id("recent-folder", labels.recent_folder, true, None),
   ])?;
   Ok(submenu)
@@ -348,6 +372,11 @@ pub(super) fn dispatch(app: AppHandle, id: &str) {
     "recent-folder" => {
       super::runtime::spawn(crate::recent_captures::open_folder(app));
     },
+    "recent-window" => {
+      if let Err(error) = crate::settings::recent_window::open(&app) {
+        tracing::error!(%error, "Cannot open Recent Captures from tray");
+      }
+    },
     "settings" => {
       if let Err(error) = crate::settings::native_host::show(&app, None) {
         tracing::error!(%error, "Cannot open settings from tray");
@@ -432,11 +461,15 @@ pub fn update_tray_recording_state(app: &AppHandle) {
     let t = crate::i18n::tray(&lang);
     let session = crate::state::current_recording_session(&app);
     super::tray_menu::refresh();
+    crate::settings::recent_window::refresh();
+    // Linux shows the recording's controls in a notification; Wayland allows no toolbar above.
+    #[cfg(not(windows))]
+    crate::overlay::notification::update_recording_notice(&app, session.map(|s| s.paused));
     TRAY.with(|slot| {
       if let Some(tray) = slot.borrow_mut().as_mut() {
         // Publish only a complete menu; failures retain the previous one.
         if super::tray_menu::uses_native_menu() {
-          let recent = crate::recent_captures::list(&app);
+          let recent = crate::recent_captures::menu_list(&app);
           let delay = crate::config::Config::current(&app).capture_delay;
           match build_menu(t, session.map(|s| s.paused), &recent, delay) {
             Ok(menu) => {
@@ -482,7 +515,7 @@ pub fn shutdown() {
   });
 }
 
-#[cfg(test)]
+#[cfg(all(test, windows))]
 mod tests {
   use super::*;
   use windows::Win32::UI::WindowsAndMessaging::{
@@ -672,7 +705,7 @@ mod tests {
     let labels = crate::i18n::tray("en");
     let empty = recent_menu(labels, &[]).expect("empty submenu");
     let items = empty.items();
-    assert_eq!(items.len(), 3);
+    assert_eq!(items.len(), 4);
     let tray_icon::menu::MenuItemKind::MenuItem(placeholder) = &items[0] else {
       panic!("expected the empty placeholder")
     };
@@ -691,7 +724,7 @@ mod tests {
     ];
     let listed = recent_menu(labels, &recent).expect("submenu");
     let items = listed.items();
-    assert_eq!(items.len(), recent.len() + 2);
+    assert_eq!(items.len(), recent.len() + 3);
     let tray_icon::menu::MenuItemKind::Submenu(first) = &items[0] else {
       panic!("expected a capture submenu")
     };
@@ -719,7 +752,11 @@ mod tests {
       .map(|item| item.id().0.clone())
       .collect();
     assert_eq!(actions, ["recent-open-0", "recent-copy-0", "recent-show-0"]);
-    let tray_icon::menu::MenuItemKind::MenuItem(folder) = &items[3] else {
+    let tray_icon::menu::MenuItemKind::MenuItem(show_all) = &items[3] else {
+      panic!("expected Show All")
+    };
+    assert_eq!(show_all.id().as_ref(), "recent-window");
+    let tray_icon::menu::MenuItemKind::MenuItem(folder) = &items[4] else {
       panic!("expected the folder action")
     };
     assert_eq!(folder.id().as_ref(), "recent-folder");

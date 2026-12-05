@@ -12,6 +12,7 @@ pub mod encoding;
 pub mod platform;
 pub mod types;
 
+#[cfg(windows)]
 use platform::capture_active_window_rgba;
 
 // Re-export shared types
@@ -52,24 +53,11 @@ pub fn warm_up_desktop_duplication() {
   platform::warm_up_desktop_duplication();
 }
 
-/// Warms up the WGC pipeline in the background. Idempotent.
-#[allow(dead_code)]
-pub fn warm_up_wgc() {
-  platform::warm_up_wgc();
-}
-
-// Re-export capture backend symbols for use by video and GIF modules.
-#[allow(unused_imports)]
-pub use platform::get_active_recording_backend;
-#[allow(unused_imports)]
-pub use platform::{
-  CaptureBackendKind, invalidate_stale_captures, release_capture_idle_memory,
-  release_dxgi_idle_memory,
-};
+// Capture backend symbols the video and GIF modules use.
+pub use platform::{CaptureBackendKind, release_capture_idle_memory};
 
 #[derive(Error, Debug)]
 pub enum ScreenshotError {
-  #[allow(dead_code)]
   #[error("Screen capture failed: {0}")]
   CaptureFailed(String),
   #[error("Screenshot cancelled by user")]
@@ -80,6 +68,114 @@ pub enum ScreenshotError {
 pub struct Screenshot {
   save_dir: PathBuf,
   filename_template: String,
+}
+
+/// Screenshot entry points on Linux. Area captures use the Slint selection overlay and editor over
+/// the same single frozen capture, Copy Text included; the Color Picker and active window capture
+/// are not ported yet and fail with an explicit error instead of opening anything.
+#[cfg(not(windows))]
+impl Screenshot {
+  pub async fn capture(&self, app: &AppHandle, format: &str, quality: u8) -> Result<CaptureResult> {
+    self
+      .capture_with(
+        app,
+        format,
+        quality,
+        platform::capture_virtual_desktop_rgba,
+        remembering(app, linux_area_picker(app, false)),
+      )
+      .await
+  }
+
+  /// Capture Last Region: the same frozen capture, cropped to the last picked area; with no
+  /// usable area, the area overlay opens and its pick becomes the last region.
+  pub async fn capture_last_region(
+    &self,
+    app: &AppHandle,
+    format: &str,
+    quality: u8,
+  ) -> Result<CaptureResult> {
+    let region = crate::last_region::recall(app);
+    self
+      .capture_last_region_with(
+        app,
+        format,
+        quality,
+        region,
+        platform::capture_virtual_desktop_rgba,
+        // Wayland exposes no window under a point, so no source app is known.
+        |_, _| None,
+        linux_area_picker(app, false),
+      )
+      .await
+  }
+
+  /// Same single frozen capture as `capture`, opening the editor once a selection is made.
+  pub async fn capture_and_edit(
+    &self,
+    app: &AppHandle,
+    format: &str,
+    quality: u8,
+  ) -> Result<CaptureResult> {
+    self
+      .capture_with(
+        app,
+        format,
+        quality,
+        platform::capture_virtual_desktop_rgba,
+        remembering(app, linux_area_picker(app, true)),
+      )
+      .await
+  }
+
+  /// Copy Text: the area picker over the same frozen capture, without the editor; the text is
+  /// read from the picked area afterwards.
+  pub async fn capture_for_text(&self, app: &AppHandle) -> Result<CaptureResult> {
+    self
+      .capture_with(
+        app,
+        "png",
+        100,
+        platform::capture_virtual_desktop_rgba,
+        remembering(app, linux_area_picker(app, false)),
+      )
+      .await
+  }
+
+  /// The Color Picker: the same frozen capture, undimmed with the picker lens, returning the
+  /// single pixel the user picks.
+  pub async fn capture_for_color(&self, app: &AppHandle) -> Result<CaptureResult> {
+    let options = crate::overlay::SelectionOptions {
+      pick: true,
+      ..crate::overlay::SelectionOptions::for_app(app)
+    };
+    let owner = app.clone();
+    self
+      .capture_with(
+        app,
+        "png",
+        100,
+        platform::capture_virtual_desktop_rgba,
+        move |screenshot, _language| -> PickFuture {
+          Box::pin(async move {
+            crate::overlay::selection_linux::show_selection_overlay(
+              &owner, screenshot, options, None,
+            )
+            .await
+          })
+        },
+      )
+      .await
+  }
+
+  pub async fn capture_active_window(
+    &self,
+    _app: &AppHandle,
+    _format: &str,
+    _quality: u8,
+  ) -> Result<CaptureResult> {
+    Err(crate::unsupported::unsupported("Active window screenshots"))
+  }
 }
 
 impl Screenshot {
@@ -96,8 +192,9 @@ impl Screenshot {
   /// - Screenshot is captured ONCE
   /// - Overlay displays the exact same image
   /// - Cropping uses physical pixels
+  #[cfg(windows)]
   pub async fn capture(&self, app: &AppHandle, format: &str, quality: u8) -> Result<CaptureResult> {
-    let options = crate::overlay::selection_host::SelectionOptions::for_app(app);
+    let options = crate::overlay::SelectionOptions::for_app(app);
     self
       .capture_with(
         app,
@@ -116,13 +213,14 @@ impl Screenshot {
   /// Capture Last Region: the same frozen capture, cropped to the last picked area without
   /// showing the overlay. With no area, or one that no longer fits the monitors, the normal area
   /// overlay opens and its pick becomes the last region.
+  #[cfg(windows)]
   pub async fn capture_last_region(
     &self,
     app: &AppHandle,
     format: &str,
     quality: u8,
   ) -> Result<CaptureResult> {
-    let options = crate::overlay::selection_host::SelectionOptions::for_app(app);
+    let options = crate::overlay::SelectionOptions::for_app(app);
     let region = crate::last_region::recall(app);
     self
       .capture_last_region_with(
@@ -209,13 +307,14 @@ impl Screenshot {
   }
 
   /// Same single frozen capture as `capture`, opening the editor once a selection is made.
+  #[cfg(windows)]
   pub async fn capture_and_edit(
     &self,
     app: &AppHandle,
     format: &str,
     quality: u8,
   ) -> Result<CaptureResult> {
-    let options = crate::overlay::selection_host::SelectionOptions::for_app(app);
+    let options = crate::overlay::SelectionOptions::for_app(app);
     self
       .capture_with(
         app,
@@ -230,8 +329,9 @@ impl Screenshot {
   }
 
   /// Same frozen capture and selection overlay, without the drawing tools.
+  #[cfg(windows)]
   pub async fn capture_for_text(&self, app: &AppHandle) -> Result<CaptureResult> {
-    let options = crate::overlay::selection_host::SelectionOptions::for_app(app);
+    let options = crate::overlay::SelectionOptions::for_app(app);
     self
       .capture_with(
         app,
@@ -259,10 +359,11 @@ impl Screenshot {
   }
 
   /// The Color Picker: the same frozen capture, returning the single pixel the user picks.
+  #[cfg(windows)]
   pub async fn capture_for_color(&self, app: &AppHandle) -> Result<CaptureResult> {
-    let options = crate::overlay::selection_host::SelectionOptions {
+    let options = crate::overlay::SelectionOptions {
       pick: true,
-      ..crate::overlay::selection_host::SelectionOptions::for_app(app)
+      ..crate::overlay::SelectionOptions::for_app(app)
     };
     self
       .capture_with(
@@ -569,6 +670,7 @@ impl Screenshot {
 
   /// Capture active window RGBA. Does NOT save to disk — caller decides via save_to_disk().
   /// Falls back to fullscreen capture if no valid active window is found.
+  #[cfg(windows)]
   pub async fn capture_active_window(
     &self,
     _app: &AppHandle,
@@ -582,6 +684,7 @@ impl Screenshot {
       .await
   }
 
+  #[cfg(any(windows, test))]
   async fn capture_active_window_with<C>(
     &self,
     format: &str,
@@ -686,6 +789,26 @@ where
         );
       }
       Ok(picked)
+    })
+  }
+}
+
+/// The Linux area overlay as a picker, with the editor when the caller gives its language. With
+/// `hold_on_release`, a finished selection stays open in the editor (Capture and Edit).
+#[cfg(not(windows))]
+fn linux_area_picker(
+  app: &AppHandle,
+  hold_on_release: bool,
+) -> impl FnOnce(ScreenshotData, Option<String>) -> PickFuture {
+  let app = app.clone();
+  let options = crate::overlay::SelectionOptions {
+    hold_on_release,
+    ..crate::overlay::SelectionOptions::for_app(&app)
+  };
+  move |screenshot, language| {
+    Box::pin(async move {
+      crate::overlay::selection_linux::show_selection_overlay(&app, screenshot, options, language)
+        .await
     })
   }
 }
@@ -851,8 +974,16 @@ mod tests {
 }
 pub(crate) mod arrow;
 pub(crate) mod blur;
+pub(crate) mod ink;
 pub(crate) mod path;
 pub(crate) mod shape;
+#[cfg(not(windows))]
+pub(crate) mod skia;
+#[cfg(not(windows))]
+pub(crate) mod skia_text;
+#[cfg(windows)]
 mod smooth;
+#[cfg(windows)]
 mod text;
+#[cfg(windows)]
 mod vector;

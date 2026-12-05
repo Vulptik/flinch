@@ -5,7 +5,9 @@ use super::*;
 use crate::overlay::gdi::window::{
   class_name_for_thread, create_hud_window, register_overlay_class, unregister_overlay_class,
 };
+use crate::overlay::screenshot::model::{FONT_SIZES, ObjectMove};
 use crate::overlay::selection::{Rect, SelectionInteraction};
+use crate::screenshot::annotations::{Annotation, TextAppearance};
 use windows::Win32::Foundation::{LRESULT, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{DefWindowProcW, DestroyWindow, IsWindowVisible};
 
@@ -81,8 +83,8 @@ fn action(
   hwnd: HWND,
   index: i32,
 ) {
-  let toolbar = editor.toolbar_rect(state, AnnotationEditor::confirmed(state).unwrap());
-  let m = editor.metrics(state, AnnotationEditor::confirmed(state).unwrap());
+  let toolbar = editor.toolbar_rect(state, EditorModel::confirmed(state).unwrap());
+  let m = editor.metrics(state, EditorModel::confirmed(state).unwrap());
   click(
     editor,
     state,
@@ -117,9 +119,9 @@ fn inline_text_backdrop_move_and_commit_preserve_unicode_without_showing_or_focu
     ScreenshotBitmap::from_rgba(&[20, 30, 40, 255].repeat(1000 * 800), 1000, 800).unwrap();
   let font = unsafe { HFONT(GetStockObject(DEFAULT_GUI_FONT).0) };
   editor.draw(&state, bitmap.dc, font);
-  assert!(!editor.render_failed);
+  assert!(!editor.model.render_failed);
   assert!(
-    editor.annotations.is_empty(),
+    editor.model.annotations.is_empty(),
     "text remains a draft until commit"
   );
   let edit = editor.text_edit.as_mut().unwrap();
@@ -127,22 +129,22 @@ fn inline_text_backdrop_move_and_commit_preserve_unicode_without_showing_or_focu
   edit.point = (230, 220);
   editor.text_changed(&state, window.hwnd, Some(child));
   editor.draw(&state, bitmap.dc, font);
-  assert!(!editor.render_failed);
+  assert!(!editor.model.render_failed);
   assert!(editor.active_bounds().is_none());
   editor.text_edit.as_mut().unwrap().moving = None;
   editor.text_changed(&state, window.hwnd, Some(child));
   editor.complete_text(window.hwnd, true, Some(child));
   assert!(editor.text_edit.is_none());
-  assert_eq!(editor.annotations.len(), 1);
-  let drawing = &editor.annotations[0];
+  assert_eq!(editor.model.annotations.len(), 1);
+  let drawing = &editor.model.annotations[0];
   assert_eq!(drawing.points, vec![(230, 220)]);
   assert!(
     matches!(&drawing.label,Some(crate::screenshot::annotations::Label::Text(data)) if data.content.contains("Café 日本語") && data.content.contains("Second line"))
   );
-  editor.undo();
-  assert!(editor.annotations.is_empty());
-  editor.redo();
-  assert_eq!(editor.annotations.len(), 1);
+  editor.model.undo();
+  assert!(editor.model.annotations.is_empty());
+  editor.model.redo();
+  assert_eq!(editor.model.annotations.len(), 1);
   assert!(!unsafe { IsWindowVisible(window.hwnd) }.as_bool());
 }
 
@@ -162,38 +164,38 @@ fn keyboard_undo_redo_delete_and_dismissal_preserve_completed_drawings_and_crop(
   unsafe { SetKeyboardState(&[0; 256]) }.unwrap();
   let window = Window::new();
   let mut state = controller();
-  let crop = AnnotationEditor::confirmed(&state).unwrap();
+  let crop = EditorModel::confirmed(&state).unwrap();
   let mut editor = AnnotationEditor::new("en".into());
   action(&mut editor, &mut state, window.hwnd, 1);
   state.cursor_pos = (160., 160.);
   assert!(editor.pointer_down_with(&state, window.hwnd, |_| true));
   editor.pointer_move(&mut state, window.hwnd, position(240, 240));
   editor.pointer_up_with(&state, window.hwnd, || Ok(()));
-  let drawing = editor.annotations[0].clone();
+  let drawing = editor.model.annotations[0].clone();
   let mut ctrl = [0; 256];
   ctrl[0x11] = 0x80;
   unsafe { SetKeyboardState(&ctrl) }.unwrap();
   assert!(editor.keydown(&state, window.hwnd, 0x5a));
-  assert!(editor.annotations.is_empty());
+  assert!(editor.model.annotations.is_empty());
   assert!(editor.keydown(&state, window.hwnd, 0x59));
-  assert_eq!(editor.annotations, vec![drawing.clone()]);
+  assert_eq!(editor.model.annotations, vec![drawing.clone()]);
   unsafe { SetKeyboardState(&[0; 256]) }.unwrap();
-  editor.color_open = true;
-  editor.width_open = true;
+  editor.model.color_open = true;
+  editor.model.width_open = true;
   assert!(editor.keydown(&state, window.hwnd, 0x1b));
-  assert!(!editor.color_open && !editor.width_open);
+  assert!(!editor.model.color_open && !editor.model.width_open);
   assert!(editor.keydown(&state, window.hwnd, 0x53));
-  editor.selected = Some(drawing.id);
+  editor.model.selected = Some(drawing.id);
   assert!(editor.keydown(&state, window.hwnd, 0x2e));
-  assert!(editor.annotations.is_empty());
-  editor.undo();
-  assert_eq!(editor.annotations, vec![drawing]);
-  editor.report_render_failure();
+  assert!(editor.model.annotations.is_empty());
+  editor.model.undo();
+  assert_eq!(editor.model.annotations, vec![drawing]);
+  editor.model.report_render_failure();
   assert!(editor.keydown(&state, window.hwnd, 0x70));
-  assert!(editor.error_details_pinned);
+  assert!(editor.model.error_details_pinned);
   assert!(editor.keydown(&state, window.hwnd, 0x1b));
-  assert!(!editor.error_details_pinned);
-  let actual = AnnotationEditor::confirmed(&state).unwrap();
+  assert!(!editor.model.error_details_pinned);
+  let actual = EditorModel::confirmed(&state).unwrap();
   assert_eq!(
     (actual.x, actual.y, actual.w, actual.h),
     (crop.x, crop.y, crop.w, crop.h)
@@ -215,28 +217,28 @@ fn mouse_side_buttons_step_history_only_between_gestures() {
   assert!(editor.pointer_down_with(&state, window.hwnd, |_| true));
   editor.pointer_move(&mut state, window.hwnd, position(240, 240));
   editor.pointer_up_with(&state, window.hwnd, || Ok(()));
-  let drawing = editor.annotations[0].clone();
+  let drawing = editor.model.annotations[0].clone();
   assert!(editor.side_button(&state, window.hwnd, XBUTTON1));
-  assert!(editor.annotations.is_empty());
+  assert!(editor.model.annotations.is_empty());
   assert!(editor.side_button(&state, window.hwnd, XBUTTON2));
-  assert_eq!(editor.annotations, vec![drawing.clone()]);
+  assert_eq!(editor.model.annotations, vec![drawing.clone()]);
 
-  editor.draft = Some(drawing.clone());
+  editor.model.draft = Some(drawing.clone());
   assert!(editor.side_button(&state, window.hwnd, XBUTTON1));
-  editor.draft = None;
-  editor.moving = Some(ObjectMove {
+  editor.model.draft = None;
+  editor.model.moving = Some(ObjectMove {
     index: 0,
     before: drawing.clone(),
     preview: drawing.clone(),
     start: (160, 160),
   });
   assert!(editor.side_button(&state, window.hwnd, XBUTTON1));
-  editor.moving = None;
+  editor.model.moving = None;
   state.cursor_pos = (200., 200.);
   editor.start_text(&state, window.hwnd, None).unwrap();
   assert!(editor.side_button(&state, window.hwnd, XBUTTON1));
   editor.complete_text(window.hwnd, false, None);
-  assert_eq!(editor.annotations, vec![drawing.clone()]);
+  assert_eq!(editor.model.annotations, vec![drawing.clone()]);
 
   assert!(!editor.side_button(&state, window.hwnd, 3));
   assert!(!editor.side_button(
@@ -244,7 +246,7 @@ fn mouse_side_buttons_step_history_only_between_gestures() {
     window.hwnd,
     XBUTTON1
   ));
-  assert_eq!(editor.annotations, vec![drawing]);
+  assert_eq!(editor.model.annotations, vec![drawing]);
 }
 
 #[test]
@@ -259,35 +261,35 @@ fn pointer_gestures_commit_real_drawings_and_toolbar_history_without_capturing_g
     (4, Tool::Ellipse),
   ] {
     action(&mut editor, &mut state, window.hwnd, button);
-    assert_eq!(editor.tool, tool);
+    assert_eq!(editor.model.tool, tool);
     state.cursor_pos = (160., 160.);
     assert!(editor.pointer_down_with(&state, window.hwnd, |_| true));
     for (x, y) in [(180, 180), (220, 210), (300, 260)] {
       assert!(editor.pointer_move(&mut state, window.hwnd, position(x, y)));
     }
     assert!(editor.pointer_up_with(&state, window.hwnd, || Ok(())));
-    let drawing = editor.annotations.last().unwrap();
+    let drawing = editor.model.annotations.last().unwrap();
     assert_eq!(drawing.tool, tool);
     assert_eq!(drawing.points.first(), Some(&(160, 160)));
     assert_eq!(drawing.points.last(), Some(&(300, 260)));
   }
-  let original = editor.annotations.clone();
+  let original = editor.model.annotations.clone();
   action(&mut editor, &mut state, window.hwnd, 5);
-  assert_eq!(editor.annotations.len(), original.len() - 1);
+  assert_eq!(editor.model.annotations.len(), original.len() - 1);
   action(&mut editor, &mut state, window.hwnd, 6);
-  assert_eq!(editor.annotations, original);
+  assert_eq!(editor.model.annotations, original);
   action(&mut editor, &mut state, window.hwnd, 14);
   click(&mut editor, &mut state, window.hwnd, (400., 300.));
-  assert_eq!(editor.annotations.last().unwrap().tool, Tool::Marker);
+  assert_eq!(editor.model.annotations.last().unwrap().tool, Tool::Marker);
   assert_eq!(
-    editor.annotations.last().unwrap().label,
+    editor.model.annotations.last().unwrap().label,
     Some(crate::screenshot::annotations::Label::Number(1))
   );
   action(&mut editor, &mut state, window.hwnd, 12);
-  assert!(editor.object_mode);
+  assert!(editor.model.object_mode);
   action(&mut editor, &mut state, window.hwnd, 0);
-  assert!(!editor.object_mode);
-  assert_eq!(editor.tool, Tool::Select);
+  assert!(!editor.model.object_mode);
+  assert_eq!(editor.model.tool, Tool::Select);
   state.cursor_pos = (600., 400.);
   assert!(!editor.pointer_down_with(&state, window.hwnd, |_| panic!(
     "crop tool belongs to selection controller"
@@ -307,33 +309,33 @@ fn the_highlighter_draws_freehand_and_grabs_only_highlighter_strokes() {
   assert!(editor.pointer_down_with(&state, window.hwnd, |_| true));
   assert!(editor.pointer_move(&mut state, window.hwnd, position(300, 400)));
   assert!(editor.pointer_up_with(&state, window.hwnd, || Ok(())));
-  let pen = editor.annotations.last().unwrap().clone();
+  let pen = editor.model.annotations.last().unwrap().clone();
 
   action(&mut editor, &mut state, window.hwnd, 8);
-  assert_eq!(editor.tool, Tool::Highlighter);
-  assert_eq!(editor.active_tool_button(), 8);
+  assert_eq!(editor.model.tool, Tool::Highlighter);
+  assert_eq!(editor.model.active_tool_button(), 8);
   state.cursor_pos = (160., 160.);
   assert!(editor.pointer_down_with(&state, window.hwnd, |_| true));
   for (x, y) in [(200, 170), (250, 150), (300, 160)] {
     assert!(editor.pointer_move(&mut state, window.hwnd, position(x, y)));
   }
   assert!(editor.pointer_up_with(&state, window.hwnd, || Ok(())));
-  let stroke = editor.annotations.last().unwrap().clone();
+  let stroke = editor.model.annotations.last().unwrap().clone();
   assert_eq!(stroke.tool, Tool::Highlighter);
   assert_eq!(stroke.width, 3);
   assert_eq!(stroke.stroke_width(), 9);
   assert!(stroke.points.len() > 2, "freehand keeps its samples");
-  assert_eq!(editor.selected, Some(stroke.id));
-  assert_eq!(editor.painted_width(6), 18);
+  assert_eq!(editor.model.selected, Some(stroke.id));
+  assert_eq!(editor.model.painted_width(6), 18);
 
   // Pressing on its own stroke moves it instead of starting another.
   state.cursor_pos = (225., 160.);
   assert!(editor.pointer_down_with(&state, window.hwnd, |_| true));
-  assert!(editor.draft.is_none() && editor.moving.is_some());
+  assert!(editor.model.draft.is_none() && editor.model.moving.is_some());
   assert!(editor.pointer_move(&mut state, window.hwnd, position(225, 220)));
   assert!(editor.pointer_up_with(&state, window.hwnd, || Ok(())));
-  assert_eq!(editor.annotations.len(), 2);
-  let moved = editor.annotations.last().unwrap();
+  assert_eq!(editor.model.annotations.len(), 2);
+  let moved = editor.model.annotations.last().unwrap();
   assert_eq!(moved.id, stroke.id);
   let start = moved.points[0];
   assert_eq!(
@@ -344,11 +346,11 @@ fn the_highlighter_draws_freehand_and_grabs_only_highlighter_strokes() {
   // A pen stroke is not the highlighter's: pressing on it starts a new highlight.
   state.cursor_pos = (230., 400.);
   assert!(editor.pointer_down_with(&state, window.hwnd, |_| true));
-  assert!(editor.moving.is_none() && editor.draft.is_some());
+  assert!(editor.model.moving.is_none() && editor.model.draft.is_some());
   assert!(editor.pointer_up_with(&state, window.hwnd, || Ok(())));
-  assert_eq!(editor.annotations.len(), 3);
-  assert_eq!(editor.annotations[0], pen);
-  assert_eq!(editor.annotations[2].tool, Tool::Highlighter);
+  assert_eq!(editor.model.annotations.len(), 3);
+  assert_eq!(editor.model.annotations[0], pen);
+  assert_eq!(editor.model.annotations[2].tool, Tool::Highlighter);
 }
 
 fn draw_rectangle(
@@ -361,7 +363,7 @@ fn draw_rectangle(
   assert!(editor.pointer_down_with(state, hwnd, |_| true));
   editor.pointer_move(state, hwnd, position(260, 240));
   editor.pointer_up_with(state, hwnd, || Ok(()));
-  editor.annotations.last().unwrap().clone()
+  editor.model.annotations.last().unwrap().clone()
 }
 
 #[test]
@@ -369,24 +371,30 @@ fn dragging_the_toolbar_grip_moves_it_within_the_monitor_and_release_ends_the_dr
   let window = Window::new();
   let mut state = controller();
   let mut editor = AnnotationEditor::new("en".into());
-  let rect = AnnotationEditor::confirmed(&state).unwrap();
+  let rect = EditorModel::confirmed(&state).unwrap();
   let toolbar = editor.toolbar_rect(&state, rect);
   let m = editor.metrics(&state, rect);
   state.cursor_pos = center(toolbar_grip(toolbar, m));
-  editor.color_open = true;
+  editor.model.color_open = true;
   assert!(editor.pointer_down_with(&state, window.hwnd, |_| true));
-  assert!(editor.toolbar_drag.is_some() && editor.toolbar_press);
-  assert!(!editor.color_open, "grabbing the grip closes the pickers");
+  assert!(editor.toolbar_drag.is_some() && editor.model.toolbar_press);
+  assert!(
+    !editor.model.color_open,
+    "grabbing the grip closes the pickers"
+  );
   assert!(editor.pointer_move(&mut state, window.hwnd, position(300, 700)));
-  let moved = editor.toolbar_position.expect("dragged toolbar position");
+  let moved = editor
+    .model
+    .toolbar_position
+    .expect("dragged toolbar position");
   assert_ne!(moved, (toolbar.left, toolbar.top));
   // Far past the monitor edge, the toolbar stays inside it.
   assert!(editor.pointer_move(&mut state, window.hwnd, position(-30000, -30000)));
-  let (left, top) = editor.toolbar_position.unwrap();
+  let (left, top) = editor.model.toolbar_position.unwrap();
   assert!(left >= 0 && top >= 0, "{left},{top}");
   // A failed capture release is logged; the drag still ends.
   assert!(editor.pointer_up_with(&state, window.hwnd, || Err(windows::core::Error::empty())));
-  assert!(editor.toolbar_drag.is_none() && !editor.toolbar_press);
+  assert!(editor.toolbar_drag.is_none() && !editor.model.toolbar_press);
 }
 
 #[test]
@@ -419,7 +427,7 @@ fn moving_and_widening_inline_text_follow_the_pointer_until_release() {
   editor.pointer_up_with(&state, window.hwnd, || Ok(()));
   let edit = editor.text_edit.as_ref().unwrap();
   assert!(edit.resizing.is_none());
-  assert_eq!(edit.wrap_width, 64.max(editor.text_size * 2));
+  assert_eq!(edit.wrap_width, 64.max(editor.model.text_size * 2));
   editor.complete_text(window.hwnd, false, None);
 }
 
@@ -428,21 +436,24 @@ fn the_error_badge_toggles_its_details_even_when_capture_fails() {
   let window = Window::new();
   let mut state = controller();
   let mut editor = AnnotationEditor::new("en".into());
-  editor.report_render_failure();
-  let (_, button) = editor.toolbar_error().expect("toolbar error");
-  let rect = AnnotationEditor::confirmed(&state).unwrap();
+  editor.model.report_render_failure();
+  let (_, button) = editor.model.toolbar_error().expect("toolbar error");
+  let rect = EditorModel::confirmed(&state).unwrap();
   let toolbar = editor.toolbar_rect(&state, rect);
   let m = editor.metrics(&state, rect);
   state.cursor_pos = center(error_badge_rect(toolbar, button, m));
   assert!(editor.pointer_down_with(&state, window.hwnd, |_| false));
-  assert!(editor.error_details_pinned);
-  assert!(!editor.toolbar_press, "an uncaptured press is not held");
+  assert!(editor.model.error_details_pinned);
+  assert!(
+    !editor.model.toolbar_press,
+    "an uncaptured press is not held"
+  );
   assert!(editor.pointer_down_with(&state, window.hwnd, |_| true));
-  assert!(!editor.error_details_pinned && editor.toolbar_press);
+  assert!(!editor.model.error_details_pinned && editor.model.toolbar_press);
   assert!(editor.pointer_up_with(&state, window.hwnd, || Ok(())));
   // F1 toggles the same details from the keyboard.
   assert!(editor.keydown(&state, window.hwnd, 0x70));
-  assert!(editor.error_details_pinned);
+  assert!(editor.model.error_details_pinned);
 }
 
 #[test]
@@ -451,11 +462,11 @@ fn text_size_and_style_pickers_apply_to_new_text() {
   let mut state = controller();
   let mut editor = AnnotationEditor::new("en".into());
   action(&mut editor, &mut state, window.hwnd, 13);
-  assert_eq!(editor.tool, Tool::Text);
+  assert_eq!(editor.model.tool, Tool::Text);
   assert!(editor.font_mode());
   action(&mut editor, &mut state, window.hwnd, 11);
-  assert!(editor.width_open);
-  let rect = AnnotationEditor::confirmed(&state).unwrap();
+  assert!(editor.model.width_open);
+  let rect = EditorModel::confirmed(&state).unwrap();
   let m = editor.metrics(&state, rect);
   let panel = editor.picker_rect(&state, rect);
   click(
@@ -464,8 +475,8 @@ fn text_size_and_style_pickers_apply_to_new_text() {
     window.hwnd,
     center(font_cell(panel, 5, m)),
   );
-  assert_eq!(editor.text_size, FONT_SIZES[5]);
-  assert!(!editor.width_open);
+  assert_eq!(editor.model.text_size, FONT_SIZES[5]);
+  assert!(!editor.model.width_open);
   action(&mut editor, &mut state, window.hwnd, 11);
   let panel = editor.picker_rect(&state, rect);
   click(
@@ -474,7 +485,7 @@ fn text_size_and_style_pickers_apply_to_new_text() {
     window.hwnd,
     center(style_menu_button(panel, m)),
   );
-  assert!(editor.text_style_open && editor.width_open);
+  assert!(editor.model.text_style_open && editor.model.width_open);
   let panel = editor.picker_rect(&state, rect);
   click(
     &mut editor,
@@ -482,13 +493,13 @@ fn text_size_and_style_pickers_apply_to_new_text() {
     window.hwnd,
     center(appearance_cell(panel, 2, m)),
   );
-  assert_eq!(editor.text_appearance, TextAppearance::Background);
-  assert!(!editor.width_open);
+  assert_eq!(editor.model.text_appearance, TextAppearance::Background);
+  assert!(!editor.model.width_open);
   // Marker and blur tools are picked from the toolbar too.
   action(&mut editor, &mut state, window.hwnd, 14);
-  assert_eq!(editor.tool, Tool::Marker);
+  assert_eq!(editor.model.tool, Tool::Marker);
   action(&mut editor, &mut state, window.hwnd, 16);
-  assert_eq!(editor.tool, Tool::Blur);
+  assert_eq!(editor.model.tool, Tool::Blur);
 }
 
 #[test]
@@ -502,10 +513,10 @@ fn shift_click_builds_a_group_whose_style_buttons_are_held_without_opening() {
   assert!(editor.pointer_down_with(&state, window.hwnd, |_| true));
   editor.pointer_move(&mut state, window.hwnd, position(500, 380));
   editor.pointer_up_with(&state, window.hwnd, || Ok(()));
-  let second = editor.annotations.last().unwrap().clone();
+  let second = editor.model.annotations.last().unwrap().clone();
   action(&mut editor, &mut state, window.hwnd, 12);
   // A new drawing stays selected; start the group from nothing.
-  editor.selected = None;
+  editor.model.selected = None;
   state.modifiers.shift = true;
   for point in [(160., 200.), (400., 340.)] {
     state.cursor_pos = point;
@@ -513,21 +524,25 @@ fn shift_click_builds_a_group_whose_style_buttons_are_held_without_opening() {
     editor.pointer_up_with(&state, window.hwnd, || Ok(()));
   }
   assert!(
-    editor.group_selection.contains(&first.id) && editor.group_selection.contains(&second.id),
+    editor.model.group_selection.contains(&first.id)
+      && editor.model.group_selection.contains(&second.id),
     "{:?}",
-    editor.group_selection
+    editor.model.group_selection
   );
   // Shift-clicking empty space changes nothing.
   state.cursor_pos = (650., 450.);
   assert!(editor.pointer_down_with(&state, window.hwnd, |_| true));
   editor.pointer_up_with(&state, window.hwnd, || Ok(()));
-  assert_eq!(editor.group_selection.len(), 2);
+  assert_eq!(editor.model.group_selection.len(), 2);
   state.modifiers.shift = false;
   action(&mut editor, &mut state, window.hwnd, 7);
-  assert!(!editor.color_open, "a group cannot open the color picker");
+  assert!(
+    !editor.model.color_open,
+    "a group cannot open the color picker"
+  );
   // Clicking empty space in select mode clears the group.
   click(&mut editor, &mut state, window.hwnd, (650., 450.));
-  assert!(editor.group_selection.is_empty());
+  assert!(editor.model.group_selection.is_empty());
 }
 
 #[test]
@@ -536,7 +551,7 @@ fn the_drawing_limit_stops_new_shapes_and_text_and_says_so() {
   let mut state = controller();
   let mut editor = AnnotationEditor::new("en".into());
   let drawing = draw_rectangle(&mut editor, &mut state, window.hwnd);
-  editor.annotations = (0..MAX_ANNOTATIONS as u64)
+  editor.model.annotations = (0..MAX_ANNOTATIONS as u64)
     .map(|id| Annotation {
       id: id + 1000,
       ..drawing.clone()
@@ -545,15 +560,15 @@ fn the_drawing_limit_stops_new_shapes_and_text_and_says_so() {
   action(&mut editor, &mut state, window.hwnd, 4);
   state.cursor_pos = (600., 450.);
   assert!(editor.pointer_down_with(&state, window.hwnd, |_| true));
-  assert!(editor.draft.is_none());
-  assert!(matches!(editor.limited, Some(DrawingLimit::Drawings)));
+  assert!(editor.model.draft.is_none());
+  assert!(matches!(editor.model.limited, Some(DrawingLimit::Drawings)));
   editor.pointer_up_with(&state, window.hwnd, || Ok(()));
-  editor.limited = None;
+  editor.model.limited = None;
   action(&mut editor, &mut state, window.hwnd, 13);
   state.cursor_pos = (600., 450.);
   assert!(editor.pointer_down_with(&state, window.hwnd, |_| true));
   assert!(editor.text_edit.is_none());
-  assert!(matches!(editor.limited, Some(DrawingLimit::Drawings)));
+  assert!(matches!(editor.model.limited, Some(DrawingLimit::Drawings)));
 }
 
 #[test]
@@ -572,15 +587,15 @@ fn right_click_cancels_a_gesture_or_deletes_the_drawing_under_the_pointer() {
   state.cursor_pos = (400., 300.);
   assert!(editor.pointer_down_with(&state, window.hwnd, |_| true));
   assert!(editor.secondary_click(&state, window.hwnd));
-  assert!(editor.draft.is_none());
+  assert!(editor.model.draft.is_none());
   editor.pointer_up_with(&state, window.hwnd, || Ok(()));
-  assert_eq!(editor.annotations, vec![drawing.clone()]);
+  assert_eq!(editor.model.annotations, vec![drawing.clone()]);
   // Over the drawing it is deleted as one undoable step.
   state.cursor_pos = (160., 200.);
   assert!(editor.secondary_click(&state, window.hwnd));
-  assert!(editor.annotations.is_empty());
-  editor.undo();
-  assert_eq!(editor.annotations, vec![drawing]);
+  assert!(editor.model.annotations.is_empty());
+  editor.model.undo();
+  assert_eq!(editor.model.annotations, vec![drawing]);
   // While typing, right-click belongs to the text field.
   state.cursor_pos = (400., 300.);
   editor.start_text(&state, window.hwnd, None).unwrap();
@@ -606,7 +621,7 @@ fn escape_cancels_moves_node_editing_and_text_and_enter_finishes_a_stroke() {
   let mut state = controller();
   let mut editor = AnnotationEditor::new("en".into());
   let drawing = draw_rectangle(&mut editor, &mut state, window.hwnd);
-  editor.moving = Some(ObjectMove {
+  editor.model.moving = Some(ObjectMove {
     index: 0,
     before: drawing.clone(),
     preview: Annotation {
@@ -615,14 +630,14 @@ fn escape_cancels_moves_node_editing_and_text_and_enter_finishes_a_stroke() {
     },
     start: (160, 160),
   });
-  editor.toolbar_press = true;
+  editor.model.toolbar_press = true;
   assert!(editor.keydown(&state, window.hwnd, 0x1b));
-  assert!(editor.moving.is_none() && !editor.toolbar_press);
-  assert_eq!(editor.annotations, vec![drawing.clone()]);
-  editor.node_mode = Some(drawing.id);
-  editor.selected_node = Some(0);
+  assert!(editor.model.moving.is_none() && !editor.model.toolbar_press);
+  assert_eq!(editor.model.annotations, vec![drawing.clone()]);
+  editor.model.node_mode = Some(drawing.id);
+  editor.model.selected_node = Some(0);
   assert!(editor.keydown(&state, window.hwnd, 0x1b));
-  assert!(editor.node_mode.is_none() && editor.selected_node.is_none());
+  assert!(editor.model.node_mode.is_none() && editor.model.selected_node.is_none());
   // Escape discards new text, Enter commits it.
   state.cursor_pos = (400., 300.);
   editor.start_text(&state, window.hwnd, None).unwrap();
@@ -637,10 +652,10 @@ fn escape_cancels_moves_node_editing_and_text_and_enter_finishes_a_stroke() {
   editor.modifiers_changed(&state, window.hwnd);
   assert!(editor.keydown(&state, window.hwnd, 0x25));
   assert!(!editor.keydown(&state, window.hwnd, 0x0d));
-  assert!(editor.draft.is_none());
-  assert_eq!(editor.annotations.len(), 2);
+  assert!(editor.model.draft.is_none());
+  assert_eq!(editor.model.annotations.len(), 2);
   // T with a selected text drawing reopens it for editing.
-  editor.annotations.clear();
+  editor.model.annotations.clear();
   state.cursor_pos = (300., 300.);
   editor.start_text(&state, window.hwnd, None).unwrap();
   let child = editor.text_edit.as_ref().unwrap().field.hwnd;
@@ -650,7 +665,7 @@ fn escape_cancels_moves_node_editing_and_text_and_enter_finishes_a_stroke() {
   .unwrap();
   editor.text_changed(&state, window.hwnd, Some(child));
   editor.complete_text(window.hwnd, true, Some(child));
-  editor.selected = Some(editor.annotations[0].id);
+  editor.model.selected = Some(editor.model.annotations[0].id);
   assert!(editor.keydown(&state, window.hwnd, 0x54));
   assert!(editor.text_edit.is_some(), "T reopens the selected text");
   editor.complete_text(window.hwnd, false, None);
@@ -664,38 +679,38 @@ fn pointer_popovers_apply_styles_dismiss_without_drawing_and_failed_grip_capture
   let mut editor = AnnotationEditor::new("en".into());
   action(&mut editor, &mut state, window.hwnd, 1);
   action(&mut editor, &mut state, window.hwnd, 7);
-  assert!(editor.color_open);
-  let panel = editor.picker_rect(&state, AnnotationEditor::confirmed(&state).unwrap());
-  let m = editor.metrics(&state, AnnotationEditor::confirmed(&state).unwrap());
+  assert!(editor.model.color_open);
+  let panel = editor.picker_rect(&state, EditorModel::confirmed(&state).unwrap());
+  let m = editor.metrics(&state, EditorModel::confirmed(&state).unwrap());
   click(
     &mut editor,
     &mut state,
     window.hwnd,
     center(color_cell(panel, 5, m)),
   );
-  assert_eq!(editor.color, 5);
-  assert!(!editor.color_open);
+  assert_eq!(editor.model.color, 5);
+  assert!(!editor.model.color_open);
   action(&mut editor, &mut state, window.hwnd, 11);
-  let panel = editor.picker_rect(&state, AnnotationEditor::confirmed(&state).unwrap());
-  let m = editor.metrics(&state, AnnotationEditor::confirmed(&state).unwrap());
+  let panel = editor.picker_rect(&state, EditorModel::confirmed(&state).unwrap());
+  let m = editor.metrics(&state, EditorModel::confirmed(&state).unwrap());
   click(
     &mut editor,
     &mut state,
     window.hwnd,
     center(width_row(panel, 2, m)),
   );
-  assert_eq!(editor.width, 10);
-  assert!(!editor.width_open);
+  assert_eq!(editor.model.width, 10);
+  assert!(!editor.model.width_open);
   action(&mut editor, &mut state, window.hwnd, 7);
   click(&mut editor, &mut state, window.hwnd, (400., 300.));
-  assert!(!editor.color_open);
-  assert!(editor.annotations.is_empty() && editor.draft.is_none());
-  let toolbar = editor.toolbar_rect(&state, AnnotationEditor::confirmed(&state).unwrap());
-  let m = editor.metrics(&state, AnnotationEditor::confirmed(&state).unwrap());
+  assert!(!editor.model.color_open);
+  assert!(editor.model.annotations.is_empty() && editor.model.draft.is_none());
+  let toolbar = editor.toolbar_rect(&state, EditorModel::confirmed(&state).unwrap());
+  let m = editor.metrics(&state, EditorModel::confirmed(&state).unwrap());
   state.cursor_pos = center(toolbar_grip(toolbar, m));
   assert!(editor.pointer_down_with(&state, window.hwnd, |_| false));
   assert!(editor.toolbar_drag.is_none());
-  assert!(!editor.toolbar_press);
+  assert!(!editor.model.toolbar_press);
   assert!(!editor.pointer_up_with(&state, window.hwnd, || panic!(
     "failed capture is not owned"
   )));
@@ -714,7 +729,7 @@ fn the_redact_button_covers_all_text_and_shift_click_only_sensitive_text() {
     },
   );
   editor.monitors.clear();
-  editor.tool = Tool::Blur;
+  editor.model.tool = Tool::Blur;
   action(&mut editor, &mut state, window.hwnd, 11);
   assert_eq!(editor.redaction.waiting_for(), Some(Mode::All));
   editor.redaction.cancel();
@@ -754,10 +769,10 @@ fn highlighter_strokes_along_text_snap_shift_draws_straight_and_alt_keeps_freeha
     },
   );
   editor.monitors.clear();
-  let chosen = editor.width;
+  let chosen = editor.model.width;
   // H starts finding the crop's lines in the background.
   assert!(editor.keydown(&state, window.hwnd, 0x48));
-  assert_eq!(editor.tool, Tool::Highlighter);
+  assert_eq!(editor.model.tool, Tool::Highlighter);
   let crop = editor.redaction_crop(&state).expect("crop");
   let started = std::time::Instant::now();
   while editor.redaction.lines_in(crop).is_none() {
@@ -781,7 +796,7 @@ fn highlighter_strokes_along_text_snap_shift_draws_straight_and_alt_keeps_freeha
         assert!(editor.pointer_move(state, window.hwnd, position(x, y)));
       }
       assert!(editor.pointer_up_with(state, window.hwnd, || Ok(())));
-      editor.annotations.last().expect("stroke").clone()
+      editor.model.annotations.last().expect("stroke").clone()
     };
   let along = [
     (line.left + 4, middle + 2),
@@ -796,12 +811,12 @@ fn highlighter_strokes_along_text_snap_shift_draws_straight_and_alt_keeps_freeha
   assert_eq!(band.width, (height + 2) / 3);
   assert!(band.stroke_width() >= height);
   // Selecting the band keeps the size picker's own width for the next drawing.
-  assert_eq!(editor.selected, Some(band.id));
-  assert_eq!(editor.width, chosen);
+  assert_eq!(editor.model.selected, Some(band.id));
+  assert_eq!(editor.model.width, chosen);
 
   // Alt keeps the hand-drawn stroke; the band goes first, or pressing on it would move it.
-  editor.undo();
-  editor.selected = None;
+  editor.model.undo();
+  editor.model.selected = None;
   state.modifiers.alt = true;
   let free = drag(&mut editor, &mut state, &along);
   state.modifiers.alt = false;
@@ -810,7 +825,7 @@ fn highlighter_strokes_along_text_snap_shift_draws_straight_and_alt_keeps_freeha
 
   // Shift draws a straight stroke, level or upright, wherever it goes; with Alt it stays
   // where it was drawn even across text (without Alt, a straight stroke along text snaps too).
-  editor.selected = None;
+  editor.model.selected = None;
   state.modifiers.shift = true;
   state.modifiers.alt = true;
   let straight = drag(&mut editor, &mut state, &[(20, 20), (60, 28), (140, 31)]);

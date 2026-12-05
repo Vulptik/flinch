@@ -133,6 +133,7 @@ impl Journal {
 /// Move `from` to `to` on the same volume, failing if `to` exists. `std::fs::rename` replaces
 /// an existing destination on Windows, so an existence check before it leaves a race in which
 /// a file created meanwhile is silently overwritten; this move refuses atomically instead.
+#[cfg(windows)]
 pub fn move_no_replace(from: &Path, to: &Path, stage: &str) -> Result<()> {
   use std::os::windows::ffi::OsStrExt;
   use windows::Win32::Storage::FileSystem::{MOVEFILE_WRITE_THROUGH, MoveFileExW};
@@ -147,6 +148,13 @@ pub fn move_no_replace(from: &Path, to: &Path, stage: &str) -> Result<()> {
     )
   }
   .map_err(|error| EngineError::new(ErrorKind::Io, stage, error.to_string()))
+}
+/// Unix version of the same contract: creating a hard link fails atomically when `to` exists,
+/// then the source name is removed. A failed removal is reported, leaving both names in place.
+#[cfg(not(windows))]
+pub fn move_no_replace(from: &Path, to: &Path, stage: &str) -> Result<()> {
+  fs::hard_link(from, to).map_err(|e| EngineError::io(stage, e))?;
+  fs::remove_file(from).map_err(|e| EngineError::io(stage, e))
 }
 pub fn write_json(path: &Path, value: &impl Serialize) -> Result<()> {
   let bytes = serde_json::to_vec_pretty(value).map_err(|e| EngineError::protocol(e.to_string()))?;

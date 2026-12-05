@@ -1,4 +1,4 @@
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use anyhow::Result;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
@@ -19,52 +19,22 @@ use crate::overlay::gdi::window::{
   register_overlay_class, run_message_loop, show_window_topmost, unregister_overlay_class,
 };
 use crate::overlay::recording_toolbar::{
-  HoverTarget, PauseState, RecordingPhase, TOOLBAR_METRICS, TimerTextStyle, ToolbarAnimation,
-  ToolbarLayout, ToolbarMetrics, draw_toolbar_animated, fitted_metrics, recording_pulse_alpha,
-  status_dot_color,
+  HoverTarget, TimerTextStyle, ToolbarLayout, ToolbarMetrics, ToolbarModel, draw_toolbar_animated,
 };
 
 const MOTION_TIMER_ID: usize = 0x464c;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-struct PaintKey {
-  opacity: u8,
-  hover_alpha: [u8; 4],
-  microphone: Option<crate::overlay::recording_toolbar::MicrophoneState>,
-  dot_color: [u8; 3],
-  pressed: HoverTarget,
-  pulse_alpha: u8,
-  phase: RecordingPhase,
-  paused: bool,
-  seconds: u64,
-  hover: HoverTarget,
-  position: (i32, i32),
-}
-
+/// The recording toolbar's window: the shared toolbar state (`ToolbarModel`, reached through
+/// `Deref`) and what only this window needs.
 pub struct RecordingOverlayShell {
-  motion: crate::overlay::motion::Motion,
+  pub model: ToolbarModel,
   precise_clock: bool,
   motion_timer: bool,
-  dot_phase: RecordingPhase,
-  dot_from: [u8; 3],
-  dot_color: [u8; 3],
   pub diagnostics: Option<crate::overlay::performance::Diagnostics>,
-  pub start_time: Instant,
-  pub pause_state: PauseState,
-  pub hover: HoverTarget,
   pub hwnd: HWND,
   pub chrome: crate::overlay::chrome::Renderer,
-  pub lang: String,
-  pub phase: RecordingPhase,
-  pub confirmed_elapsed: Option<Duration>,
-  pub metrics: ToolbarMetrics,
-  /// The microphone button's state; `None` shows no button.
-  pub microphone: Option<crate::overlay::recording_toolbar::MicrophoneState>,
-  metric_key: Option<(RecordingPhase, usize, TimerTextStyle, bool)>,
   drag_offset: Option<(i32, i32)>,
   drag_monitors: Vec<crate::monitors::MonitorInfo>,
-  painted: Option<PaintKey>,
-  pressed: Option<(HoverTarget, Instant)>,
   /// Chromium's hands for the drag grip, created on first use on this overlay thread.
   hands: Option<crate::overlay::screenshot::cursors::ToolCursors>,
   hands_failed: bool,
@@ -111,119 +81,31 @@ pub trait RecordingOverlayMode: Sized + 'static {
 impl RecordingOverlayShell {
   pub fn new(start_time: Instant, lang: String) -> Self {
     Self {
-      motion: crate::overlay::motion::Motion::new(),
+      model: ToolbarModel::new(start_time, lang),
       precise_clock: false,
       motion_timer: false,
-      dot_phase: RecordingPhase::Starting,
-      dot_from: status_dot_color(RecordingPhase::Starting),
-      dot_color: status_dot_color(RecordingPhase::Starting),
       diagnostics: crate::overlay::performance::Diagnostics::from_env("recording_hud"),
-      start_time,
-      pause_state: PauseState::default(),
-      hover: HoverTarget::None,
       hwnd: HWND::default(),
       chrome: crate::overlay::chrome::Renderer::default(),
-      lang,
-      phase: RecordingPhase::Starting,
-      confirmed_elapsed: None,
-      metrics: TOOLBAR_METRICS,
-      microphone: None,
-      metric_key: None,
       drag_offset: None,
       drag_monitors: Vec::new(),
-      painted: None,
-      pressed: None,
       hands: None,
       hands_failed: false,
     }
   }
+}
 
-  pub fn elapsed(&self, now: Instant) -> Duration {
-    self
-      .confirmed_elapsed
-      .unwrap_or_else(|| self.pause_state.elapsed_since(self.start_time, now))
+impl std::ops::Deref for RecordingOverlayShell {
+  type Target = ToolbarModel;
+
+  fn deref(&self) -> &ToolbarModel {
+    &self.model
   }
+}
 
-  pub fn set_paused(&mut self, paused: bool, now: Instant) -> bool {
-    self.pause_state.set_paused(paused, now)
-  }
-
-  pub fn acknowledge_pause(&mut self, paused: bool, elapsed: Duration, now: Instant) {
-    self.start_time = now.checked_sub(elapsed).unwrap_or_else(|| {
-      tracing::error!("Recorder elapsed duration exceeds the monotonic clock range");
-      now
-    });
-    self.pause_state = PauseState::default();
-    self.set_paused(paused, now);
-    self.phase = if paused {
-      RecordingPhase::Paused
-    } else {
-      RecordingPhase::Recording
-    };
-  }
-
-  pub fn is_paused(&self) -> bool {
-    self.pause_state.is_paused
-  }
-
-  fn pressed_target(&self, now: Instant) -> HoverTarget {
-    match self.pressed {
-      Some((target, started))
-        if now.saturating_duration_since(started) < Duration::from_millis(160) =>
-      {
-        target
-      },
-      _ => HoverTarget::None,
-    }
-  }
-
-  pub fn needs_paint(&mut self, position: (i32, i32)) -> bool {
-    let now = Instant::now();
-    let was_animating = self.motion.active();
-    if self.dot_phase != self.phase {
-      self.dot_from = self.dot_color;
-      self.dot_phase = self.phase;
-    }
-    self.motion.update(
-      true,
-      self.phase as u8 + 1,
-      match self.hover {
-        HoverTarget::Drag => Some(60),
-        HoverTarget::Microphone => Some(3),
-        HoverTarget::Pause => Some(1),
-        HoverTarget::Stop => Some(2),
-        HoverTarget::None => None,
-      },
-      now,
-    );
-    self.dot_color = crate::overlay::motion::blend_rgb(
-      self.dot_from,
-      status_dot_color(self.phase),
-      self.motion.popup_alpha(now),
-    );
-    let key = PaintKey {
-      opacity: self.motion.toolbar_alpha(now),
-      hover_alpha: [
-        self.motion.hover_alpha(60, now),
-        self.motion.hover_alpha(1, now),
-        self.motion.hover_alpha(2, now),
-        self.motion.hover_alpha(3, now),
-      ],
-      microphone: self.microphone,
-      dot_color: self.dot_color,
-      pressed: self.pressed_target(Instant::now()),
-      pulse_alpha: recording_pulse_alpha(self.phase, self.start_time.elapsed()),
-      phase: self.phase,
-      paused: self.is_paused(),
-      seconds: self.elapsed(Instant::now()).as_secs(),
-      hover: self.hover,
-      position,
-    };
-    if self.painted == Some(key) && (!was_animating || self.motion.active()) {
-      return false;
-    }
-    self.painted = Some(key);
-    true
+impl std::ops::DerefMut for RecordingOverlayShell {
+  fn deref_mut(&mut self) -> &mut ToolbarModel {
+    &mut self.model
   }
 }
 
@@ -340,27 +222,10 @@ pub fn fit_recording_bar<M: RecordingOverlayMode>(
   if window.shell.drag_offset.is_some() {
     return Ok(());
   }
-  let elapsed = window.shell.elapsed(Instant::now());
-  let microphone = window.shell.microphone.is_some();
-  let key = (
-    window.shell.phase,
-    crate::overlay::recording_toolbar::format_elapsed_hms(elapsed).len(),
-    style,
-    microphone,
-  );
-  if window.shell.metric_key == Some(key) {
+  let shell = &mut window.shell;
+  let Some(metrics) = shell.model.refit(&mut shell.chrome, style)? else {
     return Ok(());
-  }
-  let metrics = crate::overlay::recording_toolbar::with_microphone(
-    fitted_metrics(
-      &mut window.shell.chrome,
-      &window.shell.lang,
-      window.shell.phase,
-      elapsed,
-      style,
-    )?,
-    microphone,
-  );
+  };
   let (x, y) = window.mode.toolbar_position();
   let proposed = (x + window.shell.metrics.width - metrics.width, y);
   let monitors = crate::monitors::list_monitors();
@@ -376,7 +241,6 @@ pub fn fit_recording_bar<M: RecordingOverlayMode>(
   );
   window.mode.set_toolbar_position(position.0, position.1);
   window.shell.metrics = metrics;
-  window.shell.metric_key = Some(key);
   Ok(())
 }
 
@@ -394,11 +258,7 @@ pub fn track_mouse_leave(hwnd: HWND) {
 }
 
 pub fn update_hover(shell: &mut RecordingOverlayShell, hover: HoverTarget) -> bool {
-  if shell.hover == hover {
-    return false;
-  }
-  shell.hover = hover;
-  true
+  shell.model.update_hover(hover)
 }
 
 pub fn reset_hover(shell: &mut RecordingOverlayShell) -> bool {
@@ -495,30 +355,21 @@ pub fn draw_recording_toolbar(
     }
     shell.motion_timer = false;
   }
+  let model = &shell.model;
   draw_toolbar_animated(
     bitmap,
     &mut shell.chrome,
     layout,
     metrics,
-    shell.hover,
+    model.hover,
     is_paused,
     elapsed,
     timer_style,
-    &shell.lang,
-    shell.phase,
-    recording_pulse_alpha(shell.phase, now.saturating_duration_since(shell.start_time)),
+    &model.lang,
+    model.phase,
+    model.pulse_alpha(now),
     pressed,
-    ToolbarAnimation {
-      opacity: shell.motion.toolbar_alpha(now),
-      hover: [
-        shell.motion.hover_alpha(60, now),
-        shell.motion.hover_alpha(1, now),
-        shell.motion.hover_alpha(2, now),
-        shell.motion.hover_alpha(3, now),
-      ],
-      dot_color: shell.dot_color,
-      microphone: shell.microphone,
-    },
+    model.animation(now),
   )
 }
 
@@ -854,6 +705,8 @@ where
 #[cfg(test)]
 mod tests {
   use super::*;
+  use crate::overlay::recording_toolbar::{RecordingPhase, TOOLBAR_METRICS};
+  use std::time::Duration;
 
   #[test]
   fn the_grip_shows_an_open_hand_that_closes_while_dragging() {

@@ -1,18 +1,8 @@
 // src/screenshot/platform/windows/utils.rs
 // Shared utility functions for Windows capture methods
 
-use anyhow::{Context, Result};
-use windows::{
-  Win32::{
-    Foundation::HMODULE,
-    Graphics::{
-      Direct3D::{D3D_DRIVER_TYPE_UNKNOWN, D3D_FEATURE_LEVEL_11_0},
-      Direct3D11::{D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext},
-      Dxgi::{CreateDXGIFactory1, IDXGIAdapter, IDXGIAdapter1, IDXGIFactory1, IDXGIOutput},
-    },
-  },
-  core::Interface,
-};
+use anyhow::Result;
+use windows::Win32::Graphics::Dxgi::{IDXGIAdapter1, IDXGIFactory1, IDXGIOutput};
 
 /// Helper to format HRESULT errors with common error names
 pub fn format_hresult(hresult: windows::core::HRESULT) -> String {
@@ -205,74 +195,6 @@ fn find_adapter_with_output_for_monitor_with<A, O>(
 
     adapter_idx += 1;
   }
-}
-
-/// Helper function to create D3D11 device (shared between Desktop Duplication and WGC)
-pub unsafe fn create_d3d11_device() -> Result<(ID3D11Device, ID3D11DeviceContext)> {
-  let factory: IDXGIFactory1 = unsafe { CreateDXGIFactory1() }
-    .inspect_err(|e| {
-      let hresult = e.code();
-      tracing::error!(
-          operation = "create_d3d11_device",
-          hresult = %format_hresult(hresult),
-          "Failed to create DXGI factory"
-      );
-    })
-    .context("Failed to create DXGI factory")?;
-
-  let (adapter1, _output) = unsafe { find_hardware_adapter_with_output(&factory) }
-    .context("Failed to find hardware adapter with outputs")?;
-
-  let adapter: IDXGIAdapter = adapter1
-    .cast()
-    .inspect_err(|e| {
-      let hresult = e.code();
-      tracing::error!(
-          operation = "create_d3d11_device",
-          hresult = %format_hresult(hresult),
-          "Failed to cast adapter"
-      );
-    })
-    .context("Failed to cast adapter")?;
-
-  let mut device: Option<ID3D11Device> = None;
-  let mut device_context: Option<ID3D11DeviceContext> = None;
-  let mut feature_level = D3D_FEATURE_LEVEL_11_0;
-
-  let feature_levels = [
-    D3D_FEATURE_LEVEL_11_0,
-    windows::Win32::Graphics::Direct3D::D3D_FEATURE_LEVEL_10_1,
-    windows::Win32::Graphics::Direct3D::D3D_FEATURE_LEVEL_10_0,
-  ];
-
-  unsafe {
-    D3D11CreateDevice(
-      Some(&adapter),
-      D3D_DRIVER_TYPE_UNKNOWN,
-      HMODULE(std::ptr::null_mut()),
-      windows::Win32::Graphics::Direct3D11::D3D11_CREATE_DEVICE_FLAG::default(),
-      Some(&feature_levels),
-      windows::Win32::Graphics::Direct3D11::D3D11_SDK_VERSION,
-      Some(&mut device),
-      Some(&mut feature_level),
-      Some(&mut device_context),
-    )
-  }
-  .inspect_err(|e| {
-    let hresult = e.code();
-    tracing::error!(
-        operation = "create_d3d11_device",
-        hresult = %format_hresult(hresult),
-        "Failed to create D3D11 device"
-    );
-  })
-  .context("Failed to create D3D11 device")?;
-
-  let device = device.ok_or_else(|| anyhow::anyhow!("D3D11 device is None after creation"))?;
-  let device_context =
-    device_context.ok_or_else(|| anyhow::anyhow!("D3D11 device context is None after creation"))?;
-
-  Ok((device, device_context))
 }
 
 #[cfg(test)]

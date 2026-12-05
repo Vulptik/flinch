@@ -63,7 +63,11 @@ pub(super) fn layout(
       &wide,
       format,
       width as f32,
-      if centered { 36.0 } else { MAX_HEIGHT },
+      if centered {
+        super::annotations::MARKER_BOX as f32
+      } else {
+        MAX_HEIGHT
+      },
     )?
   })
 }
@@ -92,25 +96,4 @@ pub(super) fn measure_text(content: String, size: i32, wrap_width: i32) -> Resul
     extent: (width.ceil().max(1.0) as i32, height.ceil().max(1.0) as i32),
     appearance: TextAppearance::Plain,
   })
-}
-
-#[cfg(test)]
-mod tests {
-  use super::*;
-
-  #[test]
-  fn measurement_handles_fallback_scripts_wrapping_and_limits() {
-    for content in ["Café 日本語 🙂", "مرحبا بالعالم", "a\n\nb", "", "e\u{301}"] {
-      let data = measure_text(content.into(), 24, 120).expect("DirectWrite measurement");
-      assert!(data.extent.0 > 0 && data.extent.1 > 0);
-      let repeated = measure_text(content.into(), 24, 120).expect("repeat measurement");
-      assert_eq!(data, repeated);
-    }
-    let narrow = measure_text("unbrokenword".repeat(10), 24, 40).expect("emergency wrap");
-    let wide = measure_text("unbrokenword".repeat(10), 24, 400).expect("wide wrap");
-    assert!(narrow.extent.1 > wide.extent.1);
-    assert!(measure_text("x".repeat(2049), 24, 120).is_err());
-    assert!(measure_text("x".into(), 65, 120).is_err());
-    assert!(measure_text("x".into(), 24, 0).is_err());
-  }
 }

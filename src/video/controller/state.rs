@@ -12,13 +12,11 @@ pub enum RecordingStatus {
   Recording,
   Paused,
   Stopping,
-  #[allow(dead_code)]
   Error,
 }
 
 /// Recording statistics
 #[derive(Debug, Clone)]
-#[allow(dead_code)]
 pub struct RecordingStats {
   pub status: RecordingStatus,
   pub duration_ms: u64,

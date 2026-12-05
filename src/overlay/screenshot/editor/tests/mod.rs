@@ -1,6 +1,7 @@
 use super::layout::*;
-use super::objects::{constrained_endpoint, shortcut_tool};
 use super::*;
+use crate::overlay::screenshot::model::constrained_endpoint;
+use crate::overlay::screenshot::model::shortcut_tool;
 use crate::overlay::selection::SelectionInteraction;
 use crate::overlay::selection_core::SelectionControllerState;
 use crate::screenshot::annotations::{Label, MAX_POINTS, text_data};
@@ -16,7 +17,7 @@ mod toolbar;
 mod transactions;
 
 fn crop_tuple(controller: &SelectionControllerState) -> (f64, f64, f64, f64) {
-  let rect = AnnotationEditor::confirmed(controller).expect("idle crop");
+  let rect = EditorModel::confirmed(controller).expect("idle crop");
   (rect.x, rect.y, rect.w, rect.h)
 }
 

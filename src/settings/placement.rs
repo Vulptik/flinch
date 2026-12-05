@@ -5,6 +5,7 @@ use anyhow::Context;
 use flinch_settings::slint::{self, ComponentHandle, winit_030::WinitWindowAccessor};
 use flinch_settings::ui::SettingsWindow;
 use serde::{Deserialize, Serialize};
+#[cfg(windows)]
 use windows::Win32::{
   Foundation::{POINT, RECT},
   Graphics::Gdi::{
@@ -96,6 +97,16 @@ fn initialize_with(
   Ok(())
 }
 
+/// Unix: `rename` replaces the saved file atomically.
+#[cfg(not(windows))]
+fn write(path: &std::path::Path, position: Position) -> anyhow::Result<()> {
+  let temporary = path.with_extension("json.tmp");
+  std::fs::write(&temporary, serde_json::to_vec(&position)?)
+    .context("Write placement temporary file")?;
+  std::fs::rename(&temporary, path).context("Replace saved settings placement")
+}
+
+#[cfg(windows)]
 fn write(path: &std::path::Path, position: Position) -> anyhow::Result<()> {
   use std::os::windows::ffi::OsStrExt;
   use windows::{
@@ -118,6 +129,7 @@ fn write(path: &std::path::Path, position: Position) -> anyhow::Result<()> {
   .context("Replace saved settings placement")
 }
 
+#[cfg(windows)]
 fn fit(saved: Option<Position>, work: RECT, size: (i32, i32)) -> Position {
   let max_x = (work.right - size.0).max(work.left);
   let max_y = (work.bottom - size.1).max(work.top);
@@ -138,6 +150,13 @@ pub(super) fn restore(window: &SettingsWindow) -> Result<(), String> {
   restore_inner(window).map_err(|error| error.to_rich_string())
 }
 
+/// On Wayland the compositor places windows; applications cannot. X11 placement is not ported.
+#[cfg(not(windows))]
+fn restore_inner(_window: &SettingsWindow) -> anyhow::Result<()> {
+  Ok(())
+}
+
+#[cfg(windows)]
 fn restore_inner(window: &SettingsWindow) -> anyhow::Result<()> {
   let saved = STATE.with(|state| state.borrow().as_ref().and_then(|state| state.saved));
   let point = saved.map_or(pointer()?, |p| POINT { x: p.x, y: p.y });
@@ -170,6 +189,7 @@ fn restore_inner(window: &SettingsWindow) -> anyhow::Result<()> {
   Ok(())
 }
 
+#[cfg(windows)]
 fn pointer() -> anyhow::Result<POINT> {
   let mut pointer = POINT::default();
   // SAFETY: The pointer is writable; monitor handles are queried and used only on this thread.
@@ -179,6 +199,7 @@ fn pointer() -> anyhow::Result<POINT> {
 
 /// Slint's backend size is not initialized until show; use the UI's declared
 /// dimensions to position the native window before its first visible frame.
+#[cfg(windows)]
 fn physical_size(monitor: HMONITOR, width: f32, height: f32) -> anyhow::Result<(i32, i32)> {
   let (mut dpi_x, mut dpi_y) = (0, 0);
   // SAFETY: The monitor is live and both DPI outputs are writable.
@@ -200,6 +221,17 @@ pub(super) fn center_on_pointer(
   center_on_pointer_inner(window, width, height).map_err(|error| error.to_rich_string())
 }
 
+/// On Wayland the compositor places windows; applications cannot. X11 placement is not ported.
+#[cfg(not(windows))]
+fn center_on_pointer_inner(
+  _window: &slint::Window,
+  _width: f32,
+  _height: f32,
+) -> anyhow::Result<()> {
+  Ok(())
+}
+
+#[cfg(windows)]
 fn center_on_pointer_inner(window: &slint::Window, width: f32, height: f32) -> anyhow::Result<()> {
   // SAFETY: A valid point and documented nearest-monitor flag are passed.
   let monitor = unsafe { MonitorFromPoint(pointer()?, MONITOR_DEFAULTTONEAREST) };
@@ -338,6 +370,7 @@ mod tests {
       Some("ui-state.json")
     );
   }
+  #[cfg(windows)]
   #[test]
   fn centers_and_clamps_in_work_area_with_negative_origin() {
     let work = RECT {

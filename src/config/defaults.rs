@@ -13,11 +13,19 @@ pub fn default_screenshot_area_shortcut() -> String {
 }
 
 pub fn default_screenshot_fullscreen_shortcut() -> String {
-  "Shift+PrintScreen".to_string()
+  #[cfg(windows)]
+  return "Shift+PrintScreen".to_string();
+  // GNOME keeps Shift+Print for its own screenshot.
+  #[cfg(not(windows))]
+  return "Ctrl+Shift+PrintScreen".to_string();
 }
 
 pub fn default_screenshot_active_window_shortcut() -> String {
-  "Alt+PrintScreen".to_string()
+  #[cfg(windows)]
+  return "Alt+PrintScreen".to_string();
+  // GNOME keeps Alt+Print for its own window screenshot.
+  #[cfg(not(windows))]
+  return "Ctrl+Alt+PrintScreen".to_string();
 }
 
 /// Unassigned by default so an update never takes a key from another app.
@@ -116,6 +124,7 @@ pub fn default_language() -> String {
 /// Setup writes it only when the choice differs from the Windows display language, and its
 /// uninstall removes it. A missing key or value, or any read failure, returns `None`; the
 /// caller validates the value.
+#[cfg(windows)]
 pub fn installer_language() -> Option<String> {
   read_user_short_string(
     windows::core::w!("Software\\FlinchInstaller"),
@@ -123,8 +132,15 @@ pub fn installer_language() -> Option<String> {
   )
 }
 
+/// Linux has no website setup, so there is never a setup language choice.
+#[cfg(not(windows))]
+pub fn installer_language() -> Option<String> {
+  None
+}
+
 /// Reads a short `REG_SZ` value under `HKEY_CURRENT_USER`. Values longer than the buffer are
 /// treated as unreadable, since no supported language tag is that long.
+#[cfg(windows)]
 fn read_user_short_string(
   key: windows::core::PCWSTR,
   name: windows::core::PCWSTR,
@@ -166,6 +182,7 @@ fn read_user_short_string(
 
 /// Decodes `REG_SZ` data, dropping only the trailing NUL terminators Windows adds. A NUL inside
 /// the value or invalid UTF-16 makes the value unreadable rather than cutting it short.
+#[cfg(windows)]
 fn decode_reg_sz(data: &[u16]) -> Option<String> {
   let end = data
     .iter()
@@ -240,6 +257,7 @@ pub fn default_check_for_updates() -> bool {
 mod tests {
   use super::*;
 
+  #[cfg(windows)]
   #[test]
   fn missing_registry_value_reads_as_none() {
     // Read-only lookups of a key no app creates; nothing is written.
@@ -252,6 +270,7 @@ mod tests {
     );
   }
 
+  #[cfg(windows)]
   #[test]
   fn reg_sz_drops_trailing_terminators_and_rejects_embedded_nul() {
     let units = |text: &str| text.encode_utf16().collect::<Vec<_>>();
@@ -322,7 +341,10 @@ mod tests {
     assert!(area.contains("PrintScreen"));
 
     let fullscreen = default_screenshot_fullscreen_shortcut();
+    #[cfg(windows)]
     assert_eq!(fullscreen, "Shift+PrintScreen");
+    #[cfg(not(windows))]
+    assert_eq!(fullscreen, "Ctrl+Shift+PrintScreen");
 
     let window = default_screenshot_active_window_shortcut();
     assert!(!window.is_empty());

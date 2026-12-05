@@ -111,6 +111,7 @@ fn headless_production_adapters_preserve_edits_errors_search_and_close_contracts
   screenshot_toggles();
   tray::menu_states();
   tray::recent_states();
+  tray::recent_captures_window();
   tray::choice_states();
   tray::delay_row_states();
   microphone_picker();

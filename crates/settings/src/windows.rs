@@ -1,6 +1,9 @@
+#[cfg(windows)]
 use crate::ui::{
-  SettingsWindow, TextPanelWindow, TrayChoiceWindow, TrayMenuWindow, TrayRecentWindow,
+  RecentCapturesWindow, SettingsWindow, TextPanelWindow, TrayChoiceWindow, TrayMenuWindow,
+  TrayRecentWindow,
 };
+#[cfg(windows)]
 use slint::ComponentHandle;
 
 #[path = "../../../windows/slint_chrome.rs"]
@@ -23,6 +26,21 @@ pub fn configure_fonts(window: &SettingsWindow) -> Result<(), Box<dyn std::error
 /// Slint globals are per window, so each window receives the resolved families.
 #[cfg(windows)]
 pub fn configure_text_panel(window: &TextPanelWindow) -> Result<(), Box<dyn std::error::Error>> {
+  window
+    .global::<crate::ui::Interaction>()
+    .set_motion_enabled(motion_enabled());
+  let (text, small, display) = font_families()?;
+  let families = window.global::<crate::ui::Typography>();
+  families.set_text_family(text.into());
+  families.set_small_family(small.into());
+  families.set_display_family(display.into());
+  Ok(())
+}
+
+#[cfg(windows)]
+pub fn configure_recent_captures(
+  window: &RecentCapturesWindow,
+) -> Result<(), Box<dyn std::error::Error>> {
   window
     .global::<crate::ui::Interaction>()
     .set_motion_enabled(motion_enabled());
@@ -110,20 +128,6 @@ fn font_families() -> Result<(&'static str, &'static str, &'static str), Box<dyn
 }
 
 #[cfg(not(windows))]
-pub fn configure_fonts(_: &SettingsWindow) -> Result<(), Box<dyn std::error::Error>> {
-  Err("Flinch settings requires Windows".into())
-}
-
-#[cfg(not(windows))]
-pub fn configure_tray_menu(
-  _: &TrayMenuWindow,
-  _: &TrayRecentWindow,
-  _: &TrayChoiceWindow,
-) -> Result<(), Box<dyn std::error::Error>> {
-  Err("Flinch settings requires Windows".into())
-}
-
-#[cfg(not(windows))]
-pub fn configure_text_panel(_: &TextPanelWindow) -> Result<(), Box<dyn std::error::Error>> {
-  Err("Flinch settings requires Windows".into())
-}
+pub use crate::linux::{
+  configure_fonts, configure_recent_captures, configure_text_panel, configure_tray_menu,
+};

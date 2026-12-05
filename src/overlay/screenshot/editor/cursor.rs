@@ -1,6 +1,7 @@
 //! Native cursor selection for drawing tools, handles and toolbar controls.
 
 use super::AnnotationEditor;
+use super::EditorModel;
 use super::layout::{contains, error_badge_rect, toolbar_grip};
 use crate::overlay::screenshot::cursors;
 use crate::overlay::selection::{HitResult, hit_test};
@@ -13,21 +14,25 @@ impl AnnotationEditor {
     &mut self,
     controller: &SelectionControllerState,
   ) -> Result<Option<windows::Win32::UI::WindowsAndMessaging::HCURSOR>> {
-    let inside = Self::confirmed(controller)
+    let inside = EditorModel::confirmed(controller)
       .is_some_and(|rect| matches!(hit_test(&rect, controller.cursor_pos), HitResult::Inside));
     let shape_handle = self
+      .model
       .moving
       .as_ref()
-      .and_then(|moving| crate::screenshot::shape::bounds(&moving.before).and(self.geometry_handle))
+      .and_then(|moving| {
+        crate::screenshot::shape::bounds(&moving.before).and(self.model.geometry_handle)
+      })
       .or_else(|| {
         self
           .geometry_handle_hit(controller.cursor_pos)
           .and_then(|(index, handle)| {
-            crate::screenshot::shape::bounds(&self.annotations[index]).map(|_| handle)
+            crate::screenshot::shape::bounds(&self.model.annotations[index]).map(|_| handle)
           })
       });
     if let Some(handle) = shape_handle.filter(|_| {
-      !self.toolbar_cursor(controller) || self.geometry_handle == Some(9) && self.moving.is_some()
+      !self.toolbar_cursor(controller)
+        || self.model.geometry_handle == Some(9) && self.model.moving.is_some()
     }) {
       if handle >= 16 {
         // SAFETY: Windows owns the shared precision cursor used for path nodes.
@@ -42,20 +47,22 @@ impl AnnotationEditor {
       }
       if handle == 9 {
         // Rotating grabs the drawing: open hand on hover, closed while turning.
-        return self.hand(self.moving.is_some());
+        return self.hand(self.model.moving.is_some());
       }
       use windows::Win32::UI::WindowsAndMessaging::{
         IDC_SIZENESW, IDC_SIZENS, IDC_SIZENWSE, IDC_SIZEWE, LoadCursorW,
       };
       let rotation = self
+        .model
         .moving
         .as_ref()
         .map(|m| m.preview.rotation_millidegrees)
         .or_else(|| {
           self
+            .model
             .annotations
             .iter()
-            .find(|a| Some(a.id) == self.selected)
+            .find(|a| Some(a.id) == self.model.selected)
             .map(|a| a.rotation_millidegrees)
         })
         .unwrap_or(0);
@@ -87,12 +94,12 @@ impl AnnotationEditor {
         .is_some_and(|edit| edit.moving.is_some());
       return self.hand(dragging);
     }
-    if self.resizing_text
+    if self.model.resizing_text
       || self
         .text_edit
         .as_ref()
         .is_some_and(|edit| edit.resizing.is_some())
-      || self.group_selection.len() < 2
+      || self.model.group_selection.len() < 2
         && self.text_resize_hit(controller.cursor_pos)
         && !self.toolbar_cursor(controller)
     {
@@ -118,32 +125,33 @@ impl AnnotationEditor {
       .map(Some)
       .map_err(Into::into);
     }
-    if self.moving.is_some()
+    if self.model.moving.is_some()
       || self.geometry_handle_hit(controller.cursor_pos).is_some()
         && !self.toolbar_cursor(controller)
-      || self.tool == Tool::Text
+      || self.model.tool == Tool::Text
         && inside
         && self
+          .model
           .hit_drawing(controller.cursor_pos)
-          .is_some_and(|index| self.annotations[index].tool == Tool::Text)
+          .is_some_and(|index| self.model.annotations[index].tool == Tool::Text)
         && !self.toolbar_cursor(controller)
     {
-      return self.hand(self.moving.is_some());
+      return self.hand(self.model.moving.is_some());
     }
     if inside
       && !self.toolbar_cursor(controller)
-      && self.hit_own_drawing(controller.cursor_pos).is_some()
+      && self.model.hit_own_drawing(controller.cursor_pos).is_some()
     {
       // The active tool can grab its own kind of drawing.
       return self.hand(false);
     }
-    if matches!(self.tool, Tool::Text | Tool::Marker) && self.drawing_cursor(controller) {
+    if matches!(self.model.tool, Tool::Text | Tool::Marker) && self.drawing_cursor(controller) {
       use windows::Win32::UI::WindowsAndMessaging::{IDC_CROSS, IDC_IBEAM, LoadCursorW};
       // SAFETY: shared system cursors remain owned by Windows.
       return unsafe {
         LoadCursorW(
           None,
-          if self.tool == Tool::Text {
+          if self.model.tool == Tool::Text {
             IDC_IBEAM
           } else {
             IDC_CROSS
@@ -153,22 +161,22 @@ impl AnnotationEditor {
       .map(Some)
       .map_err(Into::into);
     }
-    if self.object_mode
-      && (self.moving.is_some()
-        || Self::confirmed(controller)
+    if self.model.object_mode
+      && (self.model.moving.is_some()
+        || EditorModel::confirmed(controller)
           .is_some_and(|rect| matches!(hit_test(&rect, controller.cursor_pos), HitResult::Inside)))
     {
-      if self.moving.is_some() || self.hit_drawing(controller.cursor_pos).is_some() {
-        return self.hand(self.moving.is_some());
+      if self.model.moving.is_some() || self.model.hit_drawing(controller.cursor_pos).is_some() {
+        return self.hand(self.model.moving.is_some());
       }
       return cursors::system(windows::Win32::UI::WindowsAndMessaging::IDC_ARROW).map(Some);
     }
     if !self.drawing_cursor(controller) {
       // Outside the crop, every tool starts a new selection, so the selection cursor applies.
-      if Self::confirmed(controller).is_some_and(|rect| {
+      if EditorModel::confirmed(controller).is_some_and(|rect| {
         !matches!(hit_test(&rect, controller.cursor_pos), HitResult::Outside)
           || self.toolbar_cursor(controller)
-      }) && (self.object_mode || self.tool != Tool::Select)
+      }) && (self.model.object_mode || self.model.tool != Tool::Select)
       {
         // SAFETY: borrowed Windows cursor; crop handles are inactive outside the crop tool.
         return unsafe {
@@ -182,7 +190,7 @@ impl AnnotationEditor {
       }
       return Ok(None);
     }
-    match self.tool {
+    match self.model.tool {
       // Drawing tools use the Windows crosshair, which follows the user's pointer settings.
       Tool::Pen
       | Tool::Highlighter
@@ -229,9 +237,9 @@ impl AnnotationEditor {
   }
 
   fn drawing_cursor(&self, controller: &SelectionControllerState) -> bool {
-    self.draft.is_some()
-      || Self::confirmed(controller).is_some_and(|rect| {
-        self.tool != Tool::Select
+    self.model.draft.is_some()
+      || EditorModel::confirmed(controller).is_some_and(|rect| {
+        self.model.tool != Tool::Select
           && matches!(hit_test(&rect, controller.cursor_pos), HitResult::Inside)
           && !contains(self.toolbar_rect(controller, rect), controller.cursor_pos)
       })
@@ -239,7 +247,7 @@ impl AnnotationEditor {
 
   pub fn grip_cursor(&self, controller: &SelectionControllerState) -> bool {
     self.toolbar_drag.is_some()
-      || Self::confirmed(controller).is_some_and(|rect| {
+      || EditorModel::confirmed(controller).is_some_and(|rect| {
         contains(
           toolbar_grip(
             self.toolbar_rect(controller, rect),
@@ -251,12 +259,12 @@ impl AnnotationEditor {
   }
 
   pub fn toolbar_cursor(&self, controller: &SelectionControllerState) -> bool {
-    if self.moving.is_some() || self.draft.is_some() {
+    if self.model.moving.is_some() || self.model.draft.is_some() {
       return false;
     }
-    Self::confirmed(controller).is_some_and(|rect| {
+    EditorModel::confirmed(controller).is_some_and(|rect| {
       contains(self.toolbar_rect(controller, rect), controller.cursor_pos)
-        || self.toolbar_error().is_some_and(|(_, button)| {
+        || self.model.toolbar_error().is_some_and(|(_, button)| {
           contains(
             error_badge_rect(
               self.toolbar_rect(controller, rect),
@@ -266,7 +274,7 @@ impl AnnotationEditor {
             controller.cursor_pos,
           )
         })
-        || ((self.width_open || self.color_open)
+        || ((self.model.width_open || self.model.color_open)
           && contains(self.picker_rect(controller, rect), controller.cursor_pos))
     })
   }

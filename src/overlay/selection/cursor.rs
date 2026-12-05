@@ -1,6 +1,6 @@
 // Cursor icon helpers for the shared selection overlay — GDI/Win32 path
 
-use super::state::{Handle as ResizeHandle, HitResult};
+use super::state::HitResult;
 
 use windows::Win32::UI::WindowsAndMessaging::{
   HCURSOR, IDC_CROSS, IDC_SIZEALL, IDC_SIZENESW, IDC_SIZENS, IDC_SIZENWSE, IDC_SIZEWE, LoadCursorW,
@@ -10,20 +10,14 @@ use windows::core::PCWSTR;
 /// Returns the Win32 cursor ID constant for the given hit/idle state.
 /// Extracted for testability (no Win32 call).
 fn cursor_id_for_hit(hit: HitResult, is_idle: bool) -> PCWSTR {
-  if is_idle {
-    IDC_CROSS
-  } else {
-    match hit {
-      // A press outside a confirmed selection starts a new one.
-      HitResult::Outside => IDC_CROSS,
-      HitResult::Inside => IDC_SIZEALL,
-      HitResult::Handle(h) => match h {
-        ResizeHandle::NW | ResizeHandle::SE => IDC_SIZENWSE,
-        ResizeHandle::NE | ResizeHandle::SW => IDC_SIZENESW,
-        ResizeHandle::N | ResizeHandle::S => IDC_SIZENS,
-        ResizeHandle::W | ResizeHandle::E => IDC_SIZEWE,
-      },
-    }
+  use super::cursor_shape::{CursorShape, cursor_shape_for_hit};
+  match cursor_shape_for_hit(hit, is_idle) {
+    CursorShape::Crosshair => IDC_CROSS,
+    CursorShape::Move => IDC_SIZEALL,
+    CursorShape::ResizeNwse => IDC_SIZENWSE,
+    CursorShape::ResizeNesw => IDC_SIZENESW,
+    CursorShape::ResizeNs => IDC_SIZENS,
+    CursorShape::ResizeWe => IDC_SIZEWE,
   }
 }
 
@@ -38,6 +32,7 @@ pub fn cursor_for_hit(hit: HitResult, is_idle: bool) -> HCURSOR {
 #[cfg(test)]
 mod tests {
   use super::*;
+  use crate::overlay::selection::Handle as ResizeHandle;
 
   #[test]
   fn idle_always_crosshair() {

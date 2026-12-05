@@ -529,6 +529,12 @@ fn connect(menu: &Rc<RefCell<Menu>>, main: &TrayMenuWindow, recent: &TrayRecentW
     }
   });
   let weak = Rc::downgrade(menu);
+  recent.on_show_all(move || {
+    if let Some(menu) = weak.upgrade() {
+      act(&menu, "recent-window".into());
+    }
+  });
+  let weak = Rc::downgrade(menu);
   recent.on_back(move || {
     if let Some(menu) = weak.upgrade() {
       close_submenu(&menu);
@@ -605,7 +611,7 @@ fn fill(menu: &Rc<RefCell<Menu>>, app: &AppHandle, scale: f32) {
   let paused = crate::state::current_recording_session(app).map(|session| session.paused);
   let delay = crate::config::Config::current(app).capture_delay;
   let rows = layout::rows(labels, paused, delay);
-  let captures = crate::recent_captures::list(app);
+  let captures = crate::recent_captures::menu_list(app);
   super::tray::remember_menu_recent(captures.clone());
   let Ok(mut state) = menu.try_borrow_mut() else {
     return;
@@ -652,6 +658,9 @@ fn fill(menu: &Rc<RefCell<Menu>>, app: &AppHandle, scale: f32) {
   state.recent.set_show_label(labels.recent_show.into());
   state.recent.set_pin_label(labels.pin.into());
   state.recent.set_folder_label(labels.recent_folder.into());
+  state
+    .recent
+    .set_show_all_label(labels.recent_show_all.into());
   let keep: Vec<(PathBuf, i64)> = captures
     .iter()
     .map(|capture| (capture.path.clone(), capture.saved_at))
@@ -724,7 +733,7 @@ fn set_recent_rows(state: &Menu) {
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_default();
       TrayRecentRow {
-        name: layout::fit_middle(&name, state.recent.get_name_width(), |text| {
+        name: crate::recent_captures::fit_middle(&name, state.recent.get_name_width(), |text| {
           state.main.set_measure_text(text.into());
           state.main.get_measured_width()
         })

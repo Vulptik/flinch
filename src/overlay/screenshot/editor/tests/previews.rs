@@ -72,24 +72,26 @@ pub(super) fn render_store_listing_images() {
       .enumerate()
       {
         assert!(
-          editor.apply_change(crate::overlay::screenshot::history::Change {
-            counter: None,
-            index: editor.annotations.len(),
-            before: None,
-            after: Some(Annotation {
-              id: index as u64 + 1,
-              tool,
-              points,
-              label,
-              color: [239, 68, 68],
-              width: 3,
-              corner_radius: 0,
-              rotation_millidegrees: 0,
-              path_transform: crate::screenshot::path::IDENTITY,
-              curve_controls: Vec::new(),
-              pen_nodes: Vec::new(),
-            }),
-          })
+          editor
+            .model
+            .apply_change(crate::overlay::screenshot::history::Change {
+              counter: None,
+              index: editor.model.annotations.len(),
+              before: None,
+              after: Some(Annotation {
+                id: index as u64 + 1,
+                tool,
+                points,
+                label,
+                color: [239, 68, 68],
+                width: 3,
+                corner_radius: 0,
+                rotation_millidegrees: 0,
+                path_transform: crate::screenshot::path::IDENTITY,
+                curve_controls: Vec::new(),
+                pen_nodes: Vec::new(),
+              }),
+            })
         );
       }
       editor.paint_cached(
@@ -104,7 +106,7 @@ pub(super) fn render_store_listing_images() {
         },
         false,
       );
-      assert!(!editor.render_failed);
+      assert!(!editor.model.render_failed);
     }
     // SAFETY: complete this thread's GDI operations before reading the owned DIB.
     assert!(unsafe { GdiFlush() }.as_bool());
@@ -135,8 +137,8 @@ pub(super) fn render_store_listing_images() {
     shell.phase = crate::overlay::recording_toolbar::RecordingPhase::Recording;
     let metrics = fitted_metrics(
       &mut shell.chrome,
-      &shell.lang,
-      shell.phase,
+      &shell.model.lang,
+      shell.model.phase,
       std::time::Duration::from_secs(12),
       TimerTextStyle::Hms,
     )
@@ -315,31 +317,31 @@ pub(super) fn render_toolbar_previews() {
       });
     }
     if case == "drag-over-indicator" {
-      editor.toolbar_position = Some((199, 34));
+      editor.model.toolbar_position = Some((199, 34));
     }
     if !matches!(case, "area" | "full-height-area") {
-      editor.tool = Tool::Pen;
+      editor.model.tool = Tool::Pen;
     }
-    editor.color_open = matches!(case, "colors" | "scaled-200");
-    editor.width_open = matches!(case, "width" | "text" | "styles" | "scaled-150");
-    editor.text_style_open = case == "styles";
-    editor.text_error = case == "limit" || case.starts_with("error-");
+    editor.model.color_open = matches!(case, "colors" | "scaled-200");
+    editor.model.width_open = matches!(case, "width" | "text" | "styles" | "scaled-150");
+    editor.model.text_style_open = case == "styles";
+    editor.model.text_error = case == "limit" || case.starts_with("error-");
     if case == "limit" || case.starts_with("error-") {
-      editor.tool = Tool::Text;
+      editor.model.tool = Tool::Text;
     }
     if case == "error-bottom" {
-      editor.toolbar_position = Some((200, 590));
+      editor.model.toolbar_position = Some((200, 590));
     }
-    editor.error_details_pinned = case.starts_with("error-");
+    editor.model.error_details_pinned = case.starts_with("error-");
     if matches!(case, "text" | "styles" | "scaled-150") {
-      editor.tool = Tool::Text;
+      editor.model.tool = Tool::Text;
     }
     if case.starts_with("redact") {
-      editor.tool = Tool::Blur;
+      editor.model.tool = Tool::Blur;
     }
     if case == "redact-none" {
-      editor.redact_notice = Some("annotation_error_redact_none");
-      editor.error_details_pinned = true;
+      editor.model.redact_notice = Some("annotation_error_redact_none");
+      editor.model.error_details_pinned = true;
     }
     let show_indicator = editor.shows_selection_indicator(&shared.controller);
     draw_selection_scene_with_indicator(
@@ -389,7 +391,7 @@ pub(super) fn render_toolbar_previews() {
       },
       false,
     );
-    assert!(!editor.render_failed);
+    assert!(!editor.model.render_failed);
     // SAFETY: flush this thread's GDI writes before reading the owned target.
     assert!(unsafe { GdiFlush() }.as_bool());
     image::save_buffer(
@@ -447,14 +449,14 @@ pub(super) fn render_motion_preview() {
   encoder.set_repeat(Repeat::Infinite).expect("repeat");
   let mut editor = AnnotationEditor::new("en".into());
   editor.monitors.clear();
-  editor.tool = Tool::Pen;
+  editor.model.tool = Tool::Pen;
   let mut first = None;
   let mut settled = None;
   for frame in 0..90 {
     let phase = frame / 30;
     let age = Duration::from_millis((frame % 30) * 16);
     let hold = Duration::from_secs(1);
-    editor.color_open = phase >= 1;
+    editor.model.color_open = phase >= 1;
     shared.controller.cursor_pos = if phase >= 2 {
       let cell = toolbar_button(
         editor.toolbar_rect(&shared.controller, rect),
@@ -472,7 +474,7 @@ pub(super) fn render_motion_preview() {
       if phase == 0 { age } else { hold },
       if phase == 1 { age } else { hold },
       age,
-      u8::from(editor.color_open),
+      u8::from(editor.model.color_open),
       if phase >= 2 { Some(1) } else { None },
     );
     let mut target = ScreenshotBitmap::from_rgba(&source, width, height).expect("target");
@@ -486,7 +488,7 @@ pub(super) fn render_motion_preview() {
     shared.resources.offscreen_dc = target.dc;
     draw_selection_scene_with_indicator(&mut shared, font, SelectionDrawColors::DEFAULT, false);
     editor.draw(&shared.controller, target.dc, font);
-    assert!(!editor.render_failed);
+    assert!(!editor.model.render_failed);
     // SAFETY: flush this thread's GDI writes before reading its owned DIB.
     assert!(unsafe { GdiFlush() }.as_bool());
     let pixels = target.to_rgba().expect("pixels");

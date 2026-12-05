@@ -1,10 +1,35 @@
 //! Bounded audio placement and fractional resampling, independent of WASAPI and codecs.
+pub mod devices;
+mod meter;
 pub mod mix;
 pub mod normalize;
+pub(crate) mod service;
+mod source;
 use crate::{
   EngineError, ErrorKind, Result,
   time::{self, SECOND},
+  watchdog::Stage,
 };
+pub use meter::LevelMeter;
+pub use source::{AudioSourceInfo, Encoding};
+
+/// Which endpoint a capture records.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Endpoint {
+  /// What the speakers play (WASAPI loopback of a render endpoint, a PipeWire sink monitor).
+  System,
+  /// A microphone (a capture endpoint).
+  Microphone,
+}
+impl Endpoint {
+  /// The watchdog stage of this endpoint's owner thread.
+  pub(crate) fn stage(self) -> Stage {
+    match self {
+      Self::System => Stage::AudioSource,
+      Self::Microphone => Stage::MicrophoneSource,
+    }
+  }
+}
 
 #[derive(Debug)]
 pub struct PcmBlock {
@@ -18,6 +43,8 @@ impl PcmBlock {
       recycle: None,
     }
   }
+  /// Windows capture recycles its buffers; tests check the lease.
+  #[cfg(any(windows, test))]
   pub(crate) fn pooled(samples: Vec<f32>, recycle: std::sync::mpsc::SyncSender<Vec<f32>>) -> Self {
     Self {
       samples,

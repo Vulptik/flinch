@@ -17,5 +17,10 @@ pub mod interaction_check;
 #[cfg(feature = "ui")]
 pub mod windows;
 
+#[cfg(all(feature = "ui", not(windows)))]
+mod linux;
+#[cfg(all(feature = "ui", not(windows)))]
+pub use linux::motion_enabled;
+
 #[cfg(feature = "ui")]
 pub use slint;

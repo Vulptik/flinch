@@ -32,6 +32,7 @@ fn notices(app: &AppHandle) -> Vec<crate::overlay::notification::NotificationReq
 }
 
 #[tokio::test]
+#[cfg_attr(not(windows), ignore = "Windows path fixture")]
 async fn an_offline_custom_folder_fails_the_capture_and_never_saves_elsewhere() {
   crate::app::runtime::test_runtime();
   let config = Config {

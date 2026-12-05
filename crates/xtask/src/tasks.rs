@@ -1,5 +1,5 @@
 use crate::{
-  checks, packaging,
+  checks, linux_package, packaging,
   process::{self, cargo},
   read,
 };
@@ -40,12 +40,16 @@ pub const COMMANDS: &[&str] = &[
   "check:release",
   "check:format",
   "check:clippy",
+  "check:linux",
+  "test:linux",
   "test:installer",
   "test:installer:startup",
   "test:installer:plan",
   "test:installer:ui",
   "pack:msix",
   "pack:installer",
+  "pack:linux",
+  "pack:flatpak",
   "pack:vendor-kit",
   "installer:tools",
   "version:sync",
@@ -83,6 +87,15 @@ const NATIVE_RECORDING_PLAN: &[&str] = &[
   "--ignored",
   "--test-threads=1",
 ];
+/// The crates that build on Linux; the installer and the video lab are Windows-only.
+const LINUX_PACKAGES: &[&str] = &["flinch", "flinch-video-engine", "flinch-settings"];
+
+/// Linux tasks refuse to run elsewhere: on Windows the Linux code is not even compiled.
+fn linux_only(task: &str) -> Result<()> {
+  ensure!(cfg!(target_os = "linux"), "{task} runs on Linux");
+  Ok(())
+}
+
 /// The native recorder against the real desktop and loopback audio.
 const NATIVE_DESKTOP_RECORDING_PLAN: &[&str] = &[
   "test",
@@ -418,17 +431,6 @@ pub fn dispatch(task: &str, options: &[String]) -> Result<()> {
         "--features",
         "native-settings",
         "--lib",
-        "screenshot::platform::windows::wgc::tests::",
-        "--",
-        "--ignored",
-        "--test-threads=1",
-      ])?;
-      cargo(&[
-        "test",
-        "--no-default-features",
-        "--features",
-        "native-settings",
-        "--lib",
         "desktop_dxgi_cold_repeat_and_trimmed_capture",
         "--",
         "--ignored",
@@ -449,6 +451,26 @@ pub fn dispatch(task: &str, options: &[String]) -> Result<()> {
     "test:clipboard:desktop" => tests(&["--clipboard".into()]),
     "test:recording:sync:desktop" => process::powershell("scripts/recording-sync-probe.ps1", &[]),
     "check:format" => cargo(&["fmt", "--all", "--check"]),
+    // Warnings fail it, as on Windows: dead code is gated, moved or deleted, never allowed.
+    "check:linux" => {
+      linux_only(task)?;
+      dispatch("check:format", &[])?;
+      let mut args = vec!["clippy", "--all-targets"];
+      for package in LINUX_PACKAGES {
+        args.extend(["-p", package]);
+      }
+      args.extend(["--", "-D", "warnings"]);
+      cargo(&args)
+    },
+    "test:linux" => {
+      linux_only(task)?;
+      // One run, so the settings crate gets the Slint features the app turns on.
+      let mut args = vec!["test", "--lib"];
+      for package in LINUX_PACKAGES {
+        args.extend(["-p", package]);
+      }
+      cargo(&args)
+    },
     "check:clippy" => cargo(&[
       "clippy",
       "--workspace",
@@ -519,6 +541,14 @@ pub fn dispatch(task: &str, options: &[String]) -> Result<()> {
       packaging::installer(task)
     },
     "pack:vendor-kit" => vendor_kit(),
+    "pack:linux" => {
+      linux_only(task)?;
+      linux_package::pack()
+    },
+    "pack:flatpak" => {
+      linux_only(task)?;
+      linux_package::flatpak()
+    },
     "pack:msix" => packaging::msix(options),
     "version:sync" => packaging::sync_version(options),
     "installer:validate-runtime" => packaging::validate_runtime(&serde_json::from_str(

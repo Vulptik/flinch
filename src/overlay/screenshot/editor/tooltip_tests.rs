@@ -1,7 +1,7 @@
 use super::layout::*;
-use super::objects::shortcut_tool;
 use super::tooltip::{ButtonTip, RESHOW_GRACE, TOOLTIP_DELAY, tooltip_key};
 use super::*;
+use crate::overlay::screenshot::model::shortcut_tool;
 use crate::overlay::selection::SelectionInteraction;
 use crate::overlay::selection_core::SelectionControllerState;
 use std::time::{Duration, Instant};
@@ -27,7 +27,7 @@ fn fixture() -> (AnnotationEditor, SelectionControllerState, Rect) {
 }
 
 fn hover(editor: &AnnotationEditor, controller: &mut SelectionControllerState, button: i32) {
-  let rect = AnnotationEditor::confirmed(controller).expect("confirmed crop");
+  let rect = EditorModel::confirmed(controller).expect("confirmed crop");
   let cell = toolbar_button(
     editor.toolbar_rect(controller, rect),
     button,
@@ -117,23 +117,23 @@ fn only_an_idle_toolbar_button_without_other_chrome_gets_a_tooltip() {
   editor.update_button_tip(&controller, start + TOOLTIP_DELAY);
   assert_eq!(editor.button_tip.shown(), Some(1));
 
-  editor.color_open = true;
+  editor.model.color_open = true;
   editor.update_button_tip(&controller, start + TOOLTIP_DELAY);
   assert_eq!(editor.button_tip.shown(), None);
-  editor.color_open = false;
+  editor.model.color_open = false;
 
   // An errored button shows its error details instead.
-  editor.render_failed = true;
-  editor.error_button = Some(1);
+  editor.model.render_failed = true;
+  editor.model.error_button = Some(1);
   editor.update_button_tip(&controller, start + TOOLTIP_DELAY * 3);
   editor.update_button_tip(&controller, start + TOOLTIP_DELAY * 5);
   assert_eq!(editor.button_tip.shown(), None);
-  editor.error_button = Some(13);
-  editor.error_details_pinned = true;
+  editor.model.error_button = Some(13);
+  editor.model.error_details_pinned = true;
   editor.update_button_tip(&controller, start + TOOLTIP_DELAY * 7);
   editor.update_button_tip(&controller, start + TOOLTIP_DELAY * 9);
   assert_eq!(editor.button_tip.shown(), None);
-  editor.clear_toolbar_error();
+  editor.model.clear_toolbar_error();
 
   controller.cursor_pos = (0.0, 0.0);
   editor.update_button_tip(&controller, start + TOOLTIP_DELAY * 11);
@@ -197,7 +197,7 @@ fn tooltips_center_on_their_button_and_stay_inside_the_monitor_and_damage_envelo
   ] {
     controller.width = width;
     controller.height = height;
-    editor.toolbar_position = Some(position);
+    editor.model.toolbar_position = Some(position);
     let toolbar = editor.toolbar_rect(&controller, rect);
     let m = editor.metrics(&controller, rect);
     let bounds = RECT {
@@ -221,7 +221,7 @@ fn tooltips_center_on_their_button_and_stay_inside_the_monitor_and_damage_envelo
   }
   controller.width = 800;
   controller.height = 600;
-  editor.toolbar_position = None;
+  editor.model.toolbar_position = None;
   let toolbar = editor.toolbar_rect(&controller, rect);
   let m = editor.metrics(&controller, rect);
   let cell = toolbar_button(toolbar, 2, m);

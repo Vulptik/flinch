@@ -74,4 +74,61 @@ fn main() {
       println!("cargo:rustc-link-lib={library}");
     }
   }
+  if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("linux") {
+    println!("cargo:rerun-if-changed=native/x264");
+    println!("cargo:rerun-if-changed=native/x264_bridge.c");
+    if let Err(error) = build_x264() {
+      eprintln!("x264 build failed: {error}");
+      std::process::exit(1);
+    }
+  }
+}
+
+/// Builds the vendored x264 (`native/x264`) out of tree as a static, position-independent
+/// library with no command-line tool or optional inputs, then the C bridge over it. x264's
+/// assembly needs nasm; a missing nasm fails the build rather than falling back to slow C.
+fn build_x264() -> Result<(), Box<dyn std::error::Error>> {
+  let source = std::path::Path::new(&std::env::var("CARGO_MANIFEST_DIR")?).join("native/x264");
+  let build = std::path::Path::new(&std::env::var("OUT_DIR")?).join("x264");
+  std::fs::create_dir_all(&build)?;
+  let configured = std::process::Command::new("bash")
+    .arg(source.join("configure"))
+    .args([
+      "--enable-static",
+      "--enable-pic",
+      "--disable-cli",
+      "--disable-opencl",
+      "--disable-avs",
+      "--disable-swscale",
+      "--disable-lavf",
+      "--disable-ffms",
+      "--disable-gpac",
+      "--disable-lsmash",
+      "--bit-depth=8",
+      "--chroma-format=420",
+    ])
+    .current_dir(&build)
+    .status()?;
+  if !configured.success() {
+    return Err(format!("x264 configure exited with {configured} (is nasm installed?)").into());
+  }
+  let jobs = std::env::var("NUM_JOBS").unwrap_or_else(|_| "1".to_owned());
+  let made = std::process::Command::new("make")
+    .args([format!("-j{jobs}"), "lib-static".to_owned()])
+    .current_dir(&build)
+    .status()?;
+  if !made.success() {
+    return Err(format!("x264 make exited with {made}").into());
+  }
+  // The bridge links before x264, so its static library is named first.
+  cc::Build::new()
+    .file("native/x264_bridge.c")
+    .include(&source)
+    .include(&build)
+    .compile("flinch_x264_bridge");
+  println!("cargo:rustc-link-search=native={}", build.display());
+  println!("cargo:rustc-link-lib=static=x264");
+  println!("cargo:rustc-link-lib=m");
+  println!("cargo:rustc-link-lib=pthread");
+  Ok(())
 }

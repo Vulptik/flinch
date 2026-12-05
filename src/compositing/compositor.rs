@@ -2,11 +2,14 @@
 //! into a single output buffer.
 
 use anyhow::{Result, bail};
-use tracing::{debug, info, warn};
+#[cfg(windows)]
+use tracing::info;
+use tracing::{debug, warn};
 
 use crate::monitors::MonitorInfo;
 
 use super::backend::{CaptureBackend, FrameAcquireResult};
+#[cfg(windows)]
 use super::gdi_fallback::GdiMonitorBackend;
 
 #[cfg(test)]
@@ -73,7 +76,8 @@ pub struct MonitorSlice {
   /// again. This prevents log flooding on permanently-disconnected monitors.
   hold_last_frame: bool,
   /// True when the slice is already using the GDI fallback backend.
-  /// Prevents infinite re-escalation if GDI itself starts failing.
+  /// Prevents infinite re-escalation if GDI itself starts failing. Linux has no fallback.
+  #[cfg(windows)]
   is_gdi_backend: bool,
 }
 
@@ -88,11 +92,15 @@ impl MonitorSlice {
     backend: Box<dyn CaptureBackend>,
     is_gdi_backend: bool,
   ) -> Self {
+    // Linux has no fallback backend to escalate to.
+    #[cfg(not(windows))]
+    let _ = is_gdi_backend;
     Self {
       geometry,
       backend,
       consecutive_errors: 0,
       hold_last_frame: false,
+      #[cfg(windows)]
       is_gdi_backend,
     }
   }
@@ -458,6 +466,7 @@ impl MultiMonitorCompositor {
   /// Returns `true` if the escalation happened (i.e. the slice was not
   /// already on GDI), `false` if already on GDI or if monitor dimensions
   /// are zero.
+  #[cfg(windows)]
   fn try_escalate_to_gdi(&mut self, i: usize) -> bool {
     if self.slices[i].is_gdi_backend {
       // Already on the terminal backend — cannot escalate further.
@@ -478,6 +487,12 @@ impl MultiMonitorCompositor {
         "Escalated slice backend from DXGI to GDI"
     );
     true
+  }
+
+  /// Linux has no fallback capture backend, so a failing slice cannot escalate.
+  #[cfg(not(windows))]
+  fn try_escalate_to_gdi(&mut self, _i: usize) -> bool {
+    false
   }
 
   // -----------------------------------------------------------------------

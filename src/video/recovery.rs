@@ -207,7 +207,38 @@ fn source(folder: &Path, marker: &Marker) -> Result<Option<PathBuf>, String> {
   Ok(newest.map(|(_, path)| path))
 }
 
+/// Linux has no sharing modes, so another writer is found as `fuser` finds it: any process with
+/// the file open among its `/proc/<pid>/fd` links. Processes of other users cannot be read and do
+/// not write a user's recordings, so they are skipped.
+#[cfg(not(windows))]
+fn in_use(path: &Path) -> Result<bool, String> {
+  let path = std::fs::canonicalize(path).map_err(|e| format!("Open {}: {e}", path.display()))?;
+  let processes = std::fs::read_dir("/proc").map_err(|e| format!("List processes: {e}"))?;
+  for process in processes.flatten() {
+    if !process
+      .file_name()
+      .to_string_lossy()
+      .bytes()
+      .all(|b| b.is_ascii_digit())
+    {
+      continue;
+    }
+    // A process that ended or belongs to another user is skipped.
+    let Ok(handles) = std::fs::read_dir(process.path().join("fd")) else {
+      continue;
+    };
+    if handles
+      .flatten()
+      .any(|handle| std::fs::read_link(handle.path()).is_ok_and(|target| target == path))
+    {
+      return Ok(true);
+    }
+  }
+  Ok(false)
+}
+
 /// Opening with no sharing fails while any other handle (a worker still writing) is open.
+#[cfg(windows)]
 fn in_use(path: &Path) -> Result<bool, String> {
   use std::os::windows::fs::OpenOptionsExt;
   const ERROR_SHARING_VIOLATION: i32 = 32;

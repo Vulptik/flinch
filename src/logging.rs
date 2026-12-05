@@ -349,6 +349,7 @@ fn log_file_path_in(log_dir: &std::path::Path) -> Result<PathBuf> {
 mod tests {
   use super::*;
 
+  #[cfg(windows)]
   #[test]
   fn logger_initialization_uses_isolated_processes_and_reports_existing_subscriber() {
     use std::os::windows::process::CommandExt;

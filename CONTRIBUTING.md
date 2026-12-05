@@ -27,6 +27,7 @@ nearest quiet check; broaden validation when a change crosses boundaries.
 | Defaults, catalogs or packaging inputs | `resources/`, `messages/`, `crates/xtask/src/checks.rs` | `cargo xtask check:contracts` |
 | Direct-download installer | `crates/installer/`, `windows/installer/` | `cargo xtask test:installer` |
 | Docs | `README.md`, `CONTRIBUTING.md`, `docs/` | `cargo xtask check:docs` |
+| Linux code (on a Linux machine) | `*_linux.rs` files, `crates/video-engine/src/linux/` | `cargo xtask test:linux`, then `cargo xtask check:linux` |
 | Development tooling | `crates/xtask/`, `scripts/` | `cargo xtask test:tooling` |
 
 `cargo xtask test:run --list` previews what a test mode runs before you start it.

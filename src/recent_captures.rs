@@ -1,6 +1,7 @@
-//! The last few saved captures, listed in the tray menu to open, copy or show in their folder.
-//! Kept in `recent-captures.json` beside the settings, newest first, so the list survives
-//! restarts. A file that was moved or deleted drops off the list.
+//! The last saved captures: the newest few in the tray menu, all of them in the Recent Captures
+//! window, to open, copy, pin or show in their folder. Kept in `recent-captures.json` beside the
+//! settings, newest first, so the list survives restarts. A file that was moved or deleted drops
+//! off the list.
 
 use crate::app::context::AppHandle;
 use anyhow::{Context, Result};
@@ -9,8 +10,12 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-/// How many captures the tray lists.
-pub const LIMIT: usize = 5;
+pub(crate) mod previews;
+
+/// How many captures the list keeps, for the Recent Captures window.
+pub const KEEP: usize = 100;
+/// How many of them the tray menu lists.
+pub const MENU: usize = 5;
 const FILE: &str = "recent-captures.json";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -52,9 +57,42 @@ fn store_path(app: &AppHandle) -> Result<Option<PathBuf>> {
   ))
 }
 
-/// Adds a saved capture and refreshes the tray menu. The list is a convenience, so a failure
-/// is logged and the capture itself is unaffected.
+/// Adds a saved capture and refreshes the tray menu and the Recent Captures window. The list is a
+/// convenience, so a failure is logged and the capture itself is unaffected. A recording's or
+/// GIF's preview comes from the picture the engine remembered for its notification.
 pub fn record(app: &AppHandle, path: &Path, kind: CaptureKind) {
+  let preview = match kind {
+    CaptureKind::Screenshot => None,
+    CaptureKind::Recording | CaptureKind::Gif => {
+      crate::thumbnails::peek_remembered(path).map(|pixels| previews::Source {
+        rgba: std::sync::Arc::new(pixels.rgba),
+        width: pixels.width,
+        height: pixels.height,
+        premultiplied: true,
+      })
+    },
+  };
+  record_with(app, path, kind, preview);
+}
+
+/// A saved screenshot, with its pixels for the preview.
+pub fn record_screenshot(
+  app: &AppHandle,
+  path: &Path,
+  rgba: std::sync::Arc<Vec<u8>>,
+  width: u32,
+  height: u32,
+) {
+  let preview = previews::Source {
+    rgba,
+    width,
+    height,
+    premultiplied: false,
+  };
+  record_with(app, path, CaptureKind::Screenshot, Some(preview));
+}
+
+fn record_with(app: &AppHandle, path: &Path, kind: CaptureKind, preview: Option<previews::Source>) {
   let entry = RecentCapture {
     path: path.to_path_buf(),
     kind,
@@ -62,21 +100,39 @@ pub fn record(app: &AppHandle, path: &Path, kind: CaptureKind) {
   };
   let recorded = store_path(app).and_then(|store| {
     let Some(store) = store else {
-      return Ok(());
+      return Ok(None);
     };
     let _guard = STORE
       .lock()
       .map_err(|_| anyhow::anyhow!("Recent captures lock poisoned"))?;
-    record_in(&store, entry, |path| path.is_file())
+    record_in(&store, entry.clone(), |path| path.is_file())?;
+    Ok(Some(store))
   });
-  if let Err(error) = recorded {
-    tracing::warn!(%error, path = %path.display(), "Failed to add a recent capture");
+  match recorded {
+    Ok(Some(store)) => {
+      if let Some(preview) = preview {
+        previews::write_later(&store, &entry, preview);
+      }
+    },
+    Ok(None) => {},
+    Err(error) => {
+      tracing::warn!(%error, path = %path.display(), "Failed to add a recent capture");
+    },
   }
   crate::app::tray::update_tray_recording_state(app);
 }
 
 /// Captures still on disk, newest first.
 pub fn list(app: &AppHandle) -> Vec<RecentCapture> {
+  listed(app, KEEP)
+}
+
+/// The captures the tray menu lists.
+pub fn menu_list(app: &AppHandle) -> Vec<RecentCapture> {
+  listed(app, MENU)
+}
+
+fn listed(app: &AppHandle, count: usize) -> Vec<RecentCapture> {
   let loaded = store_path(app).and_then(|store| {
     let Some(store) = store else {
       return Ok(Vec::new());
@@ -90,6 +146,7 @@ pub fn list(app: &AppHandle) -> Vec<RecentCapture> {
     Ok(entries) => entries
       .into_iter()
       .filter(|entry| entry.path.is_file())
+      .take(count)
       .collect(),
     Err(error) => {
       tracing::warn!(%error, "Failed to read recent captures");
@@ -98,7 +155,19 @@ pub fn list(app: &AppHandle) -> Vec<RecentCapture> {
   }
 }
 
-/// Drops one capture, for example after it was found missing.
+/// Where the listed captures' previews are kept, when there is a list at all.
+pub fn preview_folder(app: &AppHandle) -> Option<PathBuf> {
+  match store_path(app) {
+    Ok(store) => store.as_deref().and_then(previews::folder),
+    Err(error) => {
+      tracing::warn!(%error, "Failed to find the recent captures list");
+      None
+    },
+  }
+}
+
+/// Drops one capture, for example after it was found missing or removed from the list. The file
+/// itself stays.
 pub fn forget(app: &AppHandle, path: &Path) {
   let forgotten = store_path(app).and_then(|store| {
     let Some(store) = store else {
@@ -109,7 +178,9 @@ pub fn forget(app: &AppHandle, path: &Path) {
       .map_err(|_| anyhow::anyhow!("Recent captures lock poisoned"))?;
     let mut entries = load(&store);
     entries.retain(|entry| entry.path != path);
-    save(&store, &entries)
+    save(&store, &entries)?;
+    previews::prune(&store, &entries);
+    Ok(())
   });
   if let Err(error) = forgotten {
     tracing::warn!(%error, "Failed to remove a recent capture");
@@ -120,8 +191,10 @@ fn record_in(store: &Path, entry: RecentCapture, exists: impl Fn(&Path) -> bool)
   let mut entries = load(store);
   entries.retain(|old| old.path != entry.path && exists(&old.path));
   entries.insert(0, entry);
-  entries.truncate(LIMIT);
-  save(store, &entries)
+  entries.truncate(KEEP);
+  save(store, &entries)?;
+  previews::prune(store, &entries);
+  Ok(())
 }
 
 /// A missing file is an empty list; a damaged one is logged and starts over, since the list is
@@ -251,7 +324,8 @@ async fn copy(app: &AppHandle, capture: &RecentCapture) -> Result<(), String> {
 /// Largest screenshot a pin decodes: about four 4K screens.
 const PIN_PIXELS: u64 = 64_000_000;
 
-/// Pins a saved screenshot, decoded off the UI thread and centered on the pointer's monitor.
+/// Pins a saved screenshot, decoded off the UI thread; on Windows it opens centered on the
+/// pointer's monitor, on Linux where the desktop places it.
 async fn pin(app: &AppHandle, capture: &RecentCapture) -> Result<(), String> {
   if capture.kind != CaptureKind::Screenshot {
     return Err("Only screenshots can be pinned".into());
@@ -270,15 +344,15 @@ async fn pin(app: &AppHandle, capture: &RecentCapture) -> Result<(), String> {
   .await
   .map_err(|error| format!("Image decoding task failed: {error}"))??;
   let (width, height) = image.dimensions();
-  crate::overlay::pin::open(
-    app,
-    crate::overlay::pin::PinImage {
-      rgba: std::sync::Arc::new(image.into_raw()),
-      width,
-      height,
-    },
-    crate::overlay::pin::Placement::Centered,
-  );
+  let image = crate::overlay::pin::PinImage {
+    rgba: std::sync::Arc::new(image.into_raw()),
+    width,
+    height,
+  };
+  #[cfg(windows)]
+  crate::overlay::pin::open(app, image, crate::overlay::pin::Placement::Centered);
+  #[cfg(not(windows))]
+  crate::overlay::pin::open(app, image);
   Ok(())
 }
 
@@ -334,12 +408,15 @@ pub async fn open_folder(app: AppHandle) {
   }
 }
 
-/// Longest file name a menu shows before shortening it in the middle.
+/// Longest file name a Windows menu shows before shortening it in the middle; Linux lists
+/// captures only in the Recent Captures window.
+#[cfg(windows)]
 const NAME_LIMIT: usize = 44;
 
 /// The file name as a menu shows it: shortened in the middle when long, so the start (date) and
 /// the end (app, type and extension) stay readable, with `&` escaped so Windows does not turn it
 /// into a keyboard shortcut.
+#[cfg(windows)]
 pub fn menu_name(path: &Path) -> String {
   let name = path
     .file_name()
@@ -362,9 +439,47 @@ pub fn menu_name(path: &Path) -> String {
   name.replace('&', "&&")
 }
 
-/// The menu label's time: the time alone for today, otherwise the short date too, both in the
-/// user's Windows format.
+/// Shorten a file name in the middle to fit `max`, keeping a little more of its end, where the
+/// app, kind and extension are.
+pub fn fit_middle(name: &str, max: f32, mut measure: impl FnMut(&str) -> f32) -> String {
+  if measure(name) <= max {
+    return name.to_owned();
+  }
+  let chars: Vec<char> = name.chars().collect();
+  let shortened = |kept: usize| {
+    let head = kept * 2 / 5;
+    let tail = kept - head;
+    let mut text: String = chars[..head].iter().collect();
+    text.push('…');
+    text.extend(&chars[chars.len() - tail..]);
+    text
+  };
+  // The longest shortening that fits; measured widths grow with the characters kept.
+  let (mut low, mut high) = (0, chars.len().saturating_sub(1));
+  while low < high {
+    let middle = (low + high).div_ceil(2);
+    if measure(&shortened(middle)) <= max {
+      low = middle;
+    } else {
+      high = middle - 1;
+    }
+  }
+  shortened(low)
+}
+
+/// The menu label's time: the time alone for today, otherwise the short date too.
 pub fn saved_label(saved_at: i64) -> String {
+  time_label(saved_at, |date| date != chrono::Local::now().date_naive())
+}
+
+/// The time alone, for a tile under a day heading that already names the day.
+pub fn clock_label(saved_at: i64) -> String {
+  time_label(saved_at, |_| false)
+}
+
+/// The time, with the date first when `with_date` says so, both in the user's Windows format.
+#[cfg(windows)]
+fn time_label(saved_at: i64, with_date: impl FnOnce(chrono::NaiveDate) -> bool) -> String {
   use chrono::{Datelike, Local, TimeZone, Timelike};
   let Some(saved) = Local.timestamp_opt(saved_at, 0).single() else {
     return String::new();
@@ -390,7 +505,7 @@ pub fn saved_label(saved_at: i64) -> String {
     }
   })
   .unwrap_or_else(|| format!("{:02}:{:02}", saved.hour(), saved.minute()));
-  if saved.date_naive() == Local::now().date_naive() {
+  if !with_date(saved.date_naive()) {
     return clock;
   }
   let date = format_windows(|buffer| {
@@ -410,6 +525,22 @@ pub fn saved_label(saved_at: i64) -> String {
   format!("{date} {clock}")
 }
 
+/// The time, with the date first when `with_date` says so. Linux has no system short-date format
+/// to read here, so these are the same formats Windows falls back to.
+#[cfg(not(windows))]
+fn time_label(saved_at: i64, with_date: impl FnOnce(chrono::NaiveDate) -> bool) -> String {
+  use chrono::{Local, TimeZone, Timelike};
+  let Some(saved) = Local.timestamp_opt(saved_at, 0).single() else {
+    return String::new();
+  };
+  let clock = format!("{:02}:{:02}", saved.hour(), saved.minute());
+  if !with_date(saved.date_naive()) {
+    return clock;
+  }
+  format!("{} {clock}", saved.format("%Y-%m-%d"))
+}
+
+#[cfg(windows)]
 fn format_windows(call: impl FnOnce(&mut [u16]) -> i32) -> Option<String> {
   let mut buffer = [0u16; 64];
   let written = call(&mut buffer);
@@ -436,7 +567,8 @@ mod tests {
   fn newest_first_without_duplicates_and_at_most_the_limit() {
     let folder = tempfile::tempdir().unwrap();
     let store = folder.path().join(FILE);
-    for index in 0..7 {
+    let total = KEEP as i64 + 2;
+    for index in 0..total {
       record_in(
         &store,
         entry(&format!("{index}.png"), CaptureKind::Screenshot, index),
@@ -444,12 +576,21 @@ mod tests {
       )
       .unwrap();
     }
-    record_in(&store, entry("4.png", CaptureKind::Screenshot, 9), |_| true).unwrap();
+    record_in(
+      &store,
+      entry("4.png", CaptureKind::Screenshot, total),
+      |_| true,
+    )
+    .unwrap();
     let names: Vec<_> = load(&store)
       .into_iter()
       .map(|entry| entry.path.display().to_string())
       .collect();
-    assert_eq!(names, ["4.png", "6.png", "5.png", "3.png", "2.png"]);
+    assert_eq!(names.len(), KEEP);
+    assert_eq!(names[..3], ["4.png", "101.png", "100.png"]);
+    // The two oldest left; 4.png moved to the front instead of appearing twice.
+    assert_eq!(names.last().map(String::as_str), Some("2.png"));
+    assert_eq!(names.iter().filter(|name| *name == "4.png").count(), 1);
   }
 
   #[test]
@@ -754,6 +895,28 @@ mod tests {
   }
 
   #[test]
+  fn long_names_lose_their_middle_and_keep_more_of_the_end() {
+    let measure = |text: &str| text.chars().count() as f32 * 10.0;
+    assert_eq!(fit_middle("short.png", 200.0, measure), "short.png");
+    let name = "2026-11-08_14-32-05_Discord_screenshot.png";
+    let fitted = fit_middle(name, 200.0, measure);
+    assert_eq!(fitted, "2026-11…reenshot.png");
+    assert_eq!(fitted.chars().count(), 20, "as long as fits");
+    assert_eq!(
+      fit_middle("ab", 5.0, measure),
+      "…",
+      "nothing fits but the ellipsis"
+    );
+    assert_eq!(
+      fit_middle("日本語のスクリーンショット.png", 100.0, measure)
+        .chars()
+        .count(),
+      10
+    );
+  }
+
+  #[cfg(windows)]
+  #[test]
   fn menu_names_keep_both_ends_of_long_names_and_escape_ampersands() {
     assert_eq!(
       menu_name(Path::new(
@@ -798,6 +961,7 @@ mod tests {
     assert!(save(Path::new(""), &[]).is_err());
   }
 
+  #[cfg(windows)]
   #[test]
   fn names_and_times_fall_back_when_windows_cannot_format_them() {
     assert_eq!(menu_name(Path::new("..")), "..");

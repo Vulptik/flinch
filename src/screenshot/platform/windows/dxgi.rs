@@ -129,9 +129,9 @@ impl Drop for MapGuard {
 /// Inner state: D3D11 device, duplication, staging texture. Reused across captures.
 /// Recreated only on resolution change, output change, or DXGI_ERROR_DEVICE_REMOVED.
 struct DxgiCaptureInner {
-  #[allow(dead_code)]
-  factory: IDXGIFactory1,
-  #[allow(dead_code)] // Kept alive so context/duplication/staging remain valid
+  /// Held with the device for the pipeline's life.
+  _factory: IDXGIFactory1,
+  // Kept alive so context/duplication/staging remain valid
   device: ID3D11Device,
   context: ID3D11DeviceContext,
   duplication: IDXGIOutputDuplication,
@@ -141,11 +141,6 @@ struct DxgiCaptureInner {
   staging: Option<ID3D11Texture2D>,
   width: u32,
   height: u32,
-  /// Monitor position in virtual screen coordinates (for validation/debugging)
-  #[allow(dead_code)]
-  monitor_x: i32,
-  #[allow(dead_code)]
-  monitor_y: i32,
   /// Packed BGRA (width*4 bytes per row), reused when LastPresentTime is zero.
   cached_bgra: Vec<u8>,
   /// Atomic flag for cache validity (avoids race with length check during concurrent access)
@@ -362,7 +357,7 @@ fn build_dxgi_pipeline(
   warmup: (Instant, u32),
   duplicate: impl FnOnce(&ID3D11Device) -> windows::core::Result<IDXGIOutputDuplication>,
 ) -> Result<DxgiCaptureInner> {
-  let (monitor_x, monitor_y, width, height) = bounds;
+  let (_, _, width, height) = bounds;
   let (initialization_started, warmup_timeout_ms) = warmup;
   let duplication = duplicate(&device)
     .inspect_err(|e| {
@@ -509,33 +504,19 @@ fn build_dxgi_pipeline(
 
   let warmup_cache_valid = initial_cache.is_some();
   Ok(DxgiCaptureInner {
-    factory,
+    _factory: factory,
     device,
     context: device_context,
     duplication,
     staging: Some(staging),
     width,
     height,
-    monitor_x,
-    monitor_y,
     cached_bgra: initial_cache.unwrap_or_default(),
     cache_valid: std::sync::atomic::AtomicBool::new(warmup_cache_valid),
   })
 }
 
 impl DxgiCapture {
-  /// Create a new capture pipeline for the primary/first monitor (legacy).
-  #[allow(dead_code)]
-  pub fn new() -> Self {
-    Self {
-      inner: None,
-      target_x: 0,
-      target_y: 0,
-      target_width: 0,
-      target_height: 0,
-    }
-  }
-
   /// Create a new capture pipeline targeting a specific monitor.
   pub fn new_for_monitor(x: i32, y: i32, width: u32, height: u32) -> Self {
     Self {
@@ -557,12 +538,6 @@ impl DxgiCapture {
         "Dropped DXGI pipeline; will re-initialize on next capture"
       );
     }
-  }
-
-  /// Optional: release resources. recreate_if_needed() is sufficient for recovery.
-  #[allow(dead_code)]
-  pub fn shutdown(&mut self) {
-    self.recreate_if_needed();
   }
 
   /// Initialize once and retain only a validated desktop image from warmup.
@@ -1447,19 +1422,6 @@ fn validated_warmup_cache(
     target.copy_from_slice(&source[..row_bytes]);
   }
   Ok(Some(cache))
-}
-
-/// Public entry: capture from the monitor under the cursor.
-/// Uses per-monitor DxgiCapture instances so each monitor has its own IDXGIOutputDuplication.
-/// Returns (width, height, RGBA). Convert to RGBA only at this boundary.
-pub unsafe fn try_desktop_duplication() -> Result<(u32, u32, Vec<u8>)> {
-  // Get monitor under cursor, fall back to primary
-  let monitor = crate::monitors::monitor_under_cursor()
-    .or_else(crate::monitors::get_primary_monitor)
-    .ok_or_else(|| anyhow::anyhow!("No monitor found"))?;
-
-  // SAFETY: We're in an unsafe fn, delegating to another unsafe fn
-  unsafe { try_desktop_duplication_for_monitor(&monitor) }
 }
 
 /// Capture from a specific monitor.

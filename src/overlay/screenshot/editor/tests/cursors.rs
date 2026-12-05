@@ -21,10 +21,7 @@ fn controller() -> SelectionControllerState {
 fn the_toolbar_grip_shows_an_open_hand_that_closes_while_dragging() {
   let controller = controller();
   let mut editor = AnnotationEditor::new("en".into());
-  let rect = editor.toolbar_rect(
-    &controller,
-    AnnotationEditor::confirmed(&controller).unwrap(),
-  );
+  let rect = editor.toolbar_rect(&controller, EditorModel::confirmed(&controller).unwrap());
   let open = editor.grip_hand().unwrap();
   let (open_hand, closed_hand) = hands(&editor);
   assert_eq!(open, open_hand, "over the grip");
@@ -64,31 +61,28 @@ fn drawing_tools_use_the_windows_crosshair_and_toolbar_the_arrow_without_setting
     (Tool::Text, IDC_IBEAM),
     (Tool::Marker, IDC_CROSS),
   ] {
-    editor.tool = tool;
+    editor.model.tool = tool;
     assert_eq!(
       editor.tool_cursor(&controller).unwrap(),
       Some(system(cursor))
     );
   }
-  editor.tool = Tool::Pen;
-  editor.width = 10;
-  editor.color = 2;
+  editor.model.tool = Tool::Pen;
+  editor.model.width = 10;
+  editor.model.color = 2;
   assert_eq!(
     editor.tool_cursor(&controller).unwrap(),
     Some(system(IDC_CROSS))
   );
-  editor.tool = Tool::Select;
-  editor.object_mode = true;
+  editor.model.tool = Tool::Select;
+  editor.model.object_mode = true;
   assert_eq!(
     editor.tool_cursor(&controller).unwrap(),
     Some(system(IDC_ARROW))
   );
-  editor.object_mode = false;
-  editor.tool = Tool::Pen;
-  let rect = editor.toolbar_rect(
-    &controller,
-    AnnotationEditor::confirmed(&controller).unwrap(),
-  );
+  editor.model.object_mode = false;
+  editor.model.tool = Tool::Pen;
+  let rect = editor.toolbar_rect(&controller, EditorModel::confirmed(&controller).unwrap());
   controller.cursor_pos = ((rect.left + 10) as f64, (rect.top + 10) as f64);
   assert!(editor.grip_cursor(&controller));
   assert!(editor.toolbar_cursor(&controller));
@@ -96,22 +90,19 @@ fn drawing_tools_use_the_windows_crosshair_and_toolbar_the_arrow_without_setting
     editor.tool_cursor(&controller).unwrap(),
     Some(system(IDC_ARROW))
   );
-  editor.width_open = true;
-  let panel = editor.picker_rect(
-    &controller,
-    AnnotationEditor::confirmed(&controller).unwrap(),
-  );
+  editor.model.width_open = true;
+  let panel = editor.picker_rect(&controller, EditorModel::confirmed(&controller).unwrap());
   controller.cursor_pos = ((panel.left + 10) as f64, (panel.top + 10) as f64);
   assert!(editor.toolbar_cursor(&controller));
   // The selection host gives toolbar_cursor priority over tool_cursor for popovers.
   // Outside the crop every tool starts a new selection, so the selection crosshair applies.
-  editor.width_open = false;
+  editor.model.width_open = false;
   controller.cursor_pos = (950., 750.);
   assert!(editor.tool_cursor(&controller).unwrap().is_none());
-  editor.object_mode = true;
+  editor.model.object_mode = true;
   assert!(editor.tool_cursor(&controller).unwrap().is_none());
-  editor.object_mode = false;
-  editor.tool = Tool::Select;
+  editor.model.object_mode = false;
+  editor.model.tool = Tool::Select;
   assert!(editor.tool_cursor(&controller).unwrap().is_none());
 }
 
@@ -132,12 +123,12 @@ fn transformed_shape_and_text_handles_choose_the_matching_native_axis() {
     pen_nodes: vec![],
     label: None,
   };
-  editor.annotations.push(shape.clone());
-  editor.selected = Some(1);
-  editor.object_mode = true;
+  editor.model.annotations.push(shape.clone());
+  editor.model.selected = Some(1);
+  editor.model.object_mode = true;
   for (handle, cursor) in [(0, IDC_SIZENWSE), (1, IDC_SIZENS), (3, IDC_SIZEWE)] {
-    editor.geometry_handle = Some(handle);
-    editor.moving = Some(ObjectMove {
+    editor.model.geometry_handle = Some(handle);
+    editor.model.moving = Some(ObjectMove {
       index: 0,
       before: shape.clone(),
       preview: shape.clone(),
@@ -149,40 +140,40 @@ fn transformed_shape_and_text_handles_choose_the_matching_native_axis() {
     );
   }
   // Rotating holds the drawing with a closed hand.
-  editor.geometry_handle = Some(9);
+  editor.model.geometry_handle = Some(9);
   let rotating = editor.tool_cursor(&controller).unwrap();
   assert_eq!(rotating, Some(hands(&editor).1));
-  editor.geometry_handle = Some(16);
+  editor.model.geometry_handle = Some(16);
   assert_eq!(
     editor.tool_cursor(&controller).unwrap(),
     Some(system(IDC_CROSS))
   );
   // Moving the drawing also closes the hand; letting go over it opens it again.
-  editor.geometry_handle = None;
+  editor.model.geometry_handle = None;
   assert_eq!(
     editor.tool_cursor(&controller).unwrap(),
     Some(hands(&editor).1)
   );
-  editor.moving = None;
+  editor.model.moving = None;
   controller.cursor_pos = (150., 100.);
   assert_eq!(
     editor.tool_cursor(&controller).unwrap(),
     Some(hands(&editor).0)
   );
   controller.cursor_pos = (400., 300.);
-  editor.annotations[0].tool = Tool::Text;
-  editor.annotations[0].points = vec![(100, 100)];
-  editor.annotations[0].label = Some(Label::Text(
+  editor.model.annotations[0].tool = Tool::Text;
+  editor.model.annotations[0].points = vec![(100, 100)];
+  editor.model.annotations[0].label = Some(Label::Text(
     text_data("Native text".into(), 24, 250).unwrap(),
   ));
-  editor.resizing_text = true;
+  editor.model.resizing_text = true;
   assert_eq!(
     editor.tool_cursor(&controller).unwrap(),
     Some(system(IDC_SIZEWE))
   );
-  editor.resizing_text = false;
-  editor.object_mode = false;
-  editor.tool = Tool::Text;
+  editor.model.resizing_text = false;
+  editor.model.object_mode = false;
+  editor.model.tool = Tool::Text;
   controller.cursor_pos = (110., 110.);
   assert_eq!(
     editor.tool_cursor(&controller).unwrap(),
@@ -196,7 +187,7 @@ fn transformed_shape_and_text_handles_choose_the_matching_native_axis() {
 fn a_drawing_tool_shows_the_open_hand_over_its_own_kind_only() {
   let mut controller = controller();
   let mut editor = AnnotationEditor::new("en".into());
-  editor.annotations.push(Annotation {
+  editor.model.annotations.push(Annotation {
     corner_radius: 0,
     rotation_millidegrees: 0,
     path_transform: crate::screenshot::path::IDENTITY,
@@ -210,14 +201,14 @@ fn a_drawing_tool_shows_the_open_hand_over_its_own_kind_only() {
     width: 3,
   });
   controller.cursor_pos = (350.0, 300.0);
-  editor.tool = Tool::Arrow;
+  editor.model.tool = Tool::Arrow;
   let cursor = editor.tool_cursor(&controller).unwrap();
   assert_eq!(
     cursor,
     Some(hands(&editor).0),
     "the arrow tool can grab arrows"
   );
-  editor.tool = Tool::Rectangle;
+  editor.model.tool = Tool::Rectangle;
   assert_eq!(
     editor.tool_cursor(&controller).unwrap(),
     Some(system(IDC_CROSS)),

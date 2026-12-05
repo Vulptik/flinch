@@ -1,7 +1,16 @@
-use super::super::{AnnotationEditor, DrawingLimit, FrozenPixels};
+use super::super::super::model::redact::{
+  DEADLINE, Failure, blur_bounds, detect, detect_sensitive, plan,
+};
+use super::super::{AnnotationEditor, COLORS, DrawingLimit, FrozenPixels};
 use super::*;
+use crate::ocr::{OcrLimits, TextBox};
 use crate::overlay::selection::{Rect, SelectionInteraction};
 use crate::screenshot::annotations::MAX_ANNOTATIONS;
+use crate::screenshot::annotations::{Annotation, Tool};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::WindowsAndMessaging::{
   CreateWindowExW, DestroyWindow, WINDOW_EX_STYLE, WS_POPUP,
 };
@@ -160,33 +169,42 @@ fn too_many_lines_merge_into_blocks_and_nothing_is_left_uncovered() {
 #[test]
 fn covers_are_one_undo_step_with_fresh_ids_and_respect_the_drawing_limit() {
   let mut editor = AnnotationEditor::new("en".into());
-  editor.width = 6;
+  editor.model.width = 6;
   let crop = [0, 0, 500, 500];
   editor.cover_lines(&[line(10, 10, 100, 30), line(10, 60, 100, 80)], crop);
-  assert_eq!(editor.annotations.len(), 2);
+  assert_eq!(editor.model.annotations.len(), 2);
   assert!(
     editor
+      .model
       .annotations
       .iter()
       .all(|a| a.tool == Tool::Blur && a.width == 6)
   );
   assert_eq!(
-    editor.annotations.iter().map(|a| a.id).collect::<Vec<_>>(),
+    editor
+      .model
+      .annotations
+      .iter()
+      .map(|a| a.id)
+      .collect::<Vec<_>>(),
     [1, 2]
   );
-  assert_eq!(editor.next_id, 3);
-  editor.undo();
+  assert_eq!(editor.model.next_id, 3);
+  editor.model.undo();
   assert!(
-    editor.annotations.is_empty(),
+    editor.model.annotations.is_empty(),
     "one undo removes every cover"
   );
-  editor.redo();
-  assert_eq!(editor.annotations.len(), 2);
+  editor.model.redo();
+  assert_eq!(editor.model.annotations.len(), 2);
 
   editor.cover_lines(&[], crop);
-  assert_eq!(editor.redact_notice, Some("annotation_error_redact_none"));
   assert_eq!(
-    editor.toolbar_error(),
+    editor.model.redact_notice,
+    Some("annotation_error_redact_none")
+  );
+  assert_eq!(
+    editor.model.toolbar_error(),
     Some(("annotation_error_redact_none", 11))
   );
 
@@ -195,43 +213,43 @@ fn covers_are_one_undo_step_with_fresh_ids_and_respect_the_drawing_limit() {
   let lines: Vec<_> = (0..40)
     .map(|row| line(0, row * 20, 50, row * 20 + 8))
     .collect();
-  let filler = editor.annotations[0].clone();
-  while editor.annotations.len() < MAX_ANNOTATIONS - 3 {
+  let filler = editor.model.annotations[0].clone();
+  while editor.model.annotations.len() < MAX_ANNOTATIONS - 3 {
     let mut copy = filler.clone();
-    copy.id = editor.next_id;
-    editor.next_id += 1;
-    editor.annotations.push(copy);
+    copy.id = editor.model.next_id;
+    editor.model.next_id += 1;
+    editor.model.annotations.push(copy);
   }
-  let before = editor.annotations.len();
+  let before = editor.model.annotations.len();
   let page = [0, 0, 1000, 1000];
   editor.cover_lines(&lines, page);
-  assert!((before + 1..=MAX_ANNOTATIONS).contains(&editor.annotations.len()));
+  assert!((before + 1..=MAX_ANNOTATIONS).contains(&editor.model.annotations.len()));
   for text in &lines {
     assert!(
-      editor.annotations[before..].iter().any(|a| {
+      editor.model.annotations[before..].iter().any(|a| {
         let [(l, t), (r, b)] = [a.points[0], a.points[1]];
         l <= text.left && t <= text.top && r >= text.right && b >= text.bottom
       }),
       "{text:?} uncovered"
     );
   }
-  while editor.annotations.len() < MAX_ANNOTATIONS {
+  while editor.model.annotations.len() < MAX_ANNOTATIONS {
     let mut copy = filler.clone();
-    copy.id = editor.next_id;
-    editor.next_id += 1;
-    editor.annotations.push(copy);
+    copy.id = editor.model.next_id;
+    editor.model.next_id += 1;
+    editor.model.annotations.push(copy);
   }
-  editor.clear_toolbar_error();
+  editor.model.clear_toolbar_error();
   // Text already covered needs no room, so it reports nothing at the limit.
   editor.cover_lines(&lines, page);
-  assert!(editor.limited.is_none());
+  assert!(editor.model.limited.is_none());
   let elsewhere: Vec<_> = lines
     .iter()
     .map(|text| line(text.left + 600, text.top, text.right + 600, text.bottom))
     .collect();
   editor.cover_lines(&elsewhere, page);
-  assert!(matches!(editor.limited, Some(DrawingLimit::Drawings)));
-  assert_eq!(editor.annotations.len(), MAX_ANNOTATIONS);
+  assert!(matches!(editor.model.limited, Some(DrawingLimit::Drawings)));
+  assert_eq!(editor.model.annotations.len(), MAX_ANNOTATIONS);
 }
 
 #[test]
@@ -240,19 +258,23 @@ fn covering_again_adds_only_what_is_missing() {
   let crop = [0, 0, 500, 500];
   let lines = [line(10, 10, 100, 30), line(10, 60, 100, 80)];
   editor.cover_lines(&lines, crop);
-  assert_eq!(editor.annotations.len(), 2);
+  assert_eq!(editor.model.annotations.len(), 2);
 
   editor.cover_lines(&lines, crop);
-  assert_eq!(editor.annotations.len(), 2, "a second press adds nothing");
-  assert!(editor.redact_notice.is_none());
-  editor.undo();
-  assert!(editor.annotations.is_empty(), "and no undo step");
-  editor.redo();
+  assert_eq!(
+    editor.model.annotations.len(),
+    2,
+    "a second press adds nothing"
+  );
+  assert!(editor.model.redact_notice.is_none());
+  editor.model.undo();
+  assert!(editor.model.annotations.is_empty(), "and no undo step");
+  editor.model.redo();
 
   // A deleted cover comes back alone.
-  editor.annotations.remove(0);
+  editor.model.annotations.remove(0);
   editor.cover_lines(&lines, crop);
-  assert_eq!(editor.annotations.len(), 2);
+  assert_eq!(editor.model.annotations.len(), 2);
 
   // A hand-drawn Blur over everything counts; a rotated one does not.
   editor.clear();
@@ -263,20 +285,20 @@ fn covering_again_adds_only_what_is_missing() {
     curve_controls: Vec::new(),
     pen_nodes: Vec::new(),
     label: None,
-    id: editor.next_id,
+    id: editor.model.next_id,
     tool: Tool::Blur,
     points: vec![(400, 400), (0, 0)],
     color: COLORS[0],
     width: 4,
   };
-  editor.next_id += 1;
-  editor.annotations.push(big.clone());
+  editor.model.next_id += 1;
+  editor.model.annotations.push(big.clone());
   editor.cover_lines(&lines, crop);
-  assert_eq!(editor.annotations.len(), 1);
+  assert_eq!(editor.model.annotations.len(), 1);
   big.rotation_millidegrees = 15_000;
-  editor.annotations[0] = big;
+  editor.model.annotations[0] = big;
   editor.cover_lines(&lines, crop);
-  assert_eq!(editor.annotations.len(), 3);
+  assert_eq!(editor.model.annotations.len(), 3);
 }
 
 #[test]
@@ -295,17 +317,23 @@ fn redact_all_text_covers_real_interface_text_from_a_background_job() {
   };
   let controller = confirmed(rect, image.width() as i32, image.height() as i32);
   let mut editor = editor_over(&image);
-  editor.tool = Tool::Blur;
+  editor.model.tool = Tool::Blur;
   editor.redact_all_text(&controller, window.0);
   assert!(editor.redaction.busy(), "waits for the background job");
   deliver(&mut editor, &controller, window.0);
   assert!(!editor.redaction.busy());
   assert!(
-    editor.annotations.len() >= 10,
+    editor.model.annotations.len() >= 10,
     "{}",
-    editor.annotations.len()
+    editor.model.annotations.len()
   );
-  assert!(editor.annotations.iter().all(|a| a.tool == Tool::Blur));
+  assert!(
+    editor
+      .model
+      .annotations
+      .iter()
+      .all(|a| a.tool == Tool::Blur)
+  );
   let rgba = image.as_raw();
   let lines = crate::ocr::detect_lines(
     rgba,
@@ -320,22 +348,22 @@ fn redact_all_text_covers_real_interface_text_from_a_background_job() {
   .expect("lines");
   for text in lines {
     assert!(
-      editor.annotations.iter().any(|a| {
+      editor.model.annotations.iter().any(|a| {
         let [(l, t), (r, b)] = [a.points[0], a.points[1]];
         l <= text.left && t <= text.top && r >= text.right && b >= text.bottom
       }),
       "{text:?} uncovered"
     );
   }
-  editor.undo();
-  assert!(editor.annotations.is_empty());
+  editor.model.undo();
+  assert!(editor.model.annotations.is_empty());
 
   // A finished job is reused: the next request covers at once, without a new job.
   let job = editor.redaction.job.as_ref().expect("job").id;
   editor.redact_all_text(&controller, window.0);
   assert!(!editor.redaction.busy());
   assert_eq!(editor.redaction.job.as_ref().expect("job").id, job);
-  assert!(!editor.annotations.is_empty());
+  assert!(!editor.model.annotations.is_empty());
 }
 
 /// Dark text on white, one label per row, and where each row's text starts and its label ends.
@@ -435,13 +463,24 @@ fn sensitive_redaction_covers_only_the_matches_and_keeps_labels_readable() {
   };
   let controller = confirmed(rect, image.width() as i32, image.height() as i32);
   let mut editor = editor_over(&image);
-  editor.tool = Tool::Blur;
+  editor.model.tool = Tool::Blur;
   editor.redact_sensitive_text(&controller, window.0);
   assert!(editor.redaction.busy(), "waits for the background job");
   deliver_sensitive(&mut editor, &controller, window.0);
   assert!(!editor.redaction.busy());
-  assert!(editor.annotations.iter().all(|a| a.tool == Tool::Blur));
-  let covers: Vec<Bounds> = editor.annotations.iter().filter_map(blur_bounds).collect();
+  assert!(
+    editor
+      .model
+      .annotations
+      .iter()
+      .all(|a| a.tool == Tool::Blur)
+  );
+  let covers: Vec<Bounds> = editor
+    .model
+    .annotations
+    .iter()
+    .filter_map(blur_bounds)
+    .collect();
   let in_row = |top: i32| {
     covers
       .iter()
@@ -470,13 +509,14 @@ fn sensitive_redaction_covers_only_the_matches_and_keeps_labels_readable() {
   }
 
   // Every-line redaction is a separate job on the same crop, and it covers the plain row too.
-  editor.undo();
-  assert!(editor.annotations.is_empty());
+  editor.model.undo();
+  assert!(editor.model.annotations.is_empty());
   editor.redact_all_text(&controller, window.0);
   deliver(&mut editor, &controller, window.0);
   let plain = places[3].0;
   assert!(
     editor
+      .model
       .annotations
       .iter()
       .filter_map(blur_bounds)
@@ -499,13 +539,13 @@ fn sensitive_redaction_reports_when_nothing_matches() {
   let mut editor = editor_over(&image);
   editor.redact_sensitive_text(&controller, window.0);
   deliver_sensitive(&mut editor, &controller, window.0);
-  assert!(editor.annotations.is_empty());
+  assert!(editor.model.annotations.is_empty());
   assert_eq!(
-    editor.redact_notice,
+    editor.model.redact_notice,
     Some("annotation_error_redact_none_sensitive")
   );
   // Esc while reading cancels only what is waiting.
-  editor.redact_notice = None;
+  editor.model.redact_notice = None;
   let other = Rect {
     w: rect.w / 2.0,
     ..rect
@@ -572,9 +612,10 @@ fn a_new_crop_restarts_detection_and_cancelling_adds_nothing() {
   assert!(editor.redaction.busy(), "restarted for the new crop");
   assert_ne!(editor.redaction.job.as_ref().expect("job").id, first);
   deliver(&mut editor, &controller, window.0);
-  assert!(!editor.annotations.is_empty());
+  assert!(!editor.model.annotations.is_empty());
   assert!(
     editor
+      .model
       .annotations
       .iter()
       .all(|a| a.points[1].0 <= width / 2),
@@ -589,7 +630,7 @@ fn a_new_crop_restarts_detection_and_cancelling_adds_nothing() {
   editor.redaction.cancel();
   assert!(cancel.load(Ordering::Acquire));
   editor.redaction_ready(&controller, window.0, id);
-  assert!(editor.annotations.is_empty());
+  assert!(editor.model.annotations.is_empty());
   assert!(!editor.redaction.busy());
 }
 

@@ -110,6 +110,7 @@ mod tests {
   }
 
   #[test]
+  #[cfg_attr(not(windows), ignore = "Windows path fixture")]
   fn test_config_dir_path_format() {
     let path = config_dir().unwrap();
     let path_str = path.to_string_lossy();

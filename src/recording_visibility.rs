@@ -12,8 +12,15 @@ impl RecordingPresentationMode {
   }
 }
 
+#[cfg(windows)]
 pub fn can_guarantee_capture_exclusion() -> bool {
   crate::overlay::gdi::window::supports_true_capture_exclusion()
+}
+
+/// Linux desktops offer no way to keep Flinch's own windows out of a screen capture.
+#[cfg(not(windows))]
+pub fn can_guarantee_capture_exclusion() -> bool {
+  false
 }
 
 pub fn resolve_presentation_mode() -> RecordingPresentationMode {

@@ -13,109 +13,17 @@ use windows::Win32::Graphics::Gdi::{
   PS_SOLID, Rectangle, SRCCOPY, SelectObject, SetStretchBltMode,
 };
 
-/// Maximum width in pixels for the X/Y/W/H selection label.
-const LABEL_MAX_WIDTH: i32 = 300;
-
-pub const SELECTION_LABEL_HEIGHT: i32 = 56;
-pub const SELECTION_LABEL_GAP: i32 = 10;
+pub use crate::overlay::selection::label::{
+  SELECTION_LABEL_GAP, SELECTION_LABEL_HEIGHT, format_selection_coordinates, format_selection_label,
+};
+pub use crate::overlay::selection::label_rect::selection_label_bounds;
+use crate::overlay::selection::label_rect::selection_label_rect;
 
 const DASH_LENGTH: i32 = 6;
 const DASH_GAP: i32 = 4;
 const DASH_CYCLE: i32 = DASH_LENGTH + DASH_GAP;
 
-/// Compact dimensions, independent of desktop origin.
-pub fn format_selection_label(_x: i32, _y: i32, w: i32, h: i32) -> String {
-  format!("{w} × {h}")
-}
-
-pub fn format_selection_coordinates(x: i32, y: i32) -> String {
-  format!("X: {x}   Y: {y}")
-}
-
-fn selection_label_rect(sel: RECT, text_width: i32, win_width: i32, win_height: i32) -> RECT {
-  let panel_width = (text_width + 28)
-    .clamp(148, LABEL_MAX_WIDTH + 28)
-    .min(win_width);
-  let panel_height = SELECTION_LABEL_HEIGHT.min(win_height);
-  let left = (sel.left + (sel.right - sel.left - panel_width) / 2)
-    .clamp(0, (win_width - panel_width).max(0));
-  let top = if sel.top >= panel_height + SELECTION_LABEL_GAP {
-    sel.top - panel_height - SELECTION_LABEL_GAP
-  } else if sel.bottom + SELECTION_LABEL_GAP + panel_height <= win_height {
-    sel.bottom + SELECTION_LABEL_GAP
-  } else {
-    sel.top + SELECTION_LABEL_GAP
-  }
-  .clamp(0, (win_height - panel_height).max(0));
-  RECT {
-    left,
-    top,
-    right: left + panel_width,
-    bottom: top + panel_height,
-  }
-}
-
-/// Widest area the dimensions panel can take for this selection.
-pub fn selection_label_bounds(sel: RECT, win_width: i32, win_height: i32) -> RECT {
-  selection_label_rect(sel, LABEL_MAX_WIDTH, win_width, win_height)
-}
-
-/// Pixel-aligned corner brackets and optional midpoint marks, inside capture bounds.
-/// Visual dimensions do not change the selection interaction's hit areas.
-pub fn selection_mark_rects(sel: RECT, handles: bool) -> Vec<RECT> {
-  let width = sel.right - sel.left;
-  let height = sel.bottom - sel.top;
-  if width <= 0 || height <= 0 {
-    return Vec::new();
-  }
-  let thickness = 3.min(width).min(height);
-  let corner_x = 14.min((width / 3).max(thickness));
-  let corner_y = 14.min((height / 3).max(thickness));
-  let mut marks = Vec::with_capacity(12);
-  for x in [sel.left, sel.right - corner_x] {
-    for y in [sel.top, sel.bottom - thickness] {
-      marks.push(RECT {
-        left: x,
-        top: y,
-        right: x + corner_x,
-        bottom: y + thickness,
-      });
-    }
-  }
-  for x in [sel.left, sel.right - thickness] {
-    for y in [sel.top, sel.bottom - corner_y] {
-      marks.push(RECT {
-        left: x,
-        top: y,
-        right: x + thickness,
-        bottom: y + corner_y,
-      });
-    }
-  }
-  if handles && width >= 48 {
-    let cx = sel.left + width / 2;
-    for y in [sel.top, sel.bottom - thickness] {
-      marks.push(RECT {
-        left: cx - 8,
-        top: y,
-        right: cx + 8,
-        bottom: y + thickness,
-      });
-    }
-  }
-  if handles && height >= 48 {
-    let cy = sel.top + height / 2;
-    for x in [sel.left, sel.right - thickness] {
-      marks.push(RECT {
-        left: x,
-        top: cy - 8,
-        right: x + thickness,
-        bottom: cy + 8,
-      });
-    }
-  }
-  marks
-}
+pub use crate::overlay::core::marks::selection_mark_rects;
 
 /// Draw restrained connecting edges and crisp accent brackets without selecting GDI objects.
 /// # Safety
@@ -764,23 +672,6 @@ mod tests {
         }
       }
     }
-  }
-
-  #[test]
-  fn selection_midpoints_hide_during_gestures_and_on_small_axes() {
-    let sel = RECT {
-      left: 0,
-      top: 0,
-      right: 100,
-      bottom: 100,
-    };
-    assert_eq!(selection_mark_rects(sel, false).len(), 8);
-    assert_eq!(selection_mark_rects(sel, true).len(), 12);
-    assert_eq!(
-      selection_mark_rects(RECT { right: 20, ..sel }, true).len(),
-      10
-    );
-    assert!(selection_mark_rects(RECT { right: 0, ..sel }, true).is_empty());
   }
 
   #[test]

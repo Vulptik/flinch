@@ -4,31 +4,6 @@
 #[cfg(target_arch = "x86_64")]
 use std::arch::x86_64::*;
 
-/// In-place BGRA→RGBA conversion using Rayon. Safe to call with src and dst being the same buffer.
-/// Uses raw pointers per chunk to satisfy borrow rules; each chunk is independent.
-#[inline(always)]
-pub fn convert_bgra_to_rgba_in_place_rayon(buf: &mut [u8]) {
-  use rayon::prelude::*;
-  const CHUNK: usize = 16384; // 16KB, multiple of 4
-  buf.par_chunks_mut(CHUNK).for_each(|chunk| {
-    let n = chunk.len() / 4;
-    let ptr = chunk.as_mut_ptr();
-    for i in 0..n {
-      let o = i * 4;
-      let r = unsafe { *ptr.add(o + 2) };
-      let g = unsafe { *ptr.add(o + 1) };
-      let b = unsafe { *ptr.add(o) };
-      let a = unsafe { *ptr.add(o + 3) };
-      unsafe {
-        *ptr.add(o) = r;
-        *ptr.add(o + 1) = g;
-        *ptr.add(o + 2) = b;
-        *ptr.add(o + 3) = a;
-      }
-    }
-  });
-}
-
 /// Direct conversion without buffer management
 #[inline(always)]
 pub fn convert_bgra_to_rgba_optimized_direct(bgra: &[u8], rgba: &mut [u8]) {
@@ -280,48 +255,6 @@ mod tests {
     let mut dst: [u8; 0] = [];
     convert_bgra_to_rgba_scalar(&src, &mut dst);
     // No panic, no crash
-  }
-
-  #[test]
-  fn test_in_place_rayon_single_pixel() {
-    let mut buf = [10u8, 20, 30, 255]; // BGRA
-    convert_bgra_to_rgba_in_place_rayon(&mut buf);
-    assert_eq!(buf[0], 30); // R
-    assert_eq!(buf[1], 20); // G
-    assert_eq!(buf[2], 10); // B
-    assert_eq!(buf[3], 255); // A
-  }
-
-  #[test]
-  fn test_in_place_rayon_idempotent_gray() {
-    // Gray pixel: R=G=B, so swap is idempotent
-    let original = [128u8, 128, 128, 255];
-    let mut buf = original;
-    convert_bgra_to_rgba_in_place_rayon(&mut buf);
-    assert_eq!(buf, original);
-  }
-
-  #[test]
-  fn test_in_place_rayon_double_swap_restores() {
-    // Two conversions should restore original BGRA
-    let original = [10u8, 20, 30, 255];
-    let mut buf = original;
-    convert_bgra_to_rgba_in_place_rayon(&mut buf);
-    convert_bgra_to_rgba_in_place_rayon(&mut buf);
-    assert_eq!(buf, original);
-  }
-
-  #[test]
-  fn test_scalar_and_in_place_agree() {
-    // Scalar and in-place should produce the same result
-    let bgra = [42u8, 84, 128, 200, 10, 20, 30, 100];
-    let mut dst = bgra;
-    let mut dst_inplace = bgra;
-
-    convert_bgra_to_rgba_scalar(&bgra, &mut dst);
-    convert_bgra_to_rgba_in_place_rayon(&mut dst_inplace);
-
-    assert_eq!(dst, dst_inplace);
   }
 
   #[test]

@@ -9,16 +9,20 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use flinch_video_engine::EngineError;
+use flinch_video_engine::host::HostSession;
 use flinch_video_engine::recovery::Inspection;
 use flinch_video_engine::types::{OutcomeKind, RecordingOutcome, SessionSnapshot, SessionSpec};
-use flinch_video_engine::windows::host::HostSession;
 
 use super::{RecordingRuntime, RecordingStats, RecordingStatus, VideoRecorder};
 use crate::video::config::RecordingProfile;
 use crate::video::{Result, VideoError, capture::CaptureConfig};
 
 /// Windows `ERROR_NOT_SAME_DEVICE`: the temporary session and the destination are on different volumes.
-const NOT_SAME_DEVICE: i32 = 17;
+#[cfg(windows)]
+pub(super) const NOT_SAME_DEVICE: i32 = 17;
+/// Unix `EXDEV`: the temporary session and the destination are on different file systems.
+#[cfg(not(windows))]
+pub(super) const NOT_SAME_DEVICE: i32 = 18;
 
 /// The hosted worker as the recorder sees it; tests substitute a scripted session.
 pub(super) trait Host: Send {
@@ -74,7 +78,98 @@ impl Host for HostSession {
   }
 }
 
+/// A Linux recording's worker. The screen stream comes from the desktop portal, which needs the
+/// recording's cursor setting, so the portal is asked and the worker launched at Prepare; the
+/// worker inherits the stream's connection. The portal session stays open with the recording.
+#[cfg(not(windows))]
+#[derive(Default)]
+struct PortalHost {
+  session: std::sync::OnceLock<(HostSession, crate::video::screencast::ScreenStream)>,
+}
+#[cfg(not(windows))]
+impl PortalHost {
+  fn host(&self) -> std::result::Result<&HostSession, EngineError> {
+    self.session.get().map(|(host, _)| host).ok_or_else(|| {
+      EngineError::new(
+        flinch_video_engine::ErrorKind::InvalidState,
+        "video worker",
+        "No recording was prepared",
+      )
+    })
+  }
+}
+#[cfg(not(windows))]
+impl Host for PortalHost {
+  fn prepare(&self, spec: SessionSpec) -> std::result::Result<PathBuf, EngineError> {
+    if self.session.get().is_some() {
+      return Err(EngineError::new(
+        flinch_video_engine::ErrorKind::InvalidState,
+        "video worker",
+        "This worker already recorded",
+      ));
+    }
+    let stream = crate::video::screencast::request(spec.cursor)?;
+    tracing::info!(
+      node = stream.node,
+      shared = ?stream.size,
+      display = %spec.monitor,
+      "Screen portal shared a stream"
+    );
+    let executable =
+      std::env::current_exe().map_err(|e| EngineError::io("video worker executable", e))?;
+    let node = stream.node.to_string();
+    let host = HostSession::launch_inheriting(
+      &executable,
+      &[
+        crate::video::native::WORKER_SWITCH,
+        flinch_video_engine::linux::PIPEWIRE_NODE_ARGUMENT,
+        &node,
+      ],
+      &stream.remote,
+    )?;
+    let host = &self.session.get_or_init(|| (host, stream)).0;
+    host.prepare(spec)
+  }
+  fn start(&self) -> std::result::Result<(), EngineError> {
+    self.host()?.start()
+  }
+  fn pause(&self) -> std::result::Result<(), EngineError> {
+    self.host()?.pause()
+  }
+  fn resume(&self) -> std::result::Result<(), EngineError> {
+    self.host()?.resume()
+  }
+  fn microphone(&self, audible: bool) -> std::result::Result<(), EngineError> {
+    self.host()?.microphone(audible)
+  }
+  fn stop(&self) -> std::result::Result<RecordingOutcome, EngineError> {
+    self.host()?.stop()
+  }
+  fn snapshot(&self) -> SessionSnapshot {
+    self.host().map(HostSession::snapshot).unwrap_or_default()
+  }
+  fn failure(&self) -> Option<EngineError> {
+    self.host().ok().and_then(HostSession::failure)
+  }
+  fn terminal_outcome(&self) -> Option<RecordingOutcome> {
+    self.host().ok().and_then(HostSession::terminal_outcome)
+  }
+  fn take_diagnostics(&self) -> (Vec<String>, u64) {
+    self
+      .host()
+      .map(HostSession::take_diagnostics)
+      .unwrap_or_default()
+  }
+}
+
+/// A Linux worker is launched per recording, once the portal has shared the screen.
+#[cfg(not(windows))]
+pub(super) fn launch_worker() -> std::result::Result<Box<dyn Host>, EngineError> {
+  Ok(Box::new(PortalHost::default()))
+}
+
 /// Launch a worker from this executable with the engine's worker switch.
+#[cfg(windows)]
 pub(super) fn launch_worker() -> std::result::Result<Box<dyn Host>, EngineError> {
   let executable =
     std::env::current_exe().map_err(|e| EngineError::io("video worker executable", e))?;
@@ -85,6 +180,7 @@ pub(super) fn launch_worker() -> std::result::Result<Box<dyn Host>, EngineError>
 }
 
 /// Launch a standby worker that performs the one-time process warm-up while it waits.
+#[cfg(windows)]
 pub(super) fn launch_standby_worker() -> std::result::Result<Box<dyn Host>, EngineError> {
   let executable =
     std::env::current_exe().map_err(|e| EngineError::io("video worker executable", e))?;
@@ -106,6 +202,8 @@ pub(super) struct Standby {
 #[derive(Default)]
 struct Slot {
   host: Option<Box<dyn Host>>,
+  // Only Windows prepares a standby worker: Linux needs the portal's stream to launch one.
+  #[cfg(any(windows, test))]
   launching: bool,
 }
 
@@ -114,6 +212,7 @@ impl Standby {
     Self {
       slot: Mutex::new(Slot {
         host: None,
+        #[cfg(any(windows, test))]
         launching: false,
       }),
     }
@@ -146,6 +245,7 @@ impl Standby {
   }
 
   /// Launch one standby worker on this thread unless one is waiting or already launching.
+  #[cfg(any(windows, test))]
   pub(super) fn fill_now(
     &self,
     launch: impl FnOnce() -> std::result::Result<Box<dyn Host>, EngineError>,
@@ -180,10 +280,13 @@ static STANDBY: Standby = Standby::new();
 /// recording.
 pub fn prewarm() {
   // The launcher thread is detached: it is bounded by the hello deadline and fills only the slot.
+  // Linux keeps no standby worker: its screen stream only exists once the user records.
+  #[cfg(windows)]
   drop(prewarm_with(&STANDBY, launch_standby_worker));
 }
 
 /// Start the background fill; returns the launcher thread when one was started.
+#[cfg(any(windows, test))]
 pub(super) fn prewarm_with(
   standby: &'static Standby,
   launch: fn() -> std::result::Result<Box<dyn Host>, EngineError>,
@@ -889,7 +992,7 @@ fn finish_gif(
   let started = Instant::now();
   let cancellation = recorder.cancellation.clone();
   let report =
-    flinch_video_engine::windows::gif::encode_with(intermediate, destination, options, || {
+    crate::video::native::gif_engine::encode_with(intermediate, destination, options, || {
       if cancellation.load(std::sync::atomic::Ordering::Acquire) {
         return Err(EngineError::new(
           flinch_video_engine::ErrorKind::Cancelled,
@@ -1003,8 +1106,17 @@ fn names_taken(source: &Path, destination: &Path) -> VideoError {
     source.display()
   ))
 }
+/// Unix version: a hard link refuses an existing file (`EEXIST`, `ErrorKind::AlreadyExists`) and
+/// reports another file system as `EXDEV`, then the source name is removed.
+#[cfg(not(windows))]
+pub(super) fn move_no_replace(from: &Path, to: &Path) -> std::io::Result<()> {
+  std::fs::hard_link(from, to)?;
+  std::fs::remove_file(from)
+}
+
 /// Same-volume move that refuses to replace an existing file (`ErrorKind::AlreadyExists`) and
 /// reports a different volume as Windows `ERROR_NOT_SAME_DEVICE`.
+#[cfg(windows)]
 pub(super) fn move_no_replace(from: &Path, to: &Path) -> std::io::Result<()> {
   use std::os::windows::ffi::OsStrExt;
   use windows::Win32::Storage::FileSystem::{MOVEFILE_WRITE_THROUGH, MoveFileExW};

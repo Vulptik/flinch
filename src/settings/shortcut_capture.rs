@@ -138,10 +138,20 @@ impl CaptureEnvironment for PlatformCapture {
     if super::native_host::is_probe() {
       return Ok(());
     }
+    // Through the GlobalShortcuts portal this guard would be a shortcut the desktop asks the user
+    // to add, and it could not hold back the desktop's own Print key from the sandbox anyway.
+    #[cfg(not(windows))]
+    if crate::app::hotkeys::uses_portal() {
+      return Ok(());
+    }
     crate::shortcuts::register_printscreen_noop(&self.0).map_err(anyhow::Error::msg)
   }
   async fn remove_printscreen(&self) -> Result<()> {
     if super::native_host::is_probe() {
+      return Ok(());
+    }
+    #[cfg(not(windows))]
+    if crate::app::hotkeys::uses_portal() {
       return Ok(());
     }
     use crate::app::hotkeys::GlobalShortcutExt;

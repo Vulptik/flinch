@@ -43,7 +43,7 @@ fn notify_copied(app: &AppHandle, color: [u8; 3], hex: &str) {
 
 /// Corner radius and outline of the notification swatch, at its 48px size.
 const SWATCH_RADIUS: f32 = 10.0;
-const SWATCH_OUTLINE: [u8; 3] = crate::overlay::theme::OUTLINE;
+const SWATCH_OUTLINE: [u8; 3] = crate::overlay::palette::OUTLINE;
 
 /// A rounded square of the picked color with a 1px outline, so black and very dark colors still
 /// stand out on the notification, shown where a capture's thumbnail would be. Corners are
@@ -121,7 +121,7 @@ mod tests {
       .filter(|(x, y)| (1..255).contains(&pixel(*x, *y)[3]))
       .count();
     assert!(partial >= 4, "antialiased corner: {partial} partial pixels");
-    let outline = crate::overlay::theme::OUTLINE;
+    let outline = crate::overlay::palette::OUTLINE;
     assert_eq!(&pixel(24, 0)[..3], &outline, "a 1px outline on the edge");
     assert_eq!(pixel(24, 0)[3], 255);
     assert_eq!(&pixel(24, 2)[..3], &[1, 2, 3], "only 1px wide");

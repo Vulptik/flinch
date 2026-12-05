@@ -148,7 +148,7 @@ pub enum PreferenceEdit {
   ShowClicks(bool),
   GifShowClicks(bool),
   RecordMicrophone(bool),
-  /// `None` follows the Windows default microphone.
+  /// `None` follows the system's default microphone.
   Microphone(Option<MicrophoneChoice>),
   SaveLocation(String),
   /// `None` restores the mode's built-in folder.

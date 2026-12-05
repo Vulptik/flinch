@@ -198,11 +198,7 @@ where
     },
   };
   let path_str = save_path.to_str().unwrap_or("").to_string();
-  crate::recent_captures::record(
-    app,
-    &save_path,
-    crate::recent_captures::CaptureKind::Screenshot,
-  );
+  crate::recent_captures::record_screenshot(app, &save_path, rgba.clone(), save_width, save_height);
 
   let clipboard_started = std::time::Instant::now();
   let clipboard_success = copy(clipboard_rgba, save_path.clone()).await.is_ok();

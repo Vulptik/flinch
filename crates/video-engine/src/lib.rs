@@ -6,17 +6,25 @@ pub mod client;
 mod control;
 pub mod convert;
 pub mod gif;
+pub mod host;
 pub mod interop;
 pub mod limits;
+#[cfg(target_os = "linux")]
+pub mod linux;
 pub mod metrics;
 pub mod protocol;
+mod recorder;
 pub mod recovery;
 pub mod session;
+pub mod supervisor;
 pub mod thumbnail;
 pub mod time;
+mod timeline;
 pub mod types;
 mod watchdog;
 #[cfg(windows)]
 pub mod windows;
+mod worker;
+mod writer;
 
 pub use types::{EngineError, ErrorKind, Result};

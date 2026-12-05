@@ -1,3 +1,4 @@
+#[cfg(windows)]
 pub fn get_memory_usage() -> usize {
   use windows::Win32::System::ProcessStatus::*;
   use windows::Win32::System::Threading::GetCurrentProcess;
@@ -15,4 +16,23 @@ pub fn get_memory_usage() -> usize {
   }
 
   0
+}
+
+/// Resident set size from `/proc/self/status`, the Linux counterpart of the working set.
+#[cfg(not(windows))]
+pub fn get_memory_usage() -> usize {
+  std::fs::read_to_string("/proc/self/status")
+    .ok()
+    .and_then(|status| {
+      status.lines().find_map(|line| {
+        line
+          .strip_prefix("VmRSS:")?
+          .trim()
+          .strip_suffix("kB")?
+          .trim()
+          .parse::<usize>()
+          .ok()
+      })
+    })
+    .map_or(0, |kilobytes| kilobytes * 1024)
 }

@@ -10,6 +10,10 @@ mod gif;
 mod notification;
 
 pub mod screenshot;
+#[cfg(windows)]
+mod support;
+#[cfg(not(windows))]
+#[path = "support_linux.rs"]
 mod support;
 mod system;
 mod validation;

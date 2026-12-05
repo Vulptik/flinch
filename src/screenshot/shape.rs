@@ -1,7 +1,7 @@
 //! Rectangle and ellipse editing in frozen screenshot coordinates.
 use super::annotations::{Annotation, Label, Tool};
 
-/// Windows provides four resize axes; choose the nearest axis after rotation.
+/// Pointers offer four resize axes; choose the nearest axis after rotation.
 pub(crate) fn cursor_axis(handle: usize, rotation: i32) -> usize {
   let base = match handle {
     0 | 4 | 8 => 45.0,

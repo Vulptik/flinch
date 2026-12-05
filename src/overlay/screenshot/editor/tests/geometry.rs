@@ -18,35 +18,35 @@ fn rotated_text_rotation_and_wrapping_preserve_transactions_and_anchor() {
       text_data("Wrapping without changing size".into(), 24, 280).expect("text"),
     )),
   };
-  editor.annotations.push(original.clone());
-  editor.selected = Some(1);
-  editor.object_mode = true;
+  editor.model.annotations.push(original.clone());
+  editor.model.selected = Some(1);
+  editor.model.object_mode = true;
   let handle = crate::screenshot::shape::rotation_handle(&original).expect("rotation handle");
   assert_eq!(editor.geometry_handle_hit(handle), Some((0, 9)));
   let (l, t, r, b) = crate::screenshot::shape::bounds(&original).expect("bounds");
   let mut controller = SelectionControllerState::new(800, 600, 0, 0);
   for cancel in [true, false] {
-    editor.geometry_handle = Some(9);
-    editor.moving = Some(ObjectMove {
+    editor.model.geometry_handle = Some(9);
+    editor.model.moving = Some(ObjectMove {
       index: 0,
       before: original.clone(),
       preview: original.clone(),
       start: (handle.0.round() as i32, handle.1.round() as i32),
     });
     controller.cursor_pos = ((l + r) / 2.0 + 100.0, (t + b) / 2.0);
-    editor.update_move(&controller);
+    editor.model.update_move(&controller);
     if cancel {
       editor.cancel_gesture();
-      assert_eq!(editor.annotations[0], original);
+      assert_eq!(editor.model.annotations[0], original);
     } else {
-      editor.finish_gesture();
-      assert_eq!(editor.annotations[0].rotation_millidegrees, 90_000);
-      editor.undo();
-      assert_eq!(editor.annotations[0], original);
-      editor.redo();
+      editor.model.finish_gesture();
+      assert_eq!(editor.model.annotations[0].rotation_millidegrees, 90_000);
+      editor.model.undo();
+      assert_eq!(editor.model.annotations[0], original);
+      editor.model.redo();
     }
   }
-  let rotated = editor.annotations[0].clone();
+  let rotated = editor.model.annotations[0].clone();
   let bounds = editor.text_selection_bounds().expect("selected bounds");
   let handle = crate::screenshot::shape::rotate(
     &rotated,
@@ -57,8 +57,8 @@ fn rotated_text_rotation_and_wrapping_preserve_transactions_and_anchor() {
     false,
   );
   assert!(editor.text_resize_hit(handle));
-  editor.resizing_text = true;
-  editor.moving = Some(ObjectMove {
+  editor.model.resizing_text = true;
+  editor.model.moving = Some(ObjectMove {
     index: 0,
     before: rotated.clone(),
     preview: rotated.clone(),
@@ -67,8 +67,8 @@ fn rotated_text_rotation_and_wrapping_preserve_transactions_and_anchor() {
   let anchor = crate::screenshot::shape::rotate(&rotated, (100.0, 100.0), false);
   for delta in [120, 80] {
     controller.cursor_pos = (handle.0, handle.1 - delta as f64);
-    editor.update_move(&controller);
-    let preview = &editor.moving.as_ref().expect("wrapping").preview;
+    editor.model.update_move(&controller);
+    let preview = &editor.model.moving.as_ref().expect("wrapping").preview;
     assert!(
       matches!(&preview.label,Some(Label::Text(data)) if data.size==24 && data.wrap_width==280-delta)
     );
@@ -76,15 +76,15 @@ fn rotated_text_rotation_and_wrapping_preserve_transactions_and_anchor() {
     let fixed = crate::screenshot::shape::rotate(preview, (point.0 as f64, point.1 as f64), false);
     assert!((fixed.0 - anchor.0).hypot(fixed.1 - anchor.1) < 2.0);
   }
-  editor.finish_gesture();
-  editor.undo();
-  assert_eq!(editor.annotations[0], rotated);
+  editor.model.finish_gesture();
+  editor.model.undo();
+  assert_eq!(editor.model.annotations[0], rotated);
 }
 
 #[test]
 fn text_width_handle_preserves_size_and_cancels_as_one_transaction() {
   let mut editor = AnnotationEditor::new("en".into());
-  editor.draft = Some(Annotation {
+  editor.model.draft = Some(Annotation {
     id: 0,
     tool: Tool::Text,
     points: vec![(100, 100)],
@@ -104,19 +104,21 @@ fn text_width_handle_preserves_size_and_cancels_as_one_transaction() {
       .expect("text"),
     )),
   });
-  let mut text = editor.draft.take().expect("text fixture");
+  let mut text = editor.model.draft.take().expect("text fixture");
   text.id = 1;
   assert!(
-    editor.apply_change(crate::overlay::screenshot::history::Change {
-      index: 0,
-      before: None,
-      after: Some(text),
-      counter: None
-    })
+    editor
+      .model
+      .apply_change(crate::overlay::screenshot::history::Change {
+        index: 0,
+        before: None,
+        after: Some(text),
+        counter: None
+      })
   );
-  let original = editor.annotations[0].clone();
-  editor.selected = Some(original.id);
-  editor.object_mode = true;
+  let original = editor.model.annotations[0].clone();
+  editor.model.selected = Some(original.id);
+  editor.model.object_mode = true;
   let bounds = editor.text_selection_bounds().expect("text bounds");
   let center = (
     bounds.right as f64,
@@ -124,35 +126,35 @@ fn text_width_handle_preserves_size_and_cancels_as_one_transaction() {
   );
   assert!(editor.text_resize_hit((center.0 + 8.0, center.1)));
   assert!(!editor.text_resize_hit((center.0 + 10.0, center.1)));
-  editor.group_selection = vec![original.id, 99];
+  editor.model.group_selection = vec![original.id, 99];
   assert!(!editor.text_resize_hit(center));
-  editor.group_selection.clear();
+  editor.model.group_selection.clear();
   let mut controller = SelectionControllerState::new(800, 600, 0, 0);
   for cancel in [true, false] {
-    editor.moving = Some(ObjectMove {
+    editor.model.moving = Some(ObjectMove {
       index: 0,
       before: original.clone(),
       preview: original.clone(),
       start: (center.0 as i32, center.1 as i32),
     });
-    editor.resizing_text = true;
+    editor.model.resizing_text = true;
     controller.cursor_pos = (center.0 - 120.0, center.1);
-    editor.update_move(&controller);
-    let preview = &editor.moving.as_ref().expect("resize").preview;
+    editor.model.update_move(&controller);
+    let preview = &editor.model.moving.as_ref().expect("resize").preview;
     assert!(
       matches!(&preview.label, Some(Label::Text(data)) if data.size == 24 && data.wrap_width == 160)
     );
-    assert_eq!(editor.annotations[0], original);
+    assert_eq!(editor.model.annotations[0], original);
     if cancel {
       editor.cancel_gesture();
-      assert_eq!(editor.annotations[0], original);
+      assert_eq!(editor.model.annotations[0], original);
     } else {
-      editor.finish_gesture();
-      let resized = editor.annotations[0].clone();
-      editor.undo();
-      assert_eq!(editor.annotations[0], original);
-      editor.redo();
-      assert_eq!(editor.annotations[0], resized);
+      editor.model.finish_gesture();
+      let resized = editor.model.annotations[0].clone();
+      editor.model.undo();
+      assert_eq!(editor.model.annotations[0], original);
+      editor.model.redo();
+      assert_eq!(editor.model.annotations[0], resized);
     }
   }
 }
@@ -161,7 +163,7 @@ fn text_width_handle_preserves_size_and_cancels_as_one_transaction() {
 fn shape_rotation_cancels_and_commits_as_one_undo_step() {
   for tool in [Tool::Rectangle, Tool::Ellipse] {
     let mut editor = AnnotationEditor::new("en".into());
-    editor.draft = Some(Annotation {
+    editor.model.draft = Some(Annotation {
       id: 0,
       tool,
       points: vec![(100, 100), (300, 200)],
@@ -174,15 +176,15 @@ fn shape_rotation_cancels_and_commits_as_one_undo_step() {
       curve_controls: Vec::new(),
       pen_nodes: Vec::new(),
     });
-    editor.finish_gesture();
-    let original = editor.annotations[0].clone();
-    editor.selected = Some(original.id);
-    editor.object_mode = true;
+    editor.model.finish_gesture();
+    let original = editor.model.annotations[0].clone();
+    editor.model.selected = Some(original.id);
+    editor.model.object_mode = true;
     assert_eq!(editor.geometry_handle_hit((200.0, 72.0)), Some((0, 9)));
     let mut controller = SelectionControllerState::new(800, 600, 0, 0);
     for cancel in [true, false] {
-      editor.geometry_handle = Some(9);
-      editor.moving = Some(ObjectMove {
+      editor.model.geometry_handle = Some(9);
+      editor.model.moving = Some(ObjectMove {
         index: 0,
         before: original.clone(),
         preview: original.clone(),
@@ -190,10 +192,11 @@ fn shape_rotation_cancels_and_commits_as_one_undo_step() {
       });
       controller.cursor_pos = (300.0, 100.0);
       controller.modifiers.shift = true;
-      editor.update_move(&controller);
-      assert_eq!(editor.annotations[0], original);
+      editor.model.update_move(&controller);
+      assert_eq!(editor.model.annotations[0], original);
       assert_eq!(
         editor
+          .model
           .moving
           .as_ref()
           .expect("rotation")
@@ -202,9 +205,10 @@ fn shape_rotation_cancels_and_commits_as_one_undo_step() {
         60_000
       );
       controller.modifiers.shift = false;
-      editor.update_move(&controller);
+      editor.model.update_move(&controller);
       assert_ne!(
         editor
+          .model
           .moving
           .as_ref()
           .expect("rotation")
@@ -214,16 +218,16 @@ fn shape_rotation_cancels_and_commits_as_one_undo_step() {
       );
       if cancel {
         editor.cancel_gesture();
-        assert_eq!(editor.annotations[0], original);
+        assert_eq!(editor.model.annotations[0], original);
       } else {
-        editor.finish_gesture();
-        let rotated = editor.annotations[0].clone();
-        editor.undo();
-        assert_eq!(editor.annotations[0], original);
-        editor.redo();
-        assert_eq!(editor.annotations[0], rotated);
+        editor.model.finish_gesture();
+        let rotated = editor.model.annotations[0].clone();
+        editor.model.undo();
+        assert_eq!(editor.model.annotations[0], original);
+        editor.model.redo();
+        assert_eq!(editor.model.annotations[0], rotated);
       }
-      assert_eq!(editor.geometry_handle, None);
+      assert_eq!(editor.model.geometry_handle, None);
     }
   }
 }
@@ -232,7 +236,7 @@ fn shape_rotation_cancels_and_commits_as_one_undo_step() {
 fn shape_handles_cancel_commit_and_undo_each_drag_as_one_change() {
   for tool in [Tool::Rectangle, Tool::Ellipse] {
     let mut editor = AnnotationEditor::new("en".into());
-    editor.draft = Some(Annotation {
+    editor.model.draft = Some(Annotation {
       id: 0,
       tool,
       points: vec![(100, 100), (300, 200)],
@@ -245,16 +249,16 @@ fn shape_handles_cancel_commit_and_undo_each_drag_as_one_change() {
       curve_controls: Vec::new(),
       pen_nodes: Vec::new(),
     });
-    editor.finish_gesture();
-    let original = editor.annotations[0].clone();
-    editor.selected = Some(original.id);
-    editor.object_mode = true;
+    editor.model.finish_gesture();
+    let original = editor.model.annotations[0].clone();
+    editor.model.selected = Some(original.id);
+    editor.model.object_mode = true;
     assert_eq!(editor.geometry_handle_hit((300.0, 200.0)), Some((0, 4)));
-    assert_eq!(editor.hit_drawing((200.0, 150.0)), Some(0));
+    assert_eq!(editor.model.hit_drawing((200.0, 150.0)), Some(0));
     let mut controller = SelectionControllerState::new(800, 600, 0, 0);
     for cancel in [true, false] {
-      editor.geometry_handle = Some(4);
-      editor.moving = Some(ObjectMove {
+      editor.model.geometry_handle = Some(4);
+      editor.model.moving = Some(ObjectMove {
         index: 0,
         before: original.clone(),
         preview: original.clone(),
@@ -262,32 +266,32 @@ fn shape_handles_cancel_commit_and_undo_each_drag_as_one_change() {
       });
       for position in [(350.0, 250.0), (400.0, 300.0)] {
         controller.cursor_pos = position;
-        editor.update_move(&controller);
-        assert_eq!(editor.annotations[0], original);
+        editor.model.update_move(&controller);
+        assert_eq!(editor.model.annotations[0], original);
       }
       controller.modifiers.shift = true;
-      editor.update_move(&controller);
+      editor.model.update_move(&controller);
       assert_eq!(
-        editor.moving.as_ref().expect("moving").preview.points,
+        editor.model.moving.as_ref().expect("moving").preview.points,
         vec![(100, 100), (500, 300)]
       );
       controller.modifiers.shift = false;
-      editor.update_move(&controller);
+      editor.model.update_move(&controller);
       if cancel {
         editor.cancel_gesture();
-        assert_eq!(editor.annotations[0], original);
+        assert_eq!(editor.model.annotations[0], original);
       } else {
-        editor.finish_gesture();
-        let resized = editor.annotations[0].clone();
+        editor.model.finish_gesture();
+        let resized = editor.model.annotations[0].clone();
         assert_eq!(resized.points, vec![(100, 100), (400, 300)]);
-        editor.undo();
-        assert_eq!(editor.annotations[0], original);
-        editor.redo();
-        assert_eq!(editor.annotations[0], resized);
+        editor.model.undo();
+        assert_eq!(editor.model.annotations[0], original);
+        editor.model.redo();
+        assert_eq!(editor.model.annotations[0], resized);
       }
-      assert_eq!(editor.geometry_handle, None);
+      assert_eq!(editor.model.geometry_handle, None);
     }
-    editor.group_selection = vec![original.id, 99];
+    editor.model.group_selection = vec![original.id, 99];
     assert_eq!(editor.geometry_handle_hit((400.0, 300.0)), None);
   }
 }
@@ -295,7 +299,7 @@ fn shape_handles_cancel_commit_and_undo_each_drag_as_one_change() {
 #[test]
 fn arrow_handles_cancel_commit_and_undo_each_drag_as_one_change() {
   let mut editor = AnnotationEditor::new("en".into());
-  editor.draft = Some(Annotation {
+  editor.model.draft = Some(Annotation {
     id: 0,
     tool: Tool::Arrow,
     points: vec![(100, 100), (300, 100)],
@@ -308,18 +312,18 @@ fn arrow_handles_cancel_commit_and_undo_each_drag_as_one_change() {
     curve_controls: Vec::new(),
     pen_nodes: Vec::new(),
   });
-  editor.finish_gesture();
-  let original = editor.annotations[0].clone();
-  editor.selected = Some(original.id);
-  editor.object_mode = true;
+  editor.model.finish_gesture();
+  let original = editor.model.annotations[0].clone();
+  editor.model.selected = Some(original.id);
+  editor.model.object_mode = true;
   assert_eq!(editor.geometry_handle_hit((200.0, 100.0)), Some((0, 1)));
   assert_eq!(editor.geometry_handle_hit((100.0, 100.0)), Some((0, 0)));
   assert_eq!(editor.geometry_handle_hit((300.0, 100.0)), Some((0, 2)));
   assert_eq!(editor.geometry_handle_hit((200.0, 120.0)), None);
   let mut controller = SelectionControllerState::new(800, 600, 0, 0);
   for cancel in [true, false] {
-    editor.geometry_handle = Some(1);
-    editor.moving = Some(ObjectMove {
+    editor.model.geometry_handle = Some(1);
+    editor.model.moving = Some(ObjectMove {
       index: 0,
       before: original.clone(),
       preview: original.clone(),
@@ -327,43 +331,43 @@ fn arrow_handles_cancel_commit_and_undo_each_drag_as_one_change() {
     });
     for y in [120.0, 160.0, 200.0] {
       controller.cursor_pos = (200.0, y);
-      editor.update_move(&controller);
-      assert_eq!(editor.annotations[0], original);
+      editor.model.update_move(&controller);
+      assert_eq!(editor.model.annotations[0], original);
     }
     if cancel {
       editor.cancel_gesture();
-      assert_eq!(editor.annotations[0], original);
-      assert_eq!(editor.geometry_handle, None);
+      assert_eq!(editor.model.annotations[0], original);
+      assert_eq!(editor.model.geometry_handle, None);
     } else {
-      editor.finish_gesture();
-      let curved = editor.annotations[0].clone();
+      editor.model.finish_gesture();
+      let curved = editor.model.annotations[0].clone();
       assert_eq!(curved.points, vec![(100, 100), (200, 200), (300, 100)]);
       assert_eq!(editor.geometry_handle_hit((200.0, 200.0)), Some((0, 1)));
-      editor.undo();
-      assert_eq!(editor.annotations[0], original);
-      editor.redo();
-      assert_eq!(editor.annotations[0], curved);
-      editor.geometry_handle = Some(2);
-      editor.moving = Some(ObjectMove {
+      editor.model.undo();
+      assert_eq!(editor.model.annotations[0], original);
+      editor.model.redo();
+      assert_eq!(editor.model.annotations[0], curved);
+      editor.model.geometry_handle = Some(2);
+      editor.model.moving = Some(ObjectMove {
         index: 0,
         before: curved.clone(),
         preview: curved.clone(),
         start: (300, 100),
       });
       controller.cursor_pos = (400.0, 140.0);
-      editor.update_move(&controller);
-      editor.finish_gesture();
+      editor.model.update_move(&controller);
+      editor.model.finish_gesture();
       assert_eq!(
-        editor.annotations[0].points,
+        editor.model.annotations[0].points,
         vec![(100, 100), (250, 220), (400, 140)]
       );
-      editor.undo();
-      assert_eq!(editor.annotations[0], curved);
-      editor.undo();
-      assert_eq!(editor.annotations[0], original);
+      editor.model.undo();
+      assert_eq!(editor.model.annotations[0], curved);
+      editor.model.undo();
+      assert_eq!(editor.model.annotations[0], original);
     }
   }
-  editor.group_selection = vec![original.id, 99];
+  editor.model.group_selection = vec![original.id, 99];
   assert_eq!(editor.geometry_handle_hit((200.0, 100.0)), None);
 }
 

@@ -8,7 +8,6 @@ use std::io::Write;
 use webp::{Encoder as WebpEncoder, PixelLayout};
 
 /// Default WebP quality (1-100)
-#[allow(dead_code)]
 pub const DEFAULT_WEBP_QUALITY: u8 = 85;
 
 /// Encode RGBA buffer to WebP format with quality control.
@@ -61,7 +60,6 @@ pub fn encode_webp<W: Write>(
 ///
 /// Lossless WebP produces perfect quality but larger files.
 /// Good for screenshots that will be edited later.
-#[allow(dead_code)]
 #[inline]
 pub fn encode_webp_lossless<W: Write>(
   rgba: &[u8],
@@ -73,7 +71,6 @@ pub fn encode_webp_lossless<W: Write>(
 }
 
 /// Encode RGBA buffer to WebP with default quality (lossy, 85%).
-#[allow(dead_code)]
 #[inline]
 pub fn encode_webp_default<W: Write>(
   rgba: &[u8],

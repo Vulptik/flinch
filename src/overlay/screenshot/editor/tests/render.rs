@@ -45,15 +45,15 @@ fn selected_curves_pen_nodes_and_rotated_text_render_edit_handles_without_mutati
     let mut editor = AnnotationEditor::new("en".into());
     editor.diagnostics = Some(Default::default());
     editor.monitors.clear();
-    editor.annotations = vec![drawing.clone()];
-    editor.selected = Some(1);
-    editor.object_mode = true;
+    editor.model.annotations = vec![drawing.clone()];
+    editor.model.selected = Some(1);
+    editor.model.object_mode = true;
     if drawing.tool == Tool::Pen {
-      editor.node_mode = Some(1);
-      editor.node_indices = vec![0, 1, 2];
+      editor.model.node_mode = Some(1);
+      editor.model.node_indices = vec![0, 1, 2];
     }
     if matches!(drawing.tool, Tool::Pen | Tool::Arrow) {
-      editor.selected_node = Some(0);
+      editor.model.selected_node = Some(0);
     }
     let mut controller = SelectionControllerState::new(800, 600, 0, 0);
     controller.interaction = SelectionInteraction::Confirmed {
@@ -70,8 +70,8 @@ fn selected_curves_pen_nodes_and_rotated_text_render_edit_handles_without_mutati
     let mut bitmap = ScreenshotBitmap::from_rgba(&source, 800, 600).unwrap();
     let font = unsafe { HFONT(GetStockObject(DEFAULT_GUI_FONT).0) };
     editor.draw(&controller, bitmap.dc, font);
-    assert!(!editor.render_failed, "{:?}", drawing.tool);
-    assert_eq!(editor.annotations, vec![drawing.clone()]);
+    assert!(!editor.model.render_failed, "{:?}", drawing.tool);
+    assert_eq!(editor.model.annotations, vec![drawing.clone()]);
     assert_eq!(editor.paint_sample.drawings, 1);
     assert_eq!(editor.paint_sample.points, drawing.points.len());
     let pixels = bitmap.to_rgba().unwrap();
@@ -92,7 +92,7 @@ fn selected_curves_pen_nodes_and_rotated_text_render_edit_handles_without_mutati
       );
     }
     if drawing.tool == Tool::Text {
-      editor.moving = Some(ObjectMove {
+      editor.model.moving = Some(ObjectMove {
         index: 0,
         before: drawing.clone(),
         preview: drawing.translated(10, 15).unwrap(),
@@ -101,8 +101,8 @@ fn selected_curves_pen_nodes_and_rotated_text_render_edit_handles_without_mutati
       let bounds = editor.active_bounds().unwrap();
       assert!(bounds.right > bounds.left && bounds.bottom > bounds.top);
       editor.draw(&controller, bitmap.dc, font);
-      assert!(!editor.render_failed);
-      assert_eq!(editor.annotations, vec![drawing.clone()]);
+      assert!(!editor.model.render_failed);
+      assert_eq!(editor.model.annotations, vec![drawing.clone()]);
     }
     let full = RECT {
       left: 0,
@@ -119,13 +119,13 @@ fn selected_curves_pen_nodes_and_rotated_text_render_edit_handles_without_mutati
     );
     editor.paint_cached(&controller, invalid_dc, font, full, true);
     assert!(
-      editor.render_failed,
+      editor.model.render_failed,
       "invalid native DC must report a paint failure"
     );
-    editor.clear_toolbar_error();
+    editor.model.clear_toolbar_error();
     editor.draw(&controller, invalid_dc, font);
-    assert!(editor.render_failed);
-    assert_eq!(editor.annotations, vec![drawing]);
+    assert!(editor.model.render_failed);
+    assert_eq!(editor.model.annotations, vec![drawing]);
   }
 }
 
@@ -154,7 +154,7 @@ fn cached_damage_paints_match_reference_through_editing_and_crop_changes() {
   };
   let mut editor = AnnotationEditor::new("en".into());
   editor.monitors.clear();
-  editor.draft = Some(Annotation {
+  editor.model.draft = Some(Annotation {
     corner_radius: 0,
     rotation_millidegrees: 0,
     path_transform: crate::screenshot::path::IDENTITY,
@@ -167,49 +167,53 @@ fn cached_damage_paints_match_reference_through_editing_and_crop_changes() {
     width: 6,
     color: COLORS[0],
   });
-  editor.finish_gesture();
+  editor.model.finish_gesture();
   // SAFETY: borrowed stock font, thread-owned test DCs.
   assert!(
-    editor.apply_change(crate::overlay::screenshot::history::Change {
-      counter: None,
-      index: 1,
-      before: None,
-      after: Some(Annotation {
-        corner_radius: 0,
-        rotation_millidegrees: 0,
-        path_transform: crate::screenshot::path::IDENTITY,
-        curve_controls: Vec::new(),
-        pen_nodes: Vec::new(),
-        label: Some(Label::Text(
-          text_data("Café 日本語\nWrapped text".into(), 24, 160).expect("text layout")
-        )),
-        id: 2,
-        tool: Tool::Text,
-        points: vec![(350, 120)],
-        color: COLORS[3],
-        width: 3
+    editor
+      .model
+      .apply_change(crate::overlay::screenshot::history::Change {
+        counter: None,
+        index: 1,
+        before: None,
+        after: Some(Annotation {
+          corner_radius: 0,
+          rotation_millidegrees: 0,
+          path_transform: crate::screenshot::path::IDENTITY,
+          curve_controls: Vec::new(),
+          pen_nodes: Vec::new(),
+          label: Some(Label::Text(
+            text_data("Café 日本語\nWrapped text".into(), 24, 160).expect("text layout")
+          )),
+          id: 2,
+          tool: Tool::Text,
+          points: vec![(350, 120)],
+          color: COLORS[3],
+          width: 3
+        })
       })
-    })
   );
   assert!(
-    editor.apply_change(crate::overlay::screenshot::history::Change {
-      counter: Some((0, 1)),
-      index: 2,
-      before: None,
-      after: Some(Annotation {
-        corner_radius: 0,
-        rotation_millidegrees: 0,
-        path_transform: crate::screenshot::path::IDENTITY,
-        curve_controls: Vec::new(),
-        pen_nodes: Vec::new(),
-        label: Some(Label::Number(1)),
-        id: 3,
-        tool: Tool::Marker,
-        points: vec![(500, 280)],
-        color: COLORS[1],
-        width: 3
+    editor
+      .model
+      .apply_change(crate::overlay::screenshot::history::Change {
+        counter: Some((0, 1)),
+        index: 2,
+        before: None,
+        after: Some(Annotation {
+          corner_radius: 0,
+          rotation_millidegrees: 0,
+          path_transform: crate::screenshot::path::IDENTITY,
+          curve_controls: Vec::new(),
+          pen_nodes: Vec::new(),
+          label: Some(Label::Number(1)),
+          id: 3,
+          tool: Tool::Marker,
+          points: vec![(500, 280)],
+          color: COLORS[1],
+          width: 3
+        })
       })
-    })
   );
   // SAFETY: stock font is borrowed for these native renders.
   let font = unsafe { HFONT(GetStockObject(DEFAULT_GUI_FONT).0) };
@@ -241,15 +245,15 @@ fn cached_damage_paints_match_reference_through_editing_and_crop_changes() {
       2 => {
         // Off the toolbar from here on, so no tooltip can start its delay.
         controller.cursor_pos = (300.0, 300.0);
-        editor.width_open = true;
+        editor.model.width_open = true;
         damage = editor.chrome_region(&controller, rect);
       },
       3 => {
-        editor.width_open = false;
+        editor.model.width_open = false;
         damage = editor.chrome_region(&controller, rect);
       },
       4 => {
-        editor.draft = Some(Annotation {
+        editor.model.draft = Some(Annotation {
           corner_radius: 0,
           rotation_millidegrees: 0,
           path_transform: crate::screenshot::path::IDENTITY,
@@ -266,7 +270,7 @@ fn cached_damage_paints_match_reference_through_editing_and_crop_changes() {
       },
       5 => {
         let old = editor.active_bounds();
-        editor.draft.as_mut().expect("draft").points[1] = (480, 320);
+        editor.model.draft.as_mut().expect("draft").points[1] = (480, 320);
         damage = combine_bounds(old, editor.active_bounds()).expect("damage");
       },
       6 => {
@@ -274,12 +278,12 @@ fn cached_damage_paints_match_reference_through_editing_and_crop_changes() {
         editor.cancel_gesture();
       },
       7 => {
-        editor.selected = Some(editor.annotations[0].id);
-        editor.object_mode = true;
+        editor.model.selected = Some(editor.model.annotations[0].id);
+        editor.model.object_mode = true;
       },
       8 => {
-        let before = editor.annotations[0].clone();
-        editor.moving = Some(ObjectMove {
+        let before = editor.model.annotations[0].clone();
+        editor.model.moving = Some(ObjectMove {
           index: 0,
           preview: before.clone(),
           before,
@@ -289,19 +293,21 @@ fn cached_damage_paints_match_reference_through_editing_and_crop_changes() {
       9 => {
         let old = editor.active_bounds();
         controller.cursor_pos = (280.0, 250.0);
-        editor.update_move(&controller);
+        editor.model.update_move(&controller);
         damage = combine_bounds(old, editor.active_bounds()).expect("move damage");
       },
       10 => editor.cancel_gesture(),
       11 => {
-        editor.width = 10;
-        editor.color = 2;
-        editor.edit_selected_width();
+        editor.model.width = 10;
+        editor.model.color = 2;
+        editor
+          .model
+          .restyle_selected(true, editor.text_edit.is_some());
       },
-      12 => editor.undo(),
-      13 => editor.redo(),
-      14 => editor.delete_selected(),
-      15 => editor.undo(),
+      12 => editor.model.undo(),
+      13 => editor.model.redo(),
+      14 => editor.model.delete_selected(),
+      15 => editor.model.undo(),
       16 => {
         rect = Rect {
           x: 20.0,
@@ -317,19 +323,22 @@ fn cached_damage_paints_match_reference_through_editing_and_crop_changes() {
         };
       },
       18 => {
-        editor.object_mode = true;
-        editor.selected = Some(editor.annotations[0].id);
-        editor.group_selection = vec![editor.annotations[0].id, editor.annotations[2].id];
-        editor.moving = Some(ObjectMove {
+        editor.model.object_mode = true;
+        editor.model.selected = Some(editor.model.annotations[0].id);
+        editor.model.group_selection = vec![
+          editor.model.annotations[0].id,
+          editor.model.annotations[2].id,
+        ];
+        editor.model.moving = Some(ObjectMove {
           index: 0,
-          before: editor.annotations[0].clone(),
-          preview: editor.annotations[0].clone(),
+          before: editor.model.annotations[0].clone(),
+          preview: editor.model.annotations[0].clone(),
           start: (120, 140),
         });
-        editor.group_move = vec![ObjectMove {
+        editor.model.group_move = vec![ObjectMove {
           index: 2,
-          before: editor.annotations[2].clone(),
-          preview: editor.annotations[2].clone(),
+          before: editor.model.annotations[2].clone(),
+          preview: editor.model.annotations[2].clone(),
           start: (120, 140),
         }];
         editor.scene_cache.invalidate();
@@ -337,48 +346,51 @@ fn cached_damage_paints_match_reference_through_editing_and_crop_changes() {
       19 => {
         let old = editor.active_bounds();
         controller.cursor_pos = (90.0, 160.0);
-        editor.update_move(&controller);
+        editor.model.update_move(&controller);
         damage = combine_bounds(old, editor.active_bounds()).expect("group damage");
       },
       20 => editor.cancel_gesture(),
       21 => {
-        editor.group_selection.clear();
+        editor.model.group_selection.clear();
         assert!(
-          editor.apply_change(crate::overlay::screenshot::history::Change {
-            counter: None,
-            index: editor.annotations.len(),
-            before: None,
-            after: Some(Annotation {
-              id: 4,
-              tool: Tool::Arrow,
-              points: vec![(100, 300), (400, 140)],
-              width: 6,
-              color: COLORS[0],
-              label: None,
-              corner_radius: 0,
-              rotation_millidegrees: 0,
-              path_transform: crate::screenshot::path::IDENTITY,
-              curve_controls: Vec::new(),
-              pen_nodes: Vec::new(),
-            }),
-          })
+          editor
+            .model
+            .apply_change(crate::overlay::screenshot::history::Change {
+              counter: None,
+              index: editor.model.annotations.len(),
+              before: None,
+              after: Some(Annotation {
+                id: 4,
+                tool: Tool::Arrow,
+                points: vec![(100, 300), (400, 140)],
+                width: 6,
+                color: COLORS[0],
+                label: None,
+                corner_radius: 0,
+                rotation_millidegrees: 0,
+                path_transform: crate::screenshot::path::IDENTITY,
+                curve_controls: Vec::new(),
+                pen_nodes: Vec::new(),
+              }),
+            })
         );
-        editor.selected = Some(4);
+        editor.model.selected = Some(4);
       },
       22 | 25 => {
         let index = editor
+          .model
           .annotations
           .iter()
           .position(|a| a.id == 4)
           .expect("arrow");
-        let before = editor.annotations[index].clone();
-        editor.moving = Some(ObjectMove {
+        let before = editor.model.annotations[index].clone();
+        editor.model.moving = Some(ObjectMove {
           index,
           preview: before.clone(),
           before,
           start: (250, 220),
         });
-        editor.geometry_handle = Some(if step == 22 { 1 } else { 2 });
+        editor.model.geometry_handle = Some(if step == 22 { 1 } else { 2 });
         editor.scene_cache.invalidate();
       },
       23 | 26 => {
@@ -388,10 +400,10 @@ fn cached_damage_paints_match_reference_through_editing_and_crop_changes() {
         } else {
           (460.0, 80.0)
         };
-        editor.update_move(&controller);
+        editor.model.update_move(&controller);
         damage = combine_bounds(old, editor.active_bounds()).expect("arrow handle damage");
       },
-      24 => editor.finish_gesture(),
+      24 => editor.model.finish_gesture(),
       27 => editor.cancel_gesture(),
       _ => {},
     }
@@ -410,7 +422,7 @@ fn cached_damage_paints_match_reference_through_editing_and_crop_changes() {
     editor.paint_cached(&controller, cached.dc, font, damage, restored.is_some());
     let mut reference = ScreenshotBitmap::from_rgba(&source, 800, 600).expect("reference");
     editor.draw(&controller, reference.dc, font);
-    assert!(!editor.render_failed);
+    assert!(!editor.model.render_failed);
     let actual = cached.to_rgba().expect("cached pixels");
     let expected = reference.to_rgba().expect("reference pixels");
     assert!(
@@ -453,27 +465,29 @@ fn dragging_a_drawing_far_outside_the_crop_leaves_no_trail() {
   let mut editor = AnnotationEditor::new("en".into());
   editor.monitors.clear();
   assert!(
-    editor.apply_change(crate::overlay::screenshot::history::Change {
-      counter: None,
-      index: 0,
-      before: None,
-      after: Some(Annotation {
-        id: 1,
-        tool: Tool::Rectangle,
-        points: vec![(420, 320), (480, 360)],
-        width: 6,
-        color: COLORS[0],
-        label: None,
-        corner_radius: 0,
-        rotation_millidegrees: 0,
-        path_transform: crate::screenshot::path::IDENTITY,
-        curve_controls: Vec::new(),
-        pen_nodes: Vec::new(),
-      }),
-    })
+    editor
+      .model
+      .apply_change(crate::overlay::screenshot::history::Change {
+        counter: None,
+        index: 0,
+        before: None,
+        after: Some(Annotation {
+          id: 1,
+          tool: Tool::Rectangle,
+          points: vec![(420, 320), (480, 360)],
+          width: 6,
+          color: COLORS[0],
+          label: None,
+          corner_radius: 0,
+          rotation_millidegrees: 0,
+          path_transform: crate::screenshot::path::IDENTITY,
+          curve_controls: Vec::new(),
+          pen_nodes: Vec::new(),
+        }),
+      })
   );
-  editor.object_mode = true;
-  editor.selected = Some(1);
+  editor.model.object_mode = true;
+  editor.model.selected = Some(1);
   // SAFETY: stock font is borrowed for these native renders.
   let font = unsafe { HFONT(GetStockObject(DEFAULT_GUI_FONT).0) };
   let full = RECT {
@@ -525,8 +539,8 @@ fn dragging_a_drawing_far_outside_the_crop_leaves_no_trail() {
     );
   };
   paint(&mut editor, &controller, &mut cached, full, "settled");
-  let before = editor.annotations[0].clone();
-  editor.moving = Some(ObjectMove {
+  let before = editor.model.annotations[0].clone();
+  editor.model.moving = Some(ObjectMove {
     index: 0,
     preview: before.clone(),
     before,
@@ -539,7 +553,7 @@ fn dragging_a_drawing_far_outside_the_crop_leaves_no_trail() {
   {
     let old = editor.active_bounds();
     controller.cursor_pos = pointer;
-    editor.update_move(&controller);
+    editor.model.update_move(&controller);
     let mut damage = combine_bounds(old, editor.active_bounds()).expect("move damage");
     if editor.hover_changed(&controller) {
       damage =
@@ -616,8 +630,8 @@ fn native_preview_and_export_use_the_same_drawings_without_toolbar_pixels() {
     resizing: None,
   };
   let mut editor = AnnotationEditor::new("en".into());
-  editor.tool = Tool::Arrow;
-  editor.annotations = vec![
+  editor.model.tool = Tool::Arrow;
+  editor.model.annotations = vec![
     Annotation {
       corner_radius: 0,
       rotation_millidegrees: 0,
@@ -671,7 +685,7 @@ fn native_preview_and_export_use_the_same_drawings_without_toolbar_pixels() {
       width: 6,
     },
   ];
-  editor.annotations.push(Annotation {
+  editor.model.annotations.push(Annotation {
     corner_radius: 0,
     rotation_millidegrees: 0,
     path_transform: crate::screenshot::path::IDENTITY,
@@ -686,7 +700,7 @@ fn native_preview_and_export_use_the_same_drawings_without_toolbar_pixels() {
     color: COLORS[3],
     width: 3,
   });
-  editor.annotations.push(Annotation {
+  editor.model.annotations.push(Annotation {
     corner_radius: 0,
     rotation_millidegrees: 0,
     path_transform: crate::screenshot::path::IDENTITY,
@@ -700,7 +714,7 @@ fn native_preview_and_export_use_the_same_drawings_without_toolbar_pixels() {
     width: 3,
   });
 
-  for (index, drawing) in editor.annotations.iter_mut().enumerate() {
+  for (index, drawing) in editor.model.annotations.iter_mut().enumerate() {
     drawing.id = index as u64 + 1;
     if drawing.tool == Tool::Rectangle {
       drawing.corner_radius = 30;
@@ -716,7 +730,7 @@ fn native_preview_and_export_use_the_same_drawings_without_toolbar_pixels() {
   // SAFETY: stock font is borrowed; the test bitmap owns its live DC on this thread.
   let font = unsafe { HFONT(GetStockObject(DEFAULT_GUI_FONT).0) };
   editor.draw(&controller, bitmap.dc, font);
-  assert!(!editor.render_failed);
+  assert!(!editor.model.render_failed);
   let preview = bitmap.to_rgba().expect("read preview");
   let selection = Selection {
     x: 60,
@@ -727,7 +741,7 @@ fn native_preview_and_export_use_the_same_drawings_without_toolbar_pixels() {
   };
   let crop = crate::screenshot::encoding::crop_rgba_direct(&source, 800, 60, 80, 620, 300)
     .expect("valid fixture crop");
-  let output = composite(crop, &selection, &editor.annotations).expect("export drawings");
+  let output = composite(crop, &selection, &editor.model.annotations).expect("export drawings");
   assert_ne!(preview, source);
   let panel = toolbar_rect(&controller, rect, &editor.monitors);
   let pixel = |image: &[u8], x: i32, y: i32| {
@@ -776,14 +790,14 @@ fn native_preview_and_export_use_the_same_drawings_without_toolbar_pixels() {
       );
     }
   }
-  editor.tool = Tool::Select;
-  editor.object_mode = true;
-  editor.selected = Some(editor.annotations[1].id);
+  editor.model.tool = Tool::Select;
+  editor.model.object_mode = true;
+  editor.model.selected = Some(editor.model.annotations[1].id);
   let mut handles_preview = ScreenshotBitmap::from_rgba(&source, 800, 500).expect("handles bitmap");
   editor.draw(&controller, handles_preview.dc, font);
-  assert!(!editor.render_failed);
+  assert!(!editor.model.render_failed);
   let handles_pixels = handles_preview.to_rgba().expect("handles pixels");
-  let handles = crate::screenshot::arrow::Arrow::from_annotation(&editor.annotations[1])
+  let handles = crate::screenshot::arrow::Arrow::from_annotation(&editor.model.annotations[1])
     .expect("curved arrow")
     .handles();
   for (x, y) in handles {
@@ -797,27 +811,29 @@ fn native_preview_and_export_use_the_same_drawings_without_toolbar_pixels() {
   let crop = crate::screenshot::encoding::crop_rgba_direct(&source, 800, 60, 80, 620, 300)
     .expect("valid fixture crop");
   assert_eq!(
-    composite(crop, &selection, &editor.annotations).expect("handle-free export"),
+    composite(crop, &selection, &editor.model.annotations).expect("handle-free export"),
     output
   );
   for tool in [Tool::Rectangle, Tool::Ellipse] {
     let index = editor
+      .model
       .annotations
       .iter()
       .position(|a| a.tool == tool)
       .expect("shape fixture");
-    editor.selected = Some(editor.annotations[index].id);
+    editor.model.selected = Some(editor.model.annotations[index].id);
     let mut shape_preview =
       ScreenshotBitmap::from_rgba(&source, 800, 500).expect("shape handles bitmap");
     editor.draw(&controller, shape_preview.dc, font);
-    assert!(!editor.render_failed);
+    assert!(!editor.model.render_failed);
     let pixels = shape_preview.to_rgba().expect("shape handle pixels");
-    if let Some((x, y)) = crate::screenshot::shape::radius_handle(&editor.annotations[index]) {
+    if let Some((x, y)) = crate::screenshot::shape::radius_handle(&editor.model.annotations[index])
+    {
       let offset = (y.round() as usize * 800 + x.round() as usize) * 4;
       assert_eq!(&pixels[offset..offset + 3], &[245, 185, 65]);
     }
     for (x, y) in
-      crate::screenshot::shape::handles(&editor.annotations[index]).expect("shape handles")
+      crate::screenshot::shape::handles(&editor.model.annotations[index]).expect("shape handles")
     {
       let offset = (y.round() as usize * 800 + x.round() as usize) * 4;
       assert_eq!(&pixels[offset..offset + 3], &[96, 165, 250]);
@@ -825,7 +841,7 @@ fn native_preview_and_export_use_the_same_drawings_without_toolbar_pixels() {
     let crop = crate::screenshot::encoding::crop_rgba_direct(&source, 800, 60, 80, 620, 300)
       .expect("valid fixture crop");
     assert_eq!(
-      composite(crop, &selection, &editor.annotations).expect("shape handle-free export"),
+      composite(crop, &selection, &editor.model.annotations).expect("shape handle-free export"),
       output
     );
     if let Ok(folder) = std::env::var("FLINCH_ANNOTATION_PREVIEW_DIR") {
@@ -840,20 +856,21 @@ fn native_preview_and_export_use_the_same_drawings_without_toolbar_pixels() {
       .expect("shape preview PNG");
     }
   }
-  editor.selected = None;
-  editor.object_mode = false;
-  editor.tool = Tool::Arrow;
+  editor.model.selected = None;
+  editor.model.object_mode = false;
+  editor.model.tool = Tool::Arrow;
   if let Ok(folder) = std::env::var("FLINCH_ANNOTATION_PREVIEW_DIR") {
-    editor.selected = editor
+    editor.model.selected = editor
+      .model
       .annotations
       .iter()
       .find(|a| a.tool == Tool::Text)
       .map(|a| a.id);
-    editor.object_mode = true;
+    editor.model.object_mode = true;
     let mut text_preview =
       ScreenshotBitmap::from_rgba(&source, 800, 500).expect("text handle bitmap");
     editor.draw(&controller, text_preview.dc, font);
-    assert!(!editor.render_failed);
+    assert!(!editor.model.render_failed);
     let pixels = text_preview.to_rgba().expect("text handle pixels");
     let bounds = editor.text_selection_bounds().expect("text handle bounds");
     let point = crate::screenshot::shape::rotate(
@@ -874,8 +891,8 @@ fn native_preview_and_export_use_the_same_drawings_without_toolbar_pixels() {
       image::ColorType::Rgba8,
     )
     .expect("text handle PNG");
-    editor.selected = None;
-    editor.object_mode = false;
+    editor.model.selected = None;
+    editor.model.object_mode = false;
   }
   if let Ok(folder) = std::env::var("FLINCH_ANNOTATION_PREVIEW_DIR") {
     let folder = std::path::PathBuf::from(&folder);
@@ -896,10 +913,10 @@ fn native_preview_and_export_use_the_same_drawings_without_toolbar_pixels() {
       image::ColorType::Rgba8,
     )
     .expect("output PNG");
-    editor.width_open = true;
+    editor.model.width_open = true;
     let mut popup = ScreenshotBitmap::from_rgba(&source, 800, 500).expect("picker preview");
     editor.draw(&controller, popup.dc, font);
-    assert!(!editor.render_failed);
+    assert!(!editor.model.render_failed);
     image::save_buffer(
       folder.join("annotation-width-picker.png"),
       &popup.to_rgba().expect("picker pixels"),
@@ -908,11 +925,11 @@ fn native_preview_and_export_use_the_same_drawings_without_toolbar_pixels() {
       image::ColorType::Rgba8,
     )
     .expect("picker PNG");
-    editor.width_open = false;
-    editor.color_open = true;
+    editor.model.width_open = false;
+    editor.model.color_open = true;
     let mut palette = ScreenshotBitmap::from_rgba(&source, 800, 500).expect("palette preview");
     editor.draw(&controller, palette.dc, font);
-    assert!(!editor.render_failed);
+    assert!(!editor.model.render_failed);
     image::save_buffer(
       folder.join("annotation-color-picker.png"),
       &palette.to_rgba().expect("palette pixels"),
@@ -921,13 +938,13 @@ fn native_preview_and_export_use_the_same_drawings_without_toolbar_pixels() {
       image::ColorType::Rgba8,
     )
     .expect("palette PNG");
-    editor.color_open = false;
-    editor.width_open = false;
-    editor.object_mode = true;
-    editor.selected = Some(editor.annotations[1].id);
+    editor.model.color_open = false;
+    editor.model.width_open = false;
+    editor.model.object_mode = true;
+    editor.model.selected = Some(editor.model.annotations[1].id);
     let mut selected = ScreenshotBitmap::from_rgba(&source, 800, 500).expect("selection preview");
     editor.draw(&controller, selected.dc, font);
-    assert!(!editor.render_failed);
+    assert!(!editor.model.render_failed);
     image::save_buffer(
       folder.join("annotation-arrow-handles.png"),
       &selected.to_rgba().expect("selection pixels"),
@@ -939,27 +956,28 @@ fn native_preview_and_export_use_the_same_drawings_without_toolbar_pixels() {
     let crop = crate::screenshot::encoding::crop_rgba_direct(&source, 800, 60, 80, 620, 300)
       .expect("valid fixture crop");
     assert_eq!(
-      composite(crop, &selection, &editor.annotations).expect("selected export"),
+      composite(crop, &selection, &editor.model.annotations).expect("selected export"),
       output
     );
-    let original_arrow = editor.annotations[1].clone();
+    let original_arrow = editor.model.annotations[1].clone();
     let p = crate::screenshot::arrow::Arrow::from_annotation(&original_arrow)
       .expect("arrow")
       .at(0.25);
-    editor.annotations[1] = crate::screenshot::arrow::insert_node(&original_arrow, p)
+    editor.model.annotations[1] = crate::screenshot::arrow::insert_node(&original_arrow, p)
       .expect("arrow node")
       .0;
-    let p = crate::screenshot::arrow::Arrow::from_annotation(&editor.annotations[1])
+    let p = crate::screenshot::arrow::Arrow::from_annotation(&editor.model.annotations[1])
       .expect("multi arrow")
       .at(0.7);
-    editor.annotations[1] = crate::screenshot::arrow::insert_node(&editor.annotations[1], p)
-      .expect("second arrow node")
-      .0;
+    editor.model.annotations[1] =
+      crate::screenshot::arrow::insert_node(&editor.model.annotations[1], p)
+        .expect("second arrow node")
+        .0;
     editor.scene_cache.invalidate();
-    editor.selected_node = Some(1);
+    editor.model.selected_node = Some(1);
     let mut multi = ScreenshotBitmap::from_rgba(&source, 800, 500).expect("multi arrow preview");
     editor.draw(&controller, multi.dc, font);
-    assert!(!editor.render_failed);
+    assert!(!editor.model.render_failed);
     image::save_buffer(
       folder.join("arrow-editable-nodes.png"),
       &multi.to_rgba().expect("arrow node pixels"),
@@ -968,16 +986,16 @@ fn native_preview_and_export_use_the_same_drawings_without_toolbar_pixels() {
       image::ColorType::Rgba8,
     )
     .expect("arrow node preview");
-    let pen = editor.annotations[0].clone();
-    editor.annotations[0] =
+    let pen = editor.model.annotations[0].clone();
+    editor.model.annotations[0] =
       crate::screenshot::path::edit_transform(&pen, 9, (250, 100), true).expect("pen rotation");
-    editor.selected = Some(editor.annotations[0].id);
-    editor.selected_node = None;
-    editor.node_mode = None;
+    editor.model.selected = Some(editor.model.annotations[0].id);
+    editor.model.selected_node = None;
+    editor.model.node_mode = None;
     editor.scene_cache.invalidate();
     let mut frame = ScreenshotBitmap::from_rgba(&source, 800, 500).expect("pen transform preview");
     editor.draw(&controller, frame.dc, font);
-    assert!(!editor.render_failed);
+    assert!(!editor.model.render_failed);
     image::save_buffer(
       folder.join("pen-transform-handles.png"),
       &frame.to_rgba().expect("pen transform pixels"),
@@ -986,12 +1004,12 @@ fn native_preview_and_export_use_the_same_drawings_without_toolbar_pixels() {
       image::ColorType::Rgba8,
     )
     .expect("pen transform preview");
-    editor.node_mode = editor.selected;
-    editor.node_indices = crate::screenshot::path::nodes(&editor.annotations[0]);
-    editor.selected_node = editor.node_indices.get(1).copied();
+    editor.model.node_mode = editor.model.selected;
+    editor.model.node_indices = crate::screenshot::path::nodes(&editor.model.annotations[0]);
+    editor.model.selected_node = editor.model.node_indices.get(1).copied();
     let mut nodes = ScreenshotBitmap::from_rgba(&source, 800, 500).expect("pen node preview");
     editor.draw(&controller, nodes.dc, font);
-    assert!(!editor.render_failed);
+    assert!(!editor.model.render_failed);
     image::save_buffer(
       folder.join("pen-editable-nodes.png"),
       &nodes.to_rgba().expect("pen node pixels"),
@@ -1069,13 +1087,13 @@ fn a_blur_dragged_over_another_looks_the_same_as_once_dropped() {
   let render = |editor: &mut AnnotationEditor| {
     let mut bitmap = ScreenshotBitmap::from_rgba(&source, width, height).expect("bitmap");
     editor.draw(&controller, bitmap.dc, font);
-    assert!(!editor.render_failed);
+    assert!(!editor.model.render_failed);
     bitmap.to_rgba().expect("pixels")
   };
 
   let mut moving = editor();
-  moving.annotations = vec![fixed.clone(), dragged.clone()];
-  moving.moving = Some(ObjectMove {
+  moving.model.annotations = vec![fixed.clone(), dragged.clone()];
+  moving.model.moving = Some(ObjectMove {
     index: 1,
     before: dragged,
     preview: dropped.clone(),
@@ -1083,7 +1101,7 @@ fn a_blur_dragged_over_another_looks_the_same_as_once_dropped() {
   });
   let during = render(&mut moving);
   let mut done = editor();
-  done.annotations = vec![fixed, dropped];
+  done.model.annotations = vec![fixed, dropped];
   let after = render(&mut done);
   // Inside both regions, away from the moving drawing's outline and side handle. The dropped
   // region's soft edge falls on 77..95, over the fixed one.
@@ -1145,14 +1163,15 @@ fn blur_regions_paint_the_frozen_capture_inside_the_clip_only() {
 #[test]
 fn the_blur_tool_turns_off_color_and_stroke_controls() {
   let mut editor = AnnotationEditor::new("en".into());
-  assert!(!editor.blur_mode());
-  editor.tool = Tool::Blur;
-  assert!(editor.blur_mode());
-  assert_eq!(editor.active_tool_button(), 16);
-  editor.tool = Tool::Select;
+  assert!(!editor.model.blur_mode());
+  editor.model.tool = Tool::Blur;
+  assert!(editor.model.blur_mode());
+  assert_eq!(editor.model.active_tool_button(), 16);
+  editor.model.tool = Tool::Select;
   editor
+    .model
     .annotations
     .push(blur_region(4, vec![(0, 0), (20, 20)]));
-  editor.selected = Some(4);
-  assert!(editor.blur_mode());
+  editor.model.selected = Some(4);
+  assert!(editor.model.blur_mode());
 }

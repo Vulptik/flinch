@@ -175,6 +175,7 @@ pub async fn get_support_diagnostics(app: AppHandle) -> Result<serde_json::Value
     .map_err(|error| super::ipc_context("Read support diagnostics worker", error))?
 }
 
+#[cfg(windows)]
 fn support_diagnostics(_app: AppHandle) -> Result<serde_json::Value, String> {
   use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
   use windows::Win32::System::SystemInformation::OSVERSIONINFOW;
@@ -215,12 +216,34 @@ fn support_diagnostics(_app: AppHandle) -> Result<serde_json::Value, String> {
         serde_json::json!({ "gpus": [], "outputs": [], "error": super::ipc_context("Read graphics diagnostics", error) })
       },
     },
-    "windowsBuild": format!("{}.{}.{}", info.dwMajorVersion, info.dwMinorVersion, info.dwBuildNumber),
+    "system": format!("Windows {}.{}.{}", info.dwMajorVersion, info.dwMinorVersion, info.dwBuildNumber),
     "channel": if cfg!(feature = "msix") { "msix" } else { "installer" },
   }))
 }
 
+/// The distribution, kernel, graphics cards and how Flinch was installed.
+#[cfg(not(windows))]
+fn support_diagnostics(_app: AppHandle) -> Result<serde_json::Value, String> {
+  Ok(serde_json::json!({
+    "version": env!("CARGO_PKG_VERSION"),
+    "graphics": super::support::graphics(),
+    "system": super::support::system(),
+    "channel": crate::app::desktop_entry::channel(),
+  }))
+}
+
+/// Open the log directory with the desktop's file manager.
+#[cfg(not(windows))]
+pub async fn open_support_logs() -> Result<(), String> {
+  let directory = crate::logging::support_log_directory()
+    .map_err(|error| super::ipc_context("Open support logs", error))?;
+  crate::app::platform::open_target(directory.to_string_lossy().into_owned())
+    .await
+    .map_err(|error| super::ipc_context("Open support logs", error))
+}
+
 /// Open the real log directory directly through Windows, without shell-command quoting.
+#[cfg(windows)]
 pub async fn open_support_logs() -> Result<(), String> {
   crate::app::runtime::spawn_blocking(|| {
     super::support::open_logs().map_err(|error| super::ipc_context("Open support logs", error))
@@ -293,23 +316,31 @@ mod shortcut_timing_tests {
     log_shortcut_to_overlay();
   }
 
-  /// Read-only Windows version and DXGI adapter enumeration; nothing is captured.
+  /// Read-only system version and graphics enumeration; nothing is captured.
   #[tokio::test]
-  async fn support_diagnostics_name_this_build_and_its_windows_version() {
+  async fn support_diagnostics_name_this_build_and_its_system() {
     crate::app::runtime::test_runtime();
     let app = AppHandle::isolated(crate::config::Config::default(), std::path::PathBuf::new());
     let details = get_support_diagnostics(app).await.expect("diagnostics");
     assert_eq!(details["version"], env!("CARGO_PKG_VERSION"));
-    let channel = if cfg!(feature = "msix") {
+    let channel = if cfg!(not(windows)) {
+      ""
+    } else if cfg!(feature = "msix") {
       "msix"
     } else {
       "installer"
     };
     assert_eq!(details["channel"], channel);
-    let build = details["windowsBuild"].as_str().unwrap();
-    let parts: Vec<u32> = build.split('.').map(|part| part.parse().unwrap()).collect();
-    assert_eq!(parts.len(), 3, "{build}");
-    assert!(parts[0] >= 10 && parts[2] > 0, "{build}");
+    let system = details["system"].as_str().unwrap();
+    #[cfg(windows)]
+    {
+      let build = system.strip_prefix("Windows ").unwrap();
+      let parts: Vec<u32> = build.split('.').map(|part| part.parse().unwrap()).collect();
+      assert_eq!(parts.len(), 3, "{build}");
+      assert!(parts[0] >= 10 && parts[2] > 0, "{build}");
+    }
+    #[cfg(not(windows))]
+    assert!(system.contains("Linux "), "{system}");
     let graphics = &details["graphics"];
     assert!(graphics["gpus"].is_array() && graphics["outputs"].is_array());
   }

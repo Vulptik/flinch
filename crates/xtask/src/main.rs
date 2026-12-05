@@ -1,6 +1,7 @@
 mod assets;
 mod checks;
 mod coverage;
+mod linux_package;
 mod packaging;
 mod pe;
 mod process;

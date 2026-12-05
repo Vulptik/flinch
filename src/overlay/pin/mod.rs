@@ -12,11 +12,14 @@
 //! sizes every moving window and lays out its visuals, which keep their pixels anchored to the
 //! window's top-left, then commits them all at once.
 
+mod actions;
 mod frame;
 mod gpu;
 #[cfg(test)]
 mod host_tests;
 mod motion;
+mod pixels;
+mod steps;
 #[cfg(test)]
 mod tests;
 
@@ -57,8 +60,8 @@ use frame::{Bounds, OPACITIES, ZOOMS};
 use gpu::{Gpu, Layout, Visuals};
 use motion::{Presence, Ramp, Slide, View};
 
-/// More would only stack screenshots nobody can see; each also holds its image in memory.
-pub(crate) const MAX_PINS: usize = 20;
+use actions::report;
+pub(crate) use actions::{MAX_PINS, PinImage, Placement};
 /// Requests waiting for the host thread; it drains them as soon as it runs.
 const MAX_QUEUED: usize = 64;
 const REQUEST: u32 = WM_APP + 40;
@@ -86,21 +89,6 @@ const ORIGINAL_SIZE: usize = 3;
 const CLICK_THROUGH: usize = 4;
 const CLOSE: usize = 5;
 const CLOSE_ALL: usize = 6;
-
-/// A screenshot to pin, straight RGBA.
-pub(crate) struct PinImage {
-  pub(crate) rgba: Arc<Vec<u8>>,
-  pub(crate) width: u32,
-  pub(crate) height: u32,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Placement {
-  /// The image's top-left in virtual-screen pixels, where it was selected.
-  At(i32, i32),
-  /// Centered on the pointer's monitor, for a pin opened from a file.
-  Centered,
-}
 
 enum Request {
   Open {
@@ -164,11 +152,6 @@ fn open_with(app: &AppHandle, image: PinImage, placement: Placement, setup: fn()
     tracing::error!(%error, "Cannot pin the screenshot");
     report(app, "notification_error_pin");
   }
-}
-
-fn report(app: &AppHandle, body_key: &str) {
-  let title = crate::i18n::tray(&crate::i18n::get_lang(app)).pin;
-  crate::notifications::show_error(app, title, body_key);
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -1213,66 +1196,11 @@ fn command(hwnd: HWND, chosen: usize) -> Option<tokio::task::JoinHandle<()>> {
 }
 
 fn copy(pin: &Pin) -> tokio::task::JoinHandle<()> {
-  let (app, rgba, width, height) = (
-    pin.app.clone(),
-    Arc::clone(&pin.image.rgba),
-    pin.image.width,
-    pin.image.height,
-  );
-  crate::app::runtime::spawn(async move {
-    if let Err(error) =
-      crate::commands::clipboard::copy_rgba_to_clipboard_with_retry(&app, width, height, rgba).await
-    {
-      tracing::error!(%error, "Cannot copy the pinned screenshot");
-      report(&app, "notification_error_pin_copy");
-    }
-  })
+  actions::copy(&pin.app, &pin.image)
 }
 
-/// Saves the pin like a screenshot: into the screenshots folder, copied, notified and listed.
 fn save(pin: &Pin) -> tokio::task::JoinHandle<()> {
-  let (app, rgba, width, height) = (
-    pin.app.clone(),
-    Arc::clone(&pin.image.rgba),
-    pin.image.width,
-    pin.image.height,
-  );
-  crate::app::runtime::spawn(async move {
-    let config = crate::config::Config::current(&app);
-    let folder = config.resolve_capture_path(crate::config::CaptureType::Screenshot);
-    let format = config.screenshot_format.as_str().to_string();
-    let extension = match format.as_str() {
-      "jpg" | "jpeg" => "jpg",
-      "webp" => "webp",
-      _ => "png",
-    };
-    let name = crate::filename::render_template(
-      config.effective_filename_template(),
-      &crate::filename::FilenameContext {
-        capture_type: "screenshot",
-        app_name: None,
-        now: chrono::Local::now(),
-      },
-    );
-    let result = crate::screenshot::CaptureResult {
-      path: folder.join(format!("{name}.{extension}")),
-      width,
-      height,
-      rgba: rgba.as_ref().clone(),
-      format,
-      quality: config.screenshot_quality,
-      source_app: None,
-      pin: None,
-      text_scale: 1.0,
-    };
-    if let Err(error) = crate::commands::screenshot::post_capture::handle_capture_result(
-      &app, result, &config, "pin_save",
-    )
-    .await
-    {
-      tracing::error!(%error, "Cannot save the pinned screenshot");
-    }
-  })
+  actions::save(&pin.app, &pin.image)
 }
 
 unsafe extern "system" fn pin_proc(

@@ -1,14 +1,18 @@
 name: Pre-release check
 
 # Run manually on main (or a hotfix branch) before tagging, and again automatically on the
-# release tag. On a tag it also builds the direct-download installer, attests where it came from
-# and attaches it to a draft GitHub release for the maintainer to publish. The Store MSIX is built
-# and submitted locally from the same tag.
+# release tag. On a tag it also builds the direct-download installer and the Linux .deb, .rpm,
+# .tar.gz and Flatpak, attests where they came from and attaches them to a draft GitHub release
+# for the maintainer to test and publish. The Store MSIX is built and submitted locally from the
+# same tag. A beta tag (v1.3.0-beta.1) builds the same files for testing before the release; its
+# draft is a pre-release, which installed copies never see: their update check reads GitHub's
+# latest release, and that is never a pre-release.
 on:
   workflow_dispatch:
   push:
     tags:
       - "v[0-9]+.[0-9]+.[0-9]+"
+      - "v[0-9]+.[0-9]+.[0-9]+-beta.[0-9]+"
 
 permissions:
   contents: read
@@ -32,7 +36,9 @@ jobs:
           $match = Select-String -LiteralPath Cargo.toml -Pattern '^version = "([^"]+)"$' | Select-Object -First 1
           if (-not $match) { throw 'Cargo.toml has no package version' }
           $expected = 'v' + $match.Matches[0].Groups[1].Value
-          if ($env:TAG -ne $expected) { throw "Tag $env:TAG does not match app version $expected" }
+          # A beta of the version being released: v1.3.0-beta.1 for 1.3.0.
+          $escaped = [regex]::Escape($expected)
+          if ($env:TAG -notmatch "^$escaped(-beta\.[0-9]+)?$") { throw "Tag $env:TAG does not match app version $expected" }
 
       - name: Setup Rust
         # Installs the exact Rust, components and target named in rust-toolchain.toml.
@@ -123,8 +129,146 @@ jobs:
         run: |
           $build = 'artifacts/installer/working/build'
           $version = $env:TAG.Substring(1)
-          $setup = "$build/Flinch_$($version)_x64-setup.exe"
+          # Files carry the app version; a beta tag adds only its suffix (1.3.0-beta.1).
+          $app = $version.Split('-')[0]
+          $setup = "$build/Flinch_$($app)_x64-setup.exe"
           $files = @($setup, "$setup.sha256", "$build/version.json")
           foreach ($file in $files) { if (-not (Test-Path -LiteralPath $file)) { throw "Missing release file $file" } }
-          gh release create $env:TAG @files --draft --verify-tag --title "Flinch $version" --notes "Write the release notes for $version here before publishing."
+          $prerelease = @()
+          if ($version -ne $app) { $prerelease = @('--prerelease') }
+          gh release create $env:TAG @files --draft --verify-tag @prerelease --title "Flinch $version" --notes "Write the release notes for $version here before publishing."
           if ($LASTEXITCODE -ne 0) { throw "Creating the draft release failed ($LASTEXITCODE)" }
+
+  # The Linux checks and tests, in Debian 12 like the packages below.
+  linux-tests:
+    runs-on: ubuntu-latest
+    container: debian:12
+    steps:
+      - name: Install build tools and libraries
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends ca-certificates curl git build-essential \
+            pkg-config nasm clang libclang-dev libpipewire-0.3-dev libfontconfig1-dev \
+            libfreetype-dev libasound2-dev libxkbcommon-dev libwayland-dev
+
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Setup Rust
+        # rustup itself, then the exact Rust, components and target named in rust-toolchain.toml.
+        run: |
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain none
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          "$HOME/.cargo/bin/rustup" toolchain install
+
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: . -> target
+
+      - name: Format and Clippy
+        run: cargo xtask check:linux
+
+      - name: Rust unit tests
+        run: cargo xtask test:linux
+
+  # The native Linux packages and the binary tarball, attached to the same draft release. They
+  # build inside Debian 12 so they need only its glibc (2.36) and PipeWire (0.3.65): Debian 12+,
+  # Ubuntu 24.04+, Fedora 37+.
+  linux-packages:
+    needs: [installer, linux-tests]
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    container: debian:12
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+
+    steps:
+      - name: Install build tools and libraries
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends ca-certificates curl git gh build-essential \
+            pkg-config nasm clang libclang-dev libpipewire-0.3-dev libfontconfig1-dev \
+            libfreetype-dev libasound2-dev libxkbcommon-dev libwayland-dev dpkg-dev rpm file
+
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Setup Rust
+        # rustup itself, then the exact Rust named in rust-toolchain.toml.
+        run: |
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain none
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          "$HOME/.cargo/bin/rustup" toolchain install
+
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: . -> target
+
+      - name: Build the .deb, .rpm and .tar.gz
+        run: cargo xtask pack:linux
+
+      - name: Attest where the packages were built
+        uses: actions/attest-build-provenance@v4
+        with:
+          subject-path: |
+            artifacts/linux/flinch_*_amd64.deb
+            artifacts/linux/flinch-*.x86_64.rpm
+            artifacts/linux/flinch-*-x86_64.tar.gz
+
+      - name: Attach the packages to the draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          gh release upload "$TAG" artifacts/linux/flinch_*_amd64.deb artifacts/linux/flinch-*.x86_64.rpm \
+            artifacts/linux/flinch-*-x86_64.tar.gz
+
+  # The Flatpak bundle, attached to the same draft release; its runtime brings its own libraries.
+  linux-flatpak:
+    needs: [installer, linux-tests]
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+
+    steps:
+      - name: Install Flatpak tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends flatpak flatpak-builder
+          # Ubuntu's runners forbid the unprivileged user namespaces flatpak-builder's sandbox needs.
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Setup Rust
+        # The exact Rust named in rust-toolchain.toml, for xtask and `cargo vendor`; the app itself
+        # builds with the Flatpak SDK's Rust.
+        run: rustup toolchain install
+
+      - name: Build the Flatpak bundle
+        run: cargo xtask pack:flatpak
+
+      - name: Attest where the bundle was built
+        uses: actions/attest-build-provenance@v4
+        with:
+          subject-path: artifacts/linux/flinch-*.flatpak
+
+      - name: Attach the bundle to the draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: gh release upload "$TAG" artifacts/linux/flinch-*.flatpak

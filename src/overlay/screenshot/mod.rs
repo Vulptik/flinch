@@ -3,19 +3,32 @@
 // ## Module Structure
 // - `manager` - Win32 WndProc window and event handling
 
+#[cfg(windows)]
 mod cache;
+#[cfg(windows)]
 pub(crate) mod cursors;
+#[cfg(windows)]
 pub(crate) mod editor;
+#[cfg(not(windows))]
+pub(crate) mod editor_linux;
 mod history;
+#[cfg(windows)]
 pub mod manager;
+mod model;
 mod pen;
+#[cfg(windows)]
 pub(crate) mod performance;
+// Redact All Text's sensitive-text matching.
+mod sensitive;
 
+#[cfg(windows)]
 use anyhow::Result;
 
+#[cfg(windows)]
 pub use crate::overlay::selection::Selection;
 
 /// Show the screenshot selection overlay
+#[cfg(windows)]
 pub async fn show_selection_overlay(
   width: u32,
   height: u32,
@@ -33,6 +46,7 @@ pub async fn show_selection_overlay(
   .map_err(|e| anyhow::anyhow!("Task join error: {}", e))?
 }
 
+#[cfg(windows)]
 pub(crate) async fn show_annotated_selection_overlay(
   screenshot: crate::screenshot::ScreenshotData,
   editor_language: Option<String>,
@@ -42,6 +56,7 @@ pub(crate) async fn show_annotated_selection_overlay(
 }
 
 /// Same overlay, but a finished selection stays open in the editor.
+#[cfg(windows)]
 pub(crate) async fn show_capture_edit_overlay(
   screenshot: crate::screenshot::ScreenshotData,
   editor_language: Option<String>,
@@ -54,6 +69,7 @@ pub(crate) async fn show_capture_edit_overlay(
   show_annotated(screenshot, editor_language, options).await
 }
 
+#[cfg(windows)]
 async fn show_annotated(
   screenshot: crate::screenshot::ScreenshotData,
   editor_language: Option<String>,
@@ -73,4 +89,5 @@ async fn show_annotated(
   .await
   .map_err(|error| anyhow::anyhow!("Annotation overlay task failed: {error}"))?
 }
+#[cfg(windows)]
 pub(crate) mod text_field;

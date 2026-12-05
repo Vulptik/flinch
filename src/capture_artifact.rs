@@ -1,7 +1,11 @@
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+#[cfg(windows)]
 const APP_TEMP_DIR_NAME: &str = "Flinch";
+/// Lowercase like the configuration folder (`~/.config/flinch`), as Linux names its app folders.
+#[cfg(not(windows))]
+const APP_TEMP_DIR_NAME: &str = "flinch";
 const RECORDING_TEMP_ROOT_NAME: &str = "recordings";
 
 pub fn next_available_path(path: &Path, fallback_stem: &str) -> PathBuf {
@@ -75,9 +79,17 @@ pub fn recording_temp_root() -> PathBuf {
     .join(RECORDING_TEMP_ROOT_NAME)
 }
 
-#[cfg(not(test))]
+#[cfg(all(not(test), windows))]
 fn temp_base() -> PathBuf {
   std::env::temp_dir()
+}
+
+/// Linux keeps recordings in progress in the user's cache folder (`~/.cache`): `/tmp` is often a
+/// small RAM-backed filesystem that a long recording would fill, and it is emptied at boot, which
+/// would lose a recording interrupted by a power cut before recovery could save it.
+#[cfg(all(not(test), not(windows)))]
+fn temp_base() -> PathBuf {
+  dirs::cache_dir().unwrap_or_else(std::env::temp_dir)
 }
 
 // Failure-path tests keep sessions on purpose, as production does for recovery. Each test
@@ -249,6 +261,7 @@ mod tests {
   }
 
   #[test]
+  #[cfg_attr(not(windows), ignore = "Windows path fixture")]
   fn recording_session_temp_dir_uses_os_temp_root() {
     let path = PathBuf::from(r"C:\captures\recording.mp4");
     let session_dir = recording_session_temp_dir(&path, "recording", "video");
@@ -274,6 +287,7 @@ mod tests {
     assert_eq!(root, recording_temp_root());
   }
 
+  #[cfg(windows)]
   #[test]
   fn stale_test_runs_are_pruned_and_recent_ones_kept() {
     let runs = tempfile::tempdir().expect("runs dir");

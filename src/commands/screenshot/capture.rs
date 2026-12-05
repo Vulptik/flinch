@@ -159,15 +159,19 @@ async fn finish_capture_result(
 ) -> Result<crate::commands::capture_finalize::CaptureResponse, String> {
   match capture_outcome(capture_result) {
     Ok(Some(result)) if let Some((x, y)) = result.pin => {
-      crate::overlay::pin::open(
-        &app,
-        crate::overlay::pin::PinImage {
-          rgba: std::sync::Arc::new(result.rgba),
-          width: result.width,
-          height: result.height,
-        },
-        crate::overlay::pin::Placement::At(x, y),
-      );
+      let image = crate::overlay::pin::PinImage {
+        rgba: std::sync::Arc::new(result.rgba),
+        width: result.width,
+        height: result.height,
+      };
+      #[cfg(windows)]
+      crate::overlay::pin::open(&app, image, crate::overlay::pin::Placement::At(x, y));
+      // Wayland lets the desktop place the pin.
+      #[cfg(not(windows))]
+      {
+        tracing::debug!(x, y, "Pinning a selection");
+        crate::overlay::pin::open(&app, image);
+      }
       Ok(crate::commands::capture_finalize::CaptureResponse::cancelled())
     },
     Ok(Some(result)) => handle_capture_result(&app, result, &config, mode.operation_name()).await,
@@ -361,6 +365,41 @@ mod tests {
       },
       PathBuf::new(),
     )
+  }
+
+  /// The real fullscreen command on a live Linux desktop: portal capture, saved file and the
+  /// image on the clipboard, as Wayland apps read it.
+  #[cfg(target_os = "linux")]
+  #[tokio::test(flavor = "multi_thread")]
+  #[serial]
+  #[ignore = "captures the real desktop and changes the real clipboard (Linux desktop session with wl-clipboard)"]
+  async fn a_fullscreen_screenshot_is_saved_and_copied_on_linux() {
+    crate::app::runtime::test_runtime();
+    let folder = tempfile::tempdir().unwrap();
+    let app = AppHandle::new(
+      Config {
+        language: "en".into(),
+        notifications_enabled: false,
+        notification_sound: false,
+        save_location_mode: crate::config::SaveLocationMode::SingleFolder,
+        custom_single_folder: Some(folder.path().display().to_string()),
+        single_folder_subfolder_template: Some(String::new()),
+        ..Default::default()
+      },
+      PathBuf::new(),
+    );
+    let response = take_fullscreen_screenshot(app).await.unwrap();
+    assert!(response.success, "{:?}", response.message);
+    let path = PathBuf::from(response.path.unwrap());
+    assert!(path.starts_with(folder.path()), "{}", path.display());
+    let saved = image::open(&path).unwrap();
+    assert!(saved.width() > 0 && saved.height() > 0);
+    let types = std::process::Command::new("wl-paste")
+      .arg("--list-types")
+      .output()
+      .unwrap();
+    let types = String::from_utf8_lossy(&types.stdout);
+    assert!(types.lines().any(|line| line == "image/png"), "{types}");
   }
 
   #[tokio::test]

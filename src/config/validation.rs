@@ -566,6 +566,7 @@ mod tests {
   }
 
   #[test]
+  #[cfg_attr(not(windows), ignore = "Windows path fixture")]
   fn test_is_unsafe_path_accepts_absolute_local() {
     assert!(!is_unsafe_path("C:\\Users\\test\\Pictures"));
     assert!(!is_unsafe_path("D:\\Videos"));

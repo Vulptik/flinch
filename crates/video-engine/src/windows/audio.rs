@@ -1,14 +1,14 @@
 use super::mux;
 pub mod devices;
 mod source;
-use crate::watchdog::{Stage, Watchdog, Watched};
+pub use crate::audio::{AudioSourceInfo, Encoding as AudioEncoding, Endpoint};
+use crate::watchdog::{Watchdog, Watched};
 use crate::{
   EngineError, ErrorKind, Result,
   audio::{AudioPacket, EndpointClock, PcmBlock},
   time,
   types::*,
 };
-pub use source::{AudioSourceInfo, Encoding as AudioEncoding};
 use std::{
   mem::ManuallyDrop,
   os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
@@ -28,14 +28,6 @@ use windows::{
   core::{Interface, PCWSTR},
 };
 
-/// Which endpoint a capture records.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Endpoint {
-  /// What the speakers play (WASAPI loopback of a render endpoint).
-  System,
-  /// A microphone (a capture endpoint).
-  Microphone,
-}
 pub struct AudioCapture {
   pub source: AudioSourceInfo,
   packets: Receiver<AudioPacket>,
@@ -814,12 +806,3 @@ impl AacEncoder {
 
 #[cfg(test)]
 mod mock;
-impl Endpoint {
-  /// The watchdog stage of this endpoint's owner thread.
-  fn stage(self) -> Stage {
-    match self {
-      Self::System => Stage::AudioSource,
-      Self::Microphone => Stage::MicrophoneSource,
-    }
-  }
-}

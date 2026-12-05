@@ -1,0 +1,92 @@
+# Flinch as a Flatpak. `cargo xtask pack:flatpak` vendors the crates into target/flatpak-vendor
+# and builds this manifest offline. The Flathub copy replaces the two local sources with the
+# release tarball and generated cargo sources.
+id: dev.vulptik.Flinch
+runtime: org.freedesktop.Platform
+runtime-version: '26.08'
+sdk: org.freedesktop.Sdk
+sdk-extensions:
+  - org.freedesktop.Sdk.Extension.rust-stable
+  # libclang for the PipeWire bindings.
+  - org.freedesktop.Sdk.Extension.llvm23
+command: flinch
+
+finish-args:
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --share=ipc
+  - --device=dri
+  # System audio and microphone capture through PipeWire, as OBS Studio's Flatpak does.
+  - --filesystem=xdg-run/pipewire-0
+  # Captures save to the user's chosen folders, and the Screenshot portal's file in Pictures is
+  # read and then deleted.
+  - --filesystem=home
+  # The tray, notifications, and "Show in Folder".
+  - --talk-name=org.kde.StatusNotifierWatcher
+  - --talk-name=org.freedesktop.Notifications
+  - --talk-name=org.freedesktop.FileManager1
+
+build-options:
+  append-path: /usr/lib/sdk/rust-stable/bin:/usr/lib/sdk/llvm23/bin
+  prepend-ld-library-path: /usr/lib/sdk/llvm23/lib
+  env:
+    CARGO_HOME: /run/build/flinch/cargo
+    CARGO_NET_OFFLINE: 'true'
+    # Slint's Skia comes prebuilt from rust-skia, as on every other build; the archive is a
+    # source below because the build has no network.
+    SKIA_BINARIES_URL: file:///run/build/flinch/skia/skia-binaries-{key}.tar.gz
+
+modules:
+  # `wl-copy`: the clipboard on GNOME, which offers the sandbox neither the data-control protocol
+  # nor an X server (ApexShot's Flatpak ships it the same way).
+  - name: wl-clipboard
+    buildsystem: meson
+    config-opts:
+      - -Dfishcompletiondir=no
+      - -Dzshcompletiondir=no
+    cleanup:
+      - /share/man
+      - /share/bash-completion
+    sources:
+      - type: git
+        url: https://github.com/bugaevc/wl-clipboard.git
+        tag: v2.2.1
+        commit: 3eb912c274042cd5deed6b478b39908a12f37498
+
+  - name: flinch
+    buildsystem: simple
+    build-commands:
+      - cargo build --offline --locked --profile release-store -p flinch
+      - install -Dm755 target/release-store/flinch /app/bin/flinch
+      - install -Dm644 packaging/linux/dev.vulptik.Flinch.desktop /app/share/applications/dev.vulptik.Flinch.desktop
+      - install -Dm644 packaging/linux/dev.vulptik.Flinch.metainfo.xml /app/share/metainfo/dev.vulptik.Flinch.metainfo.xml
+      - install -Dm644 icons/source/logo-full.svg /app/share/icons/hicolor/scalable/apps/dev.vulptik.Flinch.svg
+      - for size in 16 24 32 48 64 256; do install -Dm644 icons/Square44x44Logo.targetsize-$size.png /app/share/icons/hicolor/${size}x${size}/apps/dev.vulptik.Flinch.png; done
+    sources:
+      - type: dir
+        path: ../..
+        skip:
+          - .git
+          - target
+          - artifacts
+          - website
+          - .claude
+          - .tools
+          - .winapp
+      - type: dir
+        path: ../../target/flatpak-vendor
+        dest: cargo-vendor
+      # skia-bindings 0.153.3 with Slint's features; update with skia-safe.
+      - type: file
+        url: https://github.com/rust-skia/skia-binaries/releases/download/0.153.3/skia-binaries-b7f043e0b1e2a850e702-x86_64-unknown-linux-gnu-ganesh-gl-jpegd-jpege-pdf-vulkan.tar.gz
+        sha256: 9ebe4c448cc9f789bad241cbd11739cdf759e27db5719c23a7635e096d5807b3
+        dest: skia
+      - type: inline
+        dest: .cargo
+        dest-filename: config.toml
+        contents: |
+          [source.crates-io]
+          replace-with = "vendored-sources"
+
+          [source.vendored-sources]
+          directory = "cargo-vendor"

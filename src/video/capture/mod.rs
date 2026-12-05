@@ -1,5 +1,15 @@
 /// Video capture configuration and Windows helper surface.
+#[cfg(windows)]
 pub mod windows;
+
+/// This platform's window and display helpers.
+#[cfg(windows)]
+pub use windows as platform;
+
+#[cfg(not(windows))]
+pub mod linux;
+#[cfg(not(windows))]
+pub use linux as platform;
 
 /// Recording mode - how the recording was initiated
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -201,10 +211,8 @@ pub struct CaptureConfig {
   /// Monitor to capture from (locked at recording start).
   /// For video recording, this is set once at start and used for all frames.
   /// Format: "x,y,wxh" (e.g., "0,0,1920x1080")
-  #[allow(dead_code)]
   pub monitor_id: Option<String>,
   /// Whether to render software cursor in recording
-  #[allow(dead_code)]
   pub show_cursor: bool,
   /// Whether click highlights are drawn into the recording.
   pub show_clicks: bool,
@@ -218,7 +226,6 @@ pub struct CaptureConfig {
 }
 
 impl CaptureConfig {
-  #[allow(dead_code)]
   pub fn fullscreen(width: u32, height: u32, fps: u32) -> Self {
     Self {
       fps,
@@ -235,7 +242,6 @@ impl CaptureConfig {
     }
   }
 
-  #[allow(dead_code)]
   pub fn area(x: i32, y: i32, width: u32, height: u32, fps: u32) -> Self {
     Self {
       fps,
@@ -252,7 +258,6 @@ impl CaptureConfig {
     }
   }
 
-  #[allow(dead_code)]
   pub fn active_window(x: i32, y: i32, width: u32, height: u32, fps: u32) -> Self {
     Self {
       fps,

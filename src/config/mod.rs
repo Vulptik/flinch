@@ -848,6 +848,7 @@ mod tests {
   }
 
   #[test]
+  #[cfg_attr(not(windows), ignore = "Windows path fixture")]
   fn upgrading_from_1_1_0_keeps_every_preference() {
     // Every 1.1.0 field, set away from its default. Never edit this fixture to pass.
     let fixture = include_str!("fixtures/config-1.1.0.json");
@@ -940,6 +941,10 @@ mod tests {
   }
 
   #[test]
+  #[cfg_attr(
+    not(windows),
+    ignore = "Windows read-only semantics: Linux can rename over a read-only file"
+  )]
   fn a_failed_restore_uses_defaults_and_leaves_the_damaged_file() {
     let folder = tempfile::tempdir().unwrap();
     let user = folder.path().join("config.json");
@@ -987,6 +992,7 @@ mod tests {
   }
 
   #[test]
+  #[cfg_attr(not(windows), ignore = "Windows path fixture")]
   fn a_future_type_change_resets_one_field_even_when_backups_share_it() {
     let folder = tempfile::tempdir().unwrap();
     let user = folder.path().join("config.json");
@@ -1171,6 +1177,7 @@ mod tests {
   }
 
   #[test]
+  #[cfg_attr(not(windows), ignore = "Windows path fixture")]
   fn custom_folders_replace_only_their_own_built_in_folder() {
     let together = Config {
       save_location_mode: SaveLocationMode::SingleFolder,
@@ -1206,6 +1213,7 @@ mod tests {
   }
 
   #[test]
+  #[cfg_attr(not(windows), ignore = "Windows path fixture")]
   fn loading_keeps_an_offline_custom_folder_but_drops_an_invalid_one() {
     let mut config = Config {
       custom_single_folder: Some(r"Z:\Unplugged\Captures".into()),

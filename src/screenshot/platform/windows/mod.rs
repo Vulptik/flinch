@@ -10,7 +10,6 @@ mod conversion;
 mod dxgi;
 mod gdi;
 mod utils;
-mod wgc;
 
 // Re-export public APIs
 pub use dxgi::{
@@ -18,7 +17,6 @@ pub use dxgi::{
   reset_dxgi_captures, try_desktop_duplication_for_monitor,
 };
 pub use gdi::capture_virtual_desktop_into;
-pub use wgc::warm_up_wgc;
 
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct CaptureMemoryDiagnostics {
@@ -28,23 +26,9 @@ pub struct CaptureMemoryDiagnostics {
   pub dxgi_pipeline_count: usize,
   pub dxgi_staging_count: usize,
   pub dxgi_cached_bgra_bytes: usize,
-  pub wgc_initialized: bool,
-  pub wgc_pipeline_active: bool,
-  pub wgc_reusable_buffer_bytes: usize,
 }
 
-/// Which capture backend an active recording is using.
-/// Stored as AtomicU8 for cheap, lock-free reads from screenshot code.
-#[repr(u8)]
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub enum CaptureBackendKind {
-  /// Desktop Duplication API (DXGI). Default for video.
-  Dxgi = 1,
-  /// Windows Graphics Capture. Fallback when DXGI unavailable.
-  Wgc = 2,
-  /// GDI BitBlt. Last-resort fallback (RDP, headless, no GPU).
-  Gdi = 3,
-}
+pub use super::backend_kind::CaptureBackendKind;
 
 /// Tracks which backend the currently active recording session is using.
 /// `0` means no active recording. Written once on recording start, cleared on stop.
@@ -60,7 +44,6 @@ pub fn set_active_recording_backend(b: Option<CaptureBackendKind>) {
 }
 
 /// Return the backend currently used by an active recording, or `None` if idle.
-#[allow(dead_code)]
 pub fn get_active_recording_backend() -> Option<CaptureBackendKind> {
   match ACTIVE_RECORDING_BACKEND.load(Ordering::Acquire) {
     0 => None,
@@ -77,7 +60,6 @@ thread_local! {
 }
 
 /// Get the last capture method that was used
-#[allow(dead_code)]
 pub fn get_last_capture_method() -> Option<String> {
   LAST_CAPTURE_METHOD.with(|cell| cell.take())
 }
@@ -249,15 +231,9 @@ fn take_reusable_screenshot_buffer(need: usize) -> Result<Vec<u8>> {
 
 /// Return a screenshot pixel buffer to the reuse pool.
 ///
-/// WGC keeps its own internal reuse slot, so prefer that when it is active.
-/// Otherwise retain one generic full-screen RGBA buffer for DXGI/GDI-backed
+/// Retain one generic full-screen RGBA buffer for DXGI/GDI-backed
 /// screenshot overlays to avoid repeated large heap commits on cancel loops.
 pub fn return_screenshot_buffer(buf: Vec<u8>) {
-  if wgc_capture_initialized() {
-    wgc::return_screenshot_buffer(buf);
-    return;
-  }
-
   if let Some(pool) = FALLBACK_SCREENSHOT_BUFFER.get()
     && let Ok(mut guard) = pool.lock()
   {
@@ -287,10 +263,8 @@ pub fn clear_cached_screenshot_buffer() {
 /// Keep DXGI duplication pipelines alive between screenshot overlays so repeated
 /// opens do not pay the full cold-start / warmup cost on every capture attempt.
 /// We still trim staging textures and cached frame buffers to bound idle memory.
-/// WGC tears down its pipeline only when it is not the active recording backend.
 pub fn release_capture_idle_memory() {
   let before = capture_memory_diagnostics();
-  wgc::release_wgc_idle_memory();
   release_dxgi_idle_memory();
   let after = capture_memory_diagnostics();
 
@@ -302,16 +276,10 @@ pub fn release_capture_idle_memory() {
     before_dxgi_pipelines = before.dxgi_pipeline_count,
     before_dxgi_staging = before.dxgi_staging_count,
     before_dxgi_cache_bytes = before.dxgi_cached_bgra_bytes,
-    before_wgc_initialized = before.wgc_initialized,
-    before_wgc_pipeline = before.wgc_pipeline_active,
-    before_wgc_buffer_bytes = before.wgc_reusable_buffer_bytes,
     after_fallback_bytes = after.fallback_screenshot_buffer_bytes,
     after_dxgi_pipelines = after.dxgi_pipeline_count,
     after_dxgi_staging = after.dxgi_staging_count,
     after_dxgi_cache_bytes = after.dxgi_cached_bgra_bytes,
-    after_wgc_initialized = after.wgc_initialized,
-    after_wgc_pipeline = after.wgc_pipeline_active,
-    after_wgc_buffer_bytes = after.wgc_reusable_buffer_bytes,
     "Capture idle-memory cleanup snapshot"
   );
 }
@@ -323,7 +291,6 @@ pub fn capture_memory_diagnostics() -> CaptureMemoryDiagnostics {
     .and_then(|guard| guard.as_ref().map(|buf| buf.capacity()))
     .unwrap_or(0);
   let dxgi = dxgi::memory_diagnostics();
-  let wgc = wgc::memory_diagnostics();
 
   CaptureMemoryDiagnostics {
     active_recording_backend: get_active_recording_backend().map(|backend| match backend {
@@ -336,16 +303,7 @@ pub fn capture_memory_diagnostics() -> CaptureMemoryDiagnostics {
     dxgi_pipeline_count: dxgi.pipeline_count,
     dxgi_staging_count: dxgi.staging_count,
     dxgi_cached_bgra_bytes: dxgi.cached_bgra_bytes,
-    wgc_initialized: wgc.initialized,
-    wgc_pipeline_active: wgc.pipeline_active,
-    wgc_reusable_buffer_bytes: wgc.reusable_buffer_bytes,
   }
-}
-
-fn wgc_capture_initialized() -> bool {
-  static WGC_CAPTURE_NAME: &str = "WGC_CAPTURE";
-  let _ = WGC_CAPTURE_NAME;
-  crate::screenshot::platform::windows::wgc::is_initialized()
 }
 
 fn capture_monitor_rgba_reliably(
@@ -530,81 +488,6 @@ fn is_effectively_black_rgba(rgba: &[u8]) -> bool {
     .0
     .iter()
     .all(|pixel| pixel[0] == 0 && pixel[1] == 0 && pixel[2] == 0)
-}
-
-/// Main capture function - tries Desktop Duplication first, then WGC, then DIB
-#[allow(dead_code)]
-pub fn capture_fullscreen_rgba() -> Result<(u32, u32, Vec<u8>)> {
-  init_thread_pool();
-  capture_fullscreen_with(
-    get_active_recording_backend(),
-    || {
-      // SAFETY: backend owns its duplication pipeline and mapped resources.
-      unsafe { dxgi::try_desktop_duplication() }
-    },
-    || {
-      // SAFETY: WGC schedules native work on its dispatcher owner.
-      unsafe { wgc::try_wgc_capture() }
-    },
-    || {
-      // SAFETY: GDI owns each DC/DIB and releases them on every exit.
-      unsafe { gdi::capture_with_dib(init_thread_pool) }
-    },
-  )
-}
-
-fn capture_fullscreen_with(
-  active: Option<CaptureBackendKind>,
-  dxgi: impl FnOnce() -> Result<(u32, u32, Vec<u8>)>,
-  wgc: impl FnOnce() -> Result<(u32, u32, Vec<u8>)>,
-  gdi: impl FnOnce() -> Result<(u32, u32, Vec<u8>)>,
-) -> Result<(u32, u32, Vec<u8>)> {
-  let mut failures = Vec::new();
-  let valid = |frame: (u32, u32, Vec<u8>)| -> Result<(u32, u32, Vec<u8>)> {
-    let expected = (frame.0 as usize)
-      .checked_mul(frame.1 as usize)
-      .and_then(|n| n.checked_mul(4));
-    anyhow::ensure!(
-      frame.0 > 0 && frame.1 > 0 && expected == Some(frame.2.len()),
-      "Capture backend returned invalid frame dimensions or pixel data"
-    );
-    Ok(frame)
-  };
-  match dxgi().and_then(valid) {
-    Ok(frame) => {
-      set_last_capture_method("Desktop Duplication API");
-      return Ok(frame);
-    },
-    Err(error) => {
-      tracing::warn!(%error,"DXGI capture failed; attempting fallback");
-      failures.push(format!("DXGI: {error:#}"));
-    },
-  }
-  if active != Some(CaptureBackendKind::Wgc) {
-    match wgc().and_then(valid) {
-      Ok(frame) => {
-        set_last_capture_method("Windows Graphics Capture");
-        return Ok(frame);
-      },
-      Err(error) => {
-        tracing::warn!(%error,"WGC capture failed; attempting GDI");
-        failures.push(format!("WGC: {error:#}"));
-      },
-    }
-  }
-  match gdi().and_then(valid) {
-    Ok(frame) => {
-      set_last_capture_method("Windows GDI");
-      Ok(frame)
-    },
-    Err(error) => {
-      failures.push(format!("GDI: {error:#}"));
-      Err(anyhow::anyhow!(
-        "All available capture backends failed: {}",
-        failures.join("; ")
-      ))
-    },
-  }
 }
 
 #[cfg(test)]
@@ -838,58 +721,6 @@ mod tests {
       try_gdi_capture_for_video().expect("GDI must capture this explicit desktop session");
     assert!(w > 0 && h > 0);
     assert_eq!(data.len(), (w * h * 4) as usize);
-  }
-
-  /// When ACTIVE_RECORDING_BACKEND is Wgc, capture_fullscreen_rgba must not use WGC.
-  /// It should fall to DXGI (if available) or GDI, never "Windows Graphics Capture".
-  #[test]
-  #[serial]
-  fn test_capture_fullscreen_skips_wgc_when_recording() {
-    let result = capture_fullscreen_with(
-      Some(CaptureBackendKind::Wgc),
-      || Err(anyhow::anyhow!("DXGI unavailable")),
-      || panic!("WGC is owned by recording"),
-      || Ok((1, 1, vec![1, 2, 3, 255])),
-    )
-    .unwrap();
-    assert_eq!(result.2, vec![1, 2, 3, 255]);
-    assert_eq!(get_last_capture_method().as_deref(), Some("Windows GDI"));
-  }
-
-  #[test]
-  #[serial]
-  fn fallback_dispatch_preserves_priority_validates_frames_and_retains_all_failure_reasons() {
-    for successful in 0..3 {
-      let calls = std::cell::RefCell::new(Vec::new());
-      let attempt = |id| {
-        calls.borrow_mut().push(id);
-        if id == successful {
-          Ok((1, 1, vec![1, 2, 3, 255]))
-        } else {
-          Err(anyhow::anyhow!("backend {id} unavailable"))
-        }
-      };
-      let result =
-        capture_fullscreen_with(None, || attempt(0), || attempt(1), || attempt(2)).unwrap();
-      assert_eq!(result.2, vec![1, 2, 3, 255]);
-      assert_eq!(*calls.borrow(), (0..=successful).collect::<Vec<_>>());
-    }
-    let error = capture_fullscreen_with(
-      None,
-      || Err(anyhow::anyhow!("driver removed").context("DXGI startup")),
-      || Ok((4, 4, vec![0; 3])),
-      || Err(anyhow::anyhow!("GDI access denied")),
-    )
-    .unwrap_err()
-    .to_string();
-    for reason in [
-      "driver removed",
-      "DXGI startup",
-      "invalid frame dimensions",
-      "GDI access denied",
-    ] {
-      assert!(error.contains(reason), "{reason}");
-    }
   }
 
   #[test]

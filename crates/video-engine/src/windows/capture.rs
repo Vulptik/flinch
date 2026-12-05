@@ -1,6 +1,7 @@
 use super::frame_pass::{FramePass, Tone};
 use super::gpu::{Gpu, Output};
 use super::rotate::Orientation;
+pub use crate::recorder::{Acquisition, PointerShape};
 use crate::{EngineError, ErrorKind, Result, types::CaptureKind};
 use windows::{
   Foundation::TypedEventHandler,
@@ -18,27 +19,11 @@ use windows::{
   core::{IInspectable, Interface},
 };
 
-#[derive(Clone, Debug, Default)]
-pub struct PointerShape {
-  pub kind: u32,
-  pub width: u32,
-  pub height: u32,
-  pub pitch: u32,
-  pub bytes: Vec<u8>,
-  pub x: i32,
-  pub y: i32,
-  pub visible: bool,
-  pub generation: u64,
-}
 /// A duplicated display's first shape, read from Windows until one is available.
 #[derive(Default)]
 struct PointerSeed {
   pending: Option<(super::cursor::DesktopArea, super::cursor::PointerRead)>,
   failure: Option<EngineError>,
-}
-pub enum Acquisition {
-  New { source_qpc_100ns: Option<u64> },
-  Unchanged,
 }
 fn desktop_copy_required(valid: bool, last_present: i64) -> bool {
   !valid || last_present > 0

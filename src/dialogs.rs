@@ -175,9 +175,9 @@ fn show_task_dialog_with(
 }
 
 #[cfg(not(target_os = "windows"))]
-pub fn show_task_dialog(_options: &TaskDialogOptions<'_>) -> Result<TaskDialogResult, String> {
-  Ok(TaskDialogResult {
-    button_id: 1,
-    verification_checked: false,
-  })
-}
+#[path = "dialogs/linux.rs"]
+mod linux;
+#[cfg(not(target_os = "windows"))]
+pub use linux::show_task_dialog;
+#[cfg(not(target_os = "windows"))]
+pub(crate) use linux::shutdown;

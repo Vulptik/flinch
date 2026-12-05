@@ -1,3 +1,5 @@
+pub(crate) use crate::overlay::selection::pick::picked_pixel;
+use crate::overlay::selection::pick::{PickKey, pick_key};
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -18,38 +20,8 @@ use crate::overlay::selection_core::{
   selection_hit_for_cursor, should_invalidate_selection_timer, spawn_selection_overlay_thread,
 };
 
-/// Per-capture choices for a selection overlay.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct SelectionOptions {
-  pub hold_on_release: bool,
-  pub magnifier: bool,
-  pub too_small: &'static str,
-  /// Shown until the selection is chosen, only when the screenshot editor is available; see
-  /// `edit_hint_for`.
-  pub edit_hint: &'static str,
-  /// The Color Picker: the undimmed frozen screen and the picker lens, where a press, Enter or
-  /// Space confirms the single pixel under the pointer. Nothing else of a selection applies.
-  pub pick: bool,
-}
-
-impl SelectionOptions {
-  pub fn for_app(app: &crate::app::context::AppHandle) -> Self {
-    let language = crate::i18n::get_lang(app);
-    Self {
-      hold_on_release: false,
-      magnifier: crate::config::Config::current(app).selection_magnifier,
-      too_small: crate::i18n::selection_too_small(&language),
-      edit_hint: crate::i18n::selection_edit_hint(&language),
-      pick: false,
-    }
-  }
-}
-
-/// Alt opens the editor only where one exists, and Capture and Edit needs no reminder.
-fn edit_hint_for(options: &SelectionOptions, has_editor: bool) -> Option<&'static str> {
-  (has_editor && !options.hold_on_release && !options.edit_hint.is_empty())
-    .then_some(options.edit_hint)
-}
+pub use crate::overlay::selection_options::SelectionOptions;
+use crate::overlay::selection_options::edit_hint_for;
 
 pub trait SelectionOverlayAdapter: 'static {
   type Result: 'static;
@@ -718,36 +690,6 @@ unsafe extern "system" fn wnd_proc<A: SelectionOverlayAdapter>(
   }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum PickKey {
-  Pick,
-  Cancel,
-  /// Move the pointer by this many physical pixels.
-  Nudge(i32, i32),
-}
-
-/// The Color Picker's keys: Enter or Space picks, Esc cancels, arrows move the pointer one
-/// pixel, or ten with Shift. Everything else, including the magnifier toggle, does nothing.
-fn pick_key(vk: u32, shift: bool) -> Option<PickKey> {
-  const VK_RETURN: u32 = 0x0D;
-  const VK_ESCAPE: u32 = 0x1B;
-  const VK_SPACE: u32 = 0x20;
-  const VK_LEFT: u32 = 0x25;
-  const VK_UP: u32 = 0x26;
-  const VK_RIGHT: u32 = 0x27;
-  const VK_DOWN: u32 = 0x28;
-  let step = if shift { 10 } else { 1 };
-  match vk {
-    VK_RETURN | VK_SPACE => Some(PickKey::Pick),
-    VK_ESCAPE => Some(PickKey::Cancel),
-    VK_LEFT => Some(PickKey::Nudge(-step, 0)),
-    VK_RIGHT => Some(PickKey::Nudge(step, 0)),
-    VK_UP => Some(PickKey::Nudge(0, -step)),
-    VK_DOWN => Some(PickKey::Nudge(0, step)),
-    _ => None,
-  }
-}
-
 /// Moves the real pointer, so the lens and the next pick follow through the usual mouse message.
 fn nudge_pointer(dx: i32, dy: i32) {
   let mut point = POINT::default();
@@ -780,19 +722,6 @@ fn pick_pixel<A: SelectionOverlayAdapter>(
   );
   let result = A::map_selection(state, selection);
   send_result_and_destroy::<A>(state, hwnd, Some(result));
-}
-
-/// The capture pixel containing `pointer`, kept inside the capture.
-pub(crate) fn picked_pixel(pointer: (f64, f64), width: i32, height: i32) -> Selection {
-  let clamp =
-    |value: f64, size: i32| (value.floor() as i64).clamp(0, i64::from(size.max(1) - 1)) as u32;
-  Selection {
-    x: clamp(pointer.0, width),
-    y: clamp(pointer.1, height),
-    width: 1,
-    height: 1,
-    source_app: None,
-  }
 }
 
 /// `M` alone, once per press. Text entry never reaches this: the editor consumes its keys first.

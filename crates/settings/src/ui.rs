@@ -216,7 +216,12 @@ fn fill_microphones(
 ) -> Result<(), String> {
   let catalog = Catalog::load(locale)?;
   let (entries, selected) = crate::microphones::picker(
-    catalog.text("videos_microphone_default")?,
+    // Linux has no Windows default: its desktop picks the default input.
+    catalog.text(if cfg!(windows) {
+      "videos_microphone_default"
+    } else {
+      "videos_microphone_default_system"
+    })?,
     catalog.text("videos_microphone_unplugged")?,
     available,
     chosen,
@@ -483,7 +488,9 @@ pub fn connect_search(window: &SettingsWindow) -> Result<(), String> {
           .into_iter()
           .filter(|entry| {
             let channel = window.global::<SettingsState>().get_channel();
-            (entry.id != "system-check-for-updates" || channel == "installer")
+            (entry.id != "system-check-for-updates"
+              || channel == "installer"
+              || channel == "package")
               && (entry.id != "about-rate" || channel == "msix")
           })
           .map(|entry| SearchResult {

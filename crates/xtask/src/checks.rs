@@ -705,7 +705,6 @@ fn workflow() -> Result<()> {
   for file in [
     "src/commands/clipboard.rs",
     "src/commands/screenshot/post_capture/drive_tests.rs",
-    "src/screenshot/platform/windows/wgc.rs",
     "src/video/controller/native_desktop_tests.rs",
   ] {
     let text = read(file)?;

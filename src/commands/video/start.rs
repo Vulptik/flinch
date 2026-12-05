@@ -82,7 +82,7 @@ fn recover_in(app: &AppHandle, root: PathBuf) -> std::io::Result<std::thread::Jo
 fn encode_recovered_gif(input: &std::path::Path, output: &std::path::Path) -> Result<(), String> {
   // Every app GIF uses the default palette settings, so recovery matches a normal finish.
   let options = crate::video::native::gif_options();
-  flinch_video_engine::windows::gif::encode_with(input, output, options, || Ok(()))
+  crate::video::native::gif_engine::encode_with(input, output, options, || Ok(()))
     .map(|_| ())
     .map_err(|error| format!("Encode {}: {error}", output.display()))
 }

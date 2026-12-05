@@ -1,0 +1,60 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>dev.vulptik.Flinch</id>
+  <name>Flinch</name>
+  <summary>Take screenshots and record your screen</summary>
+  <developer id="dev.vulptik">
+    <name>Vulptik</name>
+  </developer>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-only</project_license>
+
+  <description>
+    <p>
+      Flinch takes a screenshot, lets you mark it up and copies it, in a couple of keystrokes. It
+      records your screen to MP4 or GIF the same way, and keeps everything on your computer.
+    </p>
+    <ul>
+      <li>Select an area, then add arrows, shapes, text, numbers or highlights</li>
+      <li>Copy the text in a screenshot or pick a color from the screen</li>
+      <li>Record video with system audio and your microphone, or record a GIF</li>
+      <li>Start everything from global shortcuts or the tray</li>
+    </ul>
+  </description>
+
+  <launchable type="desktop-id">dev.vulptik.Flinch.desktop</launchable>
+  <provides>
+    <binary>flinch</binary>
+  </provides>
+
+  <url type="homepage">https://vulptik.github.io/flinch/</url>
+  <url type="bugtracker">https://github.com/Vulptik/flinch/issues</url>
+  <url type="vcs-browser">https://github.com/Vulptik/flinch</url>
+
+  <screenshots>
+    <screenshot type="default">
+      <caption>Marking up a screenshot</caption>
+      <image>https://vulptik.github.io/flinch/screenshots/linux/editor.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>Video settings</caption>
+      <image>https://vulptik.github.io/flinch/screenshots/linux/settings.png</image>
+    </screenshot>
+  </screenshots>
+
+  <branding>
+    <color type="primary" scheme_preference="light">#f3f3f4</color>
+    <color type="primary" scheme_preference="dark">#131314</color>
+  </branding>
+
+  <content_rating type="oars-1.1"/>
+
+  <supports>
+    <control>keyboard</control>
+    <control>pointing</control>
+  </supports>
+
+  <releases>
+    <release version="1.3.0" date="2026-12-03"/>
+  </releases>
+</component>

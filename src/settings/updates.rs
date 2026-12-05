@@ -112,7 +112,67 @@ fn parse_manifest(current: &str, bytes: &[u8]) -> Result<Option<String>> {
   Ok((latest.cmp_precedence(&current).is_gt()).then(|| latest.to_string()))
 }
 
+/// The native Linux packages' check; Flatpak and unpackaged builds never ask (`native_host`).
+#[cfg(not(windows))]
+pub(crate) struct LinuxManifest;
+#[cfg(not(windows))]
+impl ManifestTransport for LinuxManifest {
+  async fn fetch(&self) -> Result<Vec<u8>> {
+    crate::app::runtime::spawn_blocking(fetch_linux)
+      .await
+      .context("Version check worker failed")?
+  }
+}
+
+/// The same bounded walk as WinHTTP's: redirects followed by hand through `redirect_target`,
+/// the body read through `read_manifest_response`.
+#[cfg(not(windows))]
+fn fetch_linux() -> Result<Vec<u8>> {
+  use std::io::Read;
+  let tls = ureq::tls::TlsConfig::builder()
+    .root_certs(ureq::tls::RootCerts::PlatformVerifier)
+    .build();
+  let agent: ureq::Agent = ureq::Agent::config_builder()
+    .tls_config(tls)
+    .max_redirects(0)
+    .max_redirects_will_error(false)
+    .http_status_as_error(false)
+    .timeout_global(Some(Duration::from_secs(3)))
+    .user_agent("Flinch version check")
+    .build()
+    .into();
+  let started = std::time::Instant::now();
+  let mut host = MANIFEST_HOST.to_owned();
+  let mut path = MANIFEST_PATH.to_owned();
+  // One initial request plus at most MAX_REDIRECTS followed hops.
+  for _ in 0..=MAX_REDIRECTS {
+    anyhow::ensure!(
+      started.elapsed() < TIMEOUT,
+      "Version check exceeded ten seconds"
+    );
+    let response = agent
+      .get(&format!("https://{host}{path}"))
+      .call()
+      .context("Version check request failed")?;
+    let status = u32::from(response.status().as_u16());
+    if step(status)? == Step::Body {
+      let mut body = response.into_body().into_reader();
+      return read_manifest_response(status, |chunk| Ok(body.read(chunk)?), || started.elapsed());
+    }
+    let location = response
+      .headers()
+      .get("location")
+      .context("Version check redirect has no usable location")?
+      .to_str()
+      .context("Version check redirect is not text")?;
+    (host, path) = redirect_target(&host, location)?;
+  }
+  anyhow::bail!("Version check followed more than {MAX_REDIRECTS} redirects")
+}
+
+#[cfg(windows)]
 pub(crate) struct WindowsManifest;
+#[cfg(windows)]
 impl ManifestTransport for WindowsManifest {
   async fn fetch(&self) -> Result<Vec<u8>> {
     #[cfg(debug_assertions)]
@@ -125,6 +185,7 @@ impl ManifestTransport for WindowsManifest {
   }
 }
 
+#[cfg(windows)]
 fn fetch_windows() -> Result<Vec<u8>> {
   use std::{ffi::c_void, ptr};
   use windows::{
@@ -246,6 +307,7 @@ fn fetch_windows() -> Result<Vec<u8>> {
 }
 
 /// A null-terminated UTF-16 copy for WinHTTP.
+#[cfg(any(windows, test))]
 fn wide(text: &str) -> Vec<u16> {
   text.encode_utf16().chain(std::iter::once(0)).collect()
 }
@@ -516,5 +578,17 @@ mod tests {
     assert!(parse_manifest("1.1.0", br#"{"version":23}"#).is_err());
     assert!(parse_manifest("1.1.0", &vec![0; LIMIT + 1]).is_err());
     assert!(parse_manifest("1.1.0", br#"{}"#).is_err());
+  }
+
+  /// Reaches GitHub over the network, so it stays out of quiet runs. Before the first GitHub
+  /// release the manifest URL answers 404, which still proves the TLS and redirect path.
+  #[cfg(not(windows))]
+  #[test]
+  #[ignore = "Explicit network check against GitHub"]
+  fn the_linux_check_reaches_github() {
+    match fetch_linux() {
+      Ok(bytes) => assert!(parse_manifest("0.0.1", &bytes).is_ok()),
+      Err(error) => assert!(format!("{error:#}").contains("HTTP 404"), "{error:#}"),
+    }
   }
 }

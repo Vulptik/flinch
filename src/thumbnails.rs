@@ -5,9 +5,13 @@
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+#[cfg(any(windows, test))]
+use std::time::Instant;
 
+// The tray menu's worker; Linux tray menus are drawn by the shell, without thumbnails.
 /// A worker running longer than this is reported once; later requests leave it alone.
+#[cfg(any(windows, test))]
 const STALL: Duration = Duration::from_secs(5);
 
 /// Premultiplied RGBA pixels, ready for `slint::Image::from_rgba8_premultiplied`.
@@ -18,11 +22,13 @@ pub(crate) struct Pixels {
   pub rgba: Vec<u8>,
 }
 
+#[cfg(any(windows, test))]
 struct Worker {
   started: Instant,
   reported: bool,
 }
 
+#[cfg(any(windows, test))]
 static WORKER: Mutex<Option<Worker>> = Mutex::new(None);
 /// The picture the recording engine made of a file it just saved, until that file's notification
 /// takes it. One slot: the next recording replaces it, so it never grows.
@@ -52,6 +58,30 @@ pub(crate) fn take_remembered(path: &Path) -> Option<Pixels> {
     },
   }
 }
+/// A copy of the thumbnail remembered for exactly this file, leaving it for the notification.
+pub(crate) fn peek_remembered(path: &Path) -> Option<Pixels> {
+  match REMEMBERED.lock() {
+    Ok(slot) => slot
+      .as_ref()
+      .filter(|(remembered, _)| remembered == path)
+      .map(|(_, pixels)| Pixels {
+        width: pixels.width,
+        height: pixels.height,
+        rgba: pixels.rgba.clone(),
+      }),
+    Err(error) => {
+      tracing::error!(%error, "Remembered thumbnail state poisoned");
+      None
+    },
+  }
+}
+
+/// One thumbnail on the calling thread, which may wait on the Shell: callers use their own
+/// worker thread.
+pub(crate) fn extract_now(path: &Path, size: u32) -> Result<Pixels, String> {
+  with_com(|| extract(path, size))
+}
+
 /// A notification extraction is running; a stuck Shell handler never piles up threads.
 static NOTIFICATION_BUSY: AtomicBool = AtomicBool::new(false);
 
@@ -111,7 +141,35 @@ async fn extract_bounded_now(
   }
 }
 
+/// Linux needs no per-thread setup before decoding.
+#[cfg(not(windows))]
+fn with_com<T>(work: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+  work()
+}
+
+/// Linux: decode the image and scale it to fit `size`, premultiplied like the Windows Shell's
+/// thumbnails. Formats the decoder does not read, such as MP4, fail with their reason.
+#[cfg(not(windows))]
+fn extract(path: &Path, size: u32) -> Result<Pixels, String> {
+  let side = size.clamp(16, 1024);
+  let image =
+    image::open(path).map_err(|error| format!("Thumbnail of {}: {error}", path.display()))?;
+  let mut rgba = image.thumbnail(side, side).into_rgba8();
+  for pixel in rgba.pixels_mut() {
+    let alpha = u16::from(pixel[3]);
+    for channel in &mut pixel.0[..3] {
+      *channel = ((u16::from(*channel) * alpha + 127) / 255) as u8;
+    }
+  }
+  Ok(Pixels {
+    width: rgba.width(),
+    height: rgba.height(),
+    rgba: rgba.into_raw(),
+  })
+}
+
 /// Run `work` with COM in a single-threaded apartment, as Shell thumbnail handlers expect.
+#[cfg(windows)]
 fn with_com<T>(work: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
   // SAFETY: initialized on the calling thread and balanced below on success.
   let com = unsafe {
@@ -133,6 +191,7 @@ fn with_com<T>(work: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
 /// Extract thumbnails at most `size` physical pixels on their longer side, in order, delivering
 /// each result from the worker thread. Returns false when no worker was started: one is already
 /// running, or the thread could not be created.
+#[cfg(any(windows, test))]
 pub(crate) fn request(
   paths: Vec<PathBuf>,
   size: u32,
@@ -189,6 +248,7 @@ pub(crate) fn request(
   }
 }
 
+#[cfg(any(windows, test))]
 fn finish() {
   match WORKER.lock() {
     Ok(mut worker) => *worker = None,
@@ -196,6 +256,7 @@ fn finish() {
   }
 }
 
+#[cfg(windows)]
 fn extract(path: &Path, size: u32) -> Result<Pixels, String> {
   use std::os::windows::ffi::OsStrExt;
   use windows::Win32::Foundation::SIZE;
@@ -221,6 +282,7 @@ fn extract(path: &Path, size: u32) -> Result<Pixels, String> {
 }
 
 /// Copy a top-down 32-bit image out of a Shell bitmap, then delete the bitmap.
+#[cfg(windows)]
 fn read_bitmap(bitmap: windows::Win32::Graphics::Gdi::HBITMAP) -> Result<Pixels, String> {
   use windows::Win32::Graphics::Gdi::*;
   struct Owned(HBITMAP);
@@ -292,7 +354,7 @@ fn read_bitmap(bitmap: windows::Win32::Graphics::Gdi::HBITMAP) -> Result<Pixels,
 }
 
 /// Divide premultiplied color by alpha, in place.
-fn unpremultiply(pixels: &mut [u8]) {
+pub(crate) fn unpremultiply(pixels: &mut [u8]) {
   for pixel in pixels.as_chunks_mut::<4>().0 {
     let alpha = u16::from(pixel[3]);
     if alpha != 0 && alpha != 255 {
@@ -305,6 +367,7 @@ fn unpremultiply(pixels: &mut [u8]) {
 
 /// Swap BGRA to RGBA in place. Shell bitmaps are premultiplied, except that images without an
 /// alpha channel come back with every alpha byte zero; those are opaque.
+#[cfg(windows)]
 fn bgra_to_rgba(pixels: &mut [u8]) {
   let opaque = pixels.as_chunks::<4>().0.iter().all(|pixel| pixel[3] == 0);
   for pixel in pixels.as_chunks_mut::<4>().0 {
@@ -320,6 +383,7 @@ mod tests {
   use super::*;
   use std::sync::mpsc;
 
+  #[cfg(windows)]
   #[test]
   fn shell_pixels_become_rgba_and_alphaless_images_become_opaque() {
     let mut alphaless = vec![10, 20, 30, 0, 40, 50, 60, 0];

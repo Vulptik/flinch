@@ -17,10 +17,7 @@ const CLOSE_ALL_STEP: Duration = Duration::from_millis(25);
 /// A pin opens from slightly smaller and closes to slightly smaller, around its center.
 const OPEN_SCALE: f32 = 0.94;
 const CLOSE_SCALE: f32 = 0.97;
-/// The zoom or opacity label: in quickly, a moment to read it, then out.
-const LABEL_IN: Duration = Duration::from_millis(60);
-const LABEL_HOLD: Duration = Duration::from_millis(650);
-const LABEL_OUT: Duration = Duration::from_millis(250);
+pub(crate) use super::steps::label_alpha;
 
 /// `base`, or no time at all when Windows animations are off.
 pub(crate) fn duration(base: Duration, enabled: bool) -> Duration {
@@ -210,19 +207,6 @@ pub(crate) fn close_all_delay(index: usize, count: usize) -> Duration {
   }
   let step = CLOSE_ALL_STEP.min(CLOSE_ALL_SPREAD / (count as u32 - 1).max(1));
   step * index.min(count - 1) as u32
-}
-
-/// The label's opacity `elapsed` after it was shown, `None` once it has faded out.
-pub(crate) fn label_alpha(elapsed: Duration) -> Option<f32> {
-  if elapsed < LABEL_IN {
-    return Some(elapsed.as_secs_f32() / LABEL_IN.as_secs_f32());
-  }
-  let shown = elapsed - LABEL_IN;
-  if shown < LABEL_HOLD {
-    return Some(1.0);
-  }
-  let out = shown - LABEL_HOLD;
-  (out < LABEL_OUT).then(|| 1.0 - out.as_secs_f32() / LABEL_OUT.as_secs_f32())
 }
 
 #[cfg(test)]

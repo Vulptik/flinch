@@ -6,15 +6,30 @@ fn main() {
   if std::env::args_os().nth(1).as_deref()
     == Some(std::ffi::OsStr::new(flinch::video::native::WORKER_SWITCH))
   {
-    let warm = std::env::args_os().nth(2).as_deref()
-      == Some(std::ffi::OsStr::new(
-        flinch_video_engine::windows::runtime::WARM_ARGUMENT,
-      ));
-    if let Err(error) = flinch_video_engine::windows::runtime::worker_with(warm) {
-      eprintln!("Flinch video worker failed: {error}");
-      std::process::exit(1);
+    #[cfg(windows)]
+    {
+      let warm = std::env::args_os().nth(2).as_deref()
+        == Some(std::ffi::OsStr::new(
+          flinch_video_engine::windows::runtime::WARM_ARGUMENT,
+        ));
+      if let Err(error) = flinch_video_engine::windows::runtime::worker_with(warm) {
+        eprintln!("Flinch video worker failed: {error}");
+        std::process::exit(1);
+      }
+      return;
     }
-    return;
+    #[cfg(not(windows))]
+    {
+      let arguments: Vec<String> = std::env::args_os()
+        .skip(2)
+        .map(|argument| argument.to_string_lossy().into_owned())
+        .collect();
+      if let Err(error) = flinch_video_engine::linux::worker(&arguments) {
+        eprintln!("Flinch video worker failed: {error}");
+        std::process::exit(1);
+      }
+      return;
+    }
   }
   if let Err(error) = flinch::run() {
     tracing::error!(%error, "Flinch startup or application loop failed");

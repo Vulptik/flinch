@@ -83,7 +83,7 @@ struct DisplayState {
   exclusive: std::sync::Mutex<Vec<Arc<super::super::capture::mock::Shared>>>,
 }
 struct FixtureDisplay(Arc<DisplayState>);
-impl DisplaySource for FixtureDisplay {
+impl DisplaySource<Direct3D> for FixtureDisplay {
   fn memory(&self) -> Result<Option<crate::metrics::resources::GpuMemory>> {
     Ok(Some(crate::metrics::resources::GpuMemory {
       local_usage_bytes: 32 * 1024 * 1024,
@@ -338,7 +338,7 @@ impl Platform for QuietPlatform {
   fn composition_period(&mut self) -> Result<Option<u64>> {
     self.composition.clone()
   }
-  fn source(mut self, _: &SessionSpec) -> Result<Box<dyn DisplaySource>> {
+  fn source(mut self, _: &SessionSpec) -> Result<Box<dyn DisplaySource<Direct3D>>> {
     self.step("source")?;
     Ok(Box::new(FixtureDisplay(self.display)))
   }
@@ -1570,7 +1570,7 @@ fn coordinator_can_abort_before_prepare_and_keeps_an_original_prepare_failure() 
       },
     );
     let mut preparations = 0;
-    run_session(
+    run_session::<Direct3D>(
       &inbox,
       send,
       &AtomicBool::new(false),
@@ -1697,7 +1697,7 @@ fn pending_stop_interrupts_prepare_without_a_lock_or_a_second_terminal_result() 
     1,
     Command::Prepare(spec(std::path::Path::new("unused.mp4"))),
   );
-  run_session(
+  run_session::<Direct3D>(
     &inbox,
     send,
     &AtomicBool::new(false),

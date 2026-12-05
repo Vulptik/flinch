@@ -11,32 +11,57 @@
 //! - `recording/` - Video recording overlays (HUD and area selection)
 //! - `gif/` - GIF recording overlay
 
+#[cfg(windows)]
 pub(crate) mod animation_clock;
+#[cfg(windows)]
 pub(crate) mod background;
 pub(crate) mod channel;
+#[cfg(windows)]
 pub(crate) mod chrome;
 pub(crate) mod constants;
 pub mod core;
+#[cfg(windows)]
 pub(crate) mod countdown;
 pub(crate) mod edit_hint;
+#[cfg(windows)]
 pub mod gdi;
 pub mod gif;
+#[cfg(windows)]
 pub(crate) mod icons;
 pub(crate) mod magnifier;
 pub(crate) mod motion;
 pub mod notification;
+pub(crate) mod palette;
+#[cfg(windows)]
 pub(crate) mod performance;
+#[cfg(windows)]
+pub(crate) mod pin;
+#[cfg(not(windows))]
+#[path = "pin/linux.rs"]
 pub(crate) mod pin;
 mod recording;
+pub(crate) mod recording_bar;
+#[cfg(windows)]
 pub(crate) mod recording_shell;
+#[cfg(windows)]
 pub(crate) mod recording_toolbar;
 pub(crate) mod render_state;
 pub(crate) mod screenshot;
 pub mod selection;
+#[cfg(windows)]
 pub(crate) mod selection_border;
+#[cfg(windows)]
 pub mod selection_core;
 pub(crate) mod selection_hint;
+#[cfg(windows)]
 pub(crate) mod selection_host;
+#[cfg(not(windows))]
+pub(crate) mod selection_linux;
+pub(crate) mod selection_options;
+#[cfg(not(windows))]
+pub(crate) mod skia_canvas;
+pub(crate) mod text_style;
+#[cfg(windows)]
 pub(crate) mod theme;
 pub mod types;
 
@@ -48,6 +73,7 @@ pub use gif::GifResult;
 pub use recording::AreaRecordingResult;
 pub use recording::events::RecordingStatus;
 pub use selection::{RenderParams, Selection};
+pub use selection_options::SelectionOptions;
 
 /// Main overlay window interface
 pub struct OverlayWindow;
@@ -144,6 +170,19 @@ impl OverlayWindow {
   ///
   /// This uses a persistent thread with a winit event loop to avoid
   /// the "EventLoop can't be recreated" error.
+  #[cfg(not(windows))]
+  pub async fn show_selection_overlay(
+    _app: &crate::app::context::AppHandle,
+    _screenshot: crate::screenshot::ScreenshotData,
+  ) -> Result<Option<crate::screenshot::SelectionResult>> {
+    Err(crate::unsupported::unsupported("Area selection"))
+  }
+
+  /// Show the selection overlay and return the selected area
+  ///
+  /// This uses a persistent thread with a winit event loop to avoid
+  /// the "EventLoop can't be recreated" error.
+  #[cfg(windows)]
   pub async fn show_selection_overlay(
     app: &crate::app::context::AppHandle,
     screenshot: crate::screenshot::ScreenshotData,
@@ -155,7 +194,7 @@ impl OverlayWindow {
       Some(screenshot.rgba),
       screenshot.vd_offset_x,
       screenshot.vd_offset_y,
-      crate::overlay::selection_host::SelectionOptions::for_app(app),
+      crate::overlay::SelectionOptions::for_app(app),
     )
     .await?;
 
@@ -212,7 +251,7 @@ impl OverlayWindow {
   /// The stop_flag is shared so the overlay's Stop button can signal the caller to stop.
   /// The pause_flag is shared so the overlay's Pause button can signal the caller to pause/resume.
   pub async fn show_area_recording_selection(
-    options: selection_host::SelectionOptions,
+    options: SelectionOptions,
   ) -> Result<Option<AreaRecordingResult>> {
     with_virtual_desktop_capture(
       "Failed to capture screen for area recording selection",

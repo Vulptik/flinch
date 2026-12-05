@@ -147,6 +147,9 @@ export global SettingsState {
     in-out property <int> notification-position-index;
     in-out property <int> notification-duration-index;
     in property <[string]> notification-durations;
+    // Linux desktops place notifications themselves, and some keep them up for their own time.
+    in property <bool> notification-position-supported: true;
+    in property <bool> notification-duration-managed;
     in property <[string]> shortcut-area;
     in property <[string]> shortcut-fullscreen;
     in property <[string]> shortcut-window;
@@ -159,11 +162,12 @@ export global SettingsState {
     in property <[string]> shortcut-video-fullscreen;
     in property <[string]> shortcut-video-window;
     in property <[bool]> shortcut-conflicts: [false, false, false, false, false, false, false, false, false, false, false];
+    in property <[bool]> shortcut-unconfirmed: [false, false, false, false, false, false, false, false, false, false, false];
     in property <string> filename-preview;
     in property <string> screenshots-path;
     in property <string> videos-path;
     in property <string> channel;
-    in property <string> windows-build;
+    in property <string> system;
     in property <string> graphics;
     in property <[GraphicsAdapter]> graphics-adapters;
     in property <string> displays;
@@ -178,7 +182,7 @@ export global SettingsState {
     out property <[bool]> page-has-error: [
         field-errors[0] != "" || field-errors[1] != "" || field-errors[25] != "",
         field-errors[2] != "" || field-errors[3] != "" || field-errors[4] != "" || field-errors[5] != "",
-        field-errors[18] != "" || field-errors[30] != "" || shortcut-conflicts[7] || field-errors[32] != "" || shortcut-conflicts[8] || field-errors[34] != "" || shortcut-conflicts[9] || field-errors[37] != "" || shortcut-conflicts[10] || field-errors[19] != "" || field-errors[20] != "" || field-errors[21] != "" || field-errors[22] != "" || field-errors[23] != "" || field-errors[24] != "" || shortcut-conflicts[0] || shortcut-conflicts[1] || shortcut-conflicts[2] || shortcut-conflicts[3] || shortcut-conflicts[4] || shortcut-conflicts[5] || shortcut-conflicts[6],
+        field-errors[18] != "" || field-errors[30] != "" || shortcut-conflicts[7] || shortcut-unconfirmed[7] || field-errors[32] != "" || shortcut-conflicts[8] || shortcut-unconfirmed[8] || field-errors[34] != "" || shortcut-conflicts[9] || shortcut-unconfirmed[9] || field-errors[37] != "" || shortcut-conflicts[10] || shortcut-unconfirmed[10] || field-errors[19] != "" || field-errors[20] != "" || field-errors[21] != "" || field-errors[22] != "" || field-errors[23] != "" || field-errors[24] != "" || shortcut-conflicts[0] || shortcut-unconfirmed[0] || shortcut-conflicts[1] || shortcut-unconfirmed[1] || shortcut-conflicts[2] || shortcut-unconfirmed[2] || shortcut-conflicts[3] || shortcut-unconfirmed[3] || shortcut-conflicts[4] || shortcut-unconfirmed[4] || shortcut-conflicts[5] || shortcut-unconfirmed[5] || shortcut-conflicts[6] || shortcut-unconfirmed[6],
         field-errors[6] != "" || field-errors[7] != "" || field-errors[35] != "" || field-errors[8] != "" || field-errors[9] != "" || field-errors[26] != "" || field-errors[39] != "",
         field-errors[10] != "" || field-errors[11] != "" || field-errors[12] != "" || field-errors[13] != "" || field-errors[14] != "" || field-errors[38] != "" || field-errors[40] != "" || field-errors[41] != "" || microphone-problem != "",
         field-errors[15] != "" || field-errors[16] != "" || field-errors[17] != "" || field-errors[27] != "" || field-errors[28] != "" || field-errors[29] != "" || filename-error != "" || subfolder-error != "",
@@ -218,7 +222,8 @@ export component Pages inherits VerticalLayout {
             SelectRow { error: SettingsState.field-errors[0]; label: Copy.system_language; options: ["English", "Français", "Deutsch", "Español", "Italiano"]; current-index <=> Copy.language; edited => { SettingsState.edit-request("language"); } }
             Divider {}
             ToggleRow { enabled: !SettingsState.startup-unavailable; error: SettingsState.field-errors[1]; label: Copy.system_start_at_boot; checked <=> SettingsState.boot; edited => { SettingsState.edit-request("boot"); } }
-            if SettingsState.channel == "installer": VerticalLayout { spacing: 0px;
+            // Native Linux packages check for updates as the Windows installer does.
+            if SettingsState.channel == "installer" || SettingsState.channel == "package": VerticalLayout { spacing: 0px;
                 Divider {}
                 ToggleRow { error: SettingsState.field-errors[25]; label: Copy.system_check_for_updates; checked <=> SettingsState.updates; edited => { SettingsState.edit-request("updates"); } }
                 if SettingsState.updates && SettingsState.update-version != "": HorizontalLayout {
@@ -248,13 +253,13 @@ export component Pages inherits VerticalLayout {
                 Divider {}
                 ToggleRow { error: SettingsState.field-errors[3]; label: Copy.notifications_sound; checked <=> SettingsState.sound; edited => { SettingsState.edit-request("sound"); } }
                 Divider {}
-                SelectRow { error: SettingsState.field-errors[4]; label: Copy.notifications_duration; options: SettingsState.notification-durations; control-width: 92px; current-index <=> SettingsState.notification-duration-index; edited => { SettingsState.edit-request("notification-duration-index"); } }
+                SelectRow { enabled: !SettingsState.notification-duration-managed; note: SettingsState.notification-duration-managed ? Copy.notifications_duration_managed : ""; error: SettingsState.field-errors[4]; label: Copy.notifications_duration; options: SettingsState.notification-durations; control-width: 92px; current-index <=> SettingsState.notification-duration-index; edited => { SettingsState.edit-request("notification-duration-index"); } }
                 Divider {}
                 VerticalLayout {
                     padding: 16px; spacing: 10px;
                     HorizontalLayout {
                         height: 28px; spacing: 8px;
-                        FieldLabel { label: Copy.notifications_position; }
+                        FieldLabel { label: SettingsState.notification-position-supported ? Copy.notifications_position : Copy.notifications_test; }
                         InlineAction {
                             enabled: Interaction.editable && SettingsState.preview-cooldown == 0;
                             label: Copy.notifications_test_short;
@@ -263,7 +268,7 @@ export component Pages inherits VerticalLayout {
                             activated => { SettingsState.action("notification"); }
                         }
                     }
-                    HorizontalLayout {
+                    if SettingsState.notification-position-supported: HorizontalLayout {
                         alignment: center; spacing: 10px;
                         for position in [1, 0, 3, 2]: SelectionSurface {
                             search-label: Copy.notifications_position;
@@ -308,31 +313,31 @@ export component Pages inherits VerticalLayout {
         alignment: start; spacing: 0px;
         SectionHeader { label: Copy.hotkeys_screenshots_upper; }
         Card {
-            ShortcutRow { error: SettingsState.field-errors[18]; conflicted: SettingsState.shortcut-conflicts[0]; label: Copy.hotkeys_area; keycaps: SettingsState.shortcut-area; capturing: SettingsState.capture-target == "screenshot-area"; capture-request => { SettingsState.capture-request("screenshot-area"); } }
+            ShortcutRow { error: SettingsState.field-errors[18]; conflicted: SettingsState.shortcut-conflicts[0]; unconfirmed: SettingsState.shortcut-unconfirmed[0]; label: Copy.hotkeys_area; keycaps: SettingsState.shortcut-area; capturing: SettingsState.capture-target == "screenshot-area"; capture-request => { SettingsState.capture-request("screenshot-area"); } }
             Divider {}
-            ShortcutRow { error: SettingsState.field-errors[19]; conflicted: SettingsState.shortcut-conflicts[1]; label: Copy.hotkeys_fullscreen; keycaps: SettingsState.shortcut-fullscreen; capturing: SettingsState.capture-target == "screenshot-fullscreen"; capture-request => { SettingsState.capture-request("screenshot-fullscreen"); } }
+            ShortcutRow { error: SettingsState.field-errors[19]; conflicted: SettingsState.shortcut-conflicts[1]; unconfirmed: SettingsState.shortcut-unconfirmed[1]; label: Copy.hotkeys_fullscreen; keycaps: SettingsState.shortcut-fullscreen; capturing: SettingsState.capture-target == "screenshot-fullscreen"; capture-request => { SettingsState.capture-request("screenshot-fullscreen"); } }
             Divider {}
-            ShortcutRow { error: SettingsState.field-errors[20]; conflicted: SettingsState.shortcut-conflicts[2]; label: Copy.hotkeys_active_window; keycaps: SettingsState.shortcut-window; capturing: SettingsState.capture-target == "screenshot-window"; capture-request => { SettingsState.capture-request("screenshot-window"); } }
+            ShortcutRow { error: SettingsState.field-errors[20]; conflicted: SettingsState.shortcut-conflicts[2]; unconfirmed: SettingsState.shortcut-unconfirmed[2]; label: Copy.hotkeys_active_window; keycaps: SettingsState.shortcut-window; capturing: SettingsState.capture-target == "screenshot-window"; capture-request => { SettingsState.capture-request("screenshot-window"); } }
             Divider {}
-            ShortcutRow { error: SettingsState.field-errors[30]; conflicted: SettingsState.shortcut-conflicts[7]; label: Copy.hotkeys_capture_edit; keycaps: SettingsState.shortcut-edit; capturing: SettingsState.capture-target == "screenshot-edit"; capture-request => { SettingsState.capture-request("screenshot-edit"); } }
+            ShortcutRow { error: SettingsState.field-errors[30]; conflicted: SettingsState.shortcut-conflicts[7]; unconfirmed: SettingsState.shortcut-unconfirmed[7]; label: Copy.hotkeys_capture_edit; keycaps: SettingsState.shortcut-edit; capturing: SettingsState.capture-target == "screenshot-edit"; capture-request => { SettingsState.capture-request("screenshot-edit"); } }
             Divider {}
-            ShortcutRow { error: SettingsState.field-errors[37]; conflicted: SettingsState.shortcut-conflicts[10]; label: Copy.hotkeys_last_region; keycaps: SettingsState.shortcut-last-region; capturing: SettingsState.capture-target == "last-region"; capture-request => { SettingsState.capture-request("last-region"); } }
+            ShortcutRow { error: SettingsState.field-errors[37]; conflicted: SettingsState.shortcut-conflicts[10]; unconfirmed: SettingsState.shortcut-unconfirmed[10]; label: Copy.hotkeys_last_region; keycaps: SettingsState.shortcut-last-region; capturing: SettingsState.capture-target == "last-region"; capture-request => { SettingsState.capture-request("last-region"); } }
         }
         SectionHeader { label: Copy.screenshots_gif_recording_upper; }
-        Card { ShortcutRow { error: SettingsState.field-errors[21]; conflicted: SettingsState.shortcut-conflicts[3]; label: Copy.hotkeys_record_gif; keycaps: SettingsState.shortcut-gif; capturing: SettingsState.capture-target == "gif"; capture-request => { SettingsState.capture-request("gif"); } } }
+        Card { ShortcutRow { error: SettingsState.field-errors[21]; conflicted: SettingsState.shortcut-conflicts[3]; unconfirmed: SettingsState.shortcut-unconfirmed[3]; label: Copy.hotkeys_record_gif; keycaps: SettingsState.shortcut-gif; capturing: SettingsState.capture-target == "gif"; capture-request => { SettingsState.capture-request("gif"); } } }
         SectionHeader { label: Copy.hotkeys_videos_upper; }
         Card {
-            ShortcutRow { error: SettingsState.field-errors[22]; conflicted: SettingsState.shortcut-conflicts[4]; label: Copy.hotkeys_area; keycaps: SettingsState.shortcut-video-area; capturing: SettingsState.capture-target == "video-area"; capture-request => { SettingsState.capture-request("video-area"); } }
+            ShortcutRow { error: SettingsState.field-errors[22]; conflicted: SettingsState.shortcut-conflicts[4]; unconfirmed: SettingsState.shortcut-unconfirmed[4]; label: Copy.hotkeys_area; keycaps: SettingsState.shortcut-video-area; capturing: SettingsState.capture-target == "video-area"; capture-request => { SettingsState.capture-request("video-area"); } }
             Divider {}
-            ShortcutRow { error: SettingsState.field-errors[23]; conflicted: SettingsState.shortcut-conflicts[5]; label: Copy.hotkeys_fullscreen; keycaps: SettingsState.shortcut-video-fullscreen; capturing: SettingsState.capture-target == "video-fullscreen"; capture-request => { SettingsState.capture-request("video-fullscreen"); } }
+            ShortcutRow { error: SettingsState.field-errors[23]; conflicted: SettingsState.shortcut-conflicts[5]; unconfirmed: SettingsState.shortcut-unconfirmed[5]; label: Copy.hotkeys_fullscreen; keycaps: SettingsState.shortcut-video-fullscreen; capturing: SettingsState.capture-target == "video-fullscreen"; capture-request => { SettingsState.capture-request("video-fullscreen"); } }
             Divider {}
-            ShortcutRow { error: SettingsState.field-errors[24]; conflicted: SettingsState.shortcut-conflicts[6]; label: Copy.hotkeys_active_window; keycaps: SettingsState.shortcut-video-window; capturing: SettingsState.capture-target == "video-window"; capture-request => { SettingsState.capture-request("video-window"); } }
+            ShortcutRow { error: SettingsState.field-errors[24]; conflicted: SettingsState.shortcut-conflicts[6]; unconfirmed: SettingsState.shortcut-unconfirmed[6]; label: Copy.hotkeys_active_window; keycaps: SettingsState.shortcut-video-window; capturing: SettingsState.capture-target == "video-window"; capture-request => { SettingsState.capture-request("video-window"); } }
         }
         SectionHeader { label: Copy.sidebar_tools_upper; }
         Card {
-            ShortcutRow { error: SettingsState.field-errors[32]; conflicted: SettingsState.shortcut-conflicts[8]; label: Copy.hotkeys_copy_text; keycaps: SettingsState.shortcut-copy-text; capturing: SettingsState.capture-target == "copy-text"; capture-request => { SettingsState.capture-request("copy-text"); } }
+            ShortcutRow { error: SettingsState.field-errors[32]; conflicted: SettingsState.shortcut-conflicts[8]; unconfirmed: SettingsState.shortcut-unconfirmed[8]; label: Copy.hotkeys_copy_text; keycaps: SettingsState.shortcut-copy-text; capturing: SettingsState.capture-target == "copy-text"; capture-request => { SettingsState.capture-request("copy-text"); } }
             Divider {}
-            ShortcutRow { error: SettingsState.field-errors[34]; conflicted: SettingsState.shortcut-conflicts[9]; label: Copy.hotkeys_color_picker; keycaps: SettingsState.shortcut-pick-color; capturing: SettingsState.capture-target == "pick-color"; capture-request => { SettingsState.capture-request("pick-color"); } }
+            ShortcutRow { error: SettingsState.field-errors[34]; conflicted: SettingsState.shortcut-conflicts[9]; unconfirmed: SettingsState.shortcut-unconfirmed[9]; label: Copy.hotkeys_color_picker; keycaps: SettingsState.shortcut-pick-color; capturing: SettingsState.capture-target == "pick-color"; capture-request => { SettingsState.capture-request("pick-color"); } }
         }
     }
     if SettingsState.page == 3: VerticalLayout {
@@ -532,8 +537,9 @@ export component Pages inherits VerticalLayout {
         Card { vertical-padding: 12px;
             VerticalLayout { padding-left: 4px; padding-right: 4px; spacing: 4px;
                 DiagnosticRow { label: Copy.about_version; value: Copy.version; }
-                DiagnosticRow { label: Copy.about_windows; value: SettingsState.windows-build == "" ? Copy.about_unavailable : SettingsState.windows-build; }
-                DiagnosticRow { label: Copy.about_channel; value: SettingsState.channel == "msix" ? "MSIX" : Copy.about_installation_installer; }
+                DiagnosticRow { label: Copy.about_system; value: SettingsState.system == "" ? Copy.about_unavailable : SettingsState.system; }
+                // An unpackaged Linux build reports no installation channel.
+                if SettingsState.channel != "": DiagnosticRow { label: Copy.about_channel; value: SettingsState.channel == "msix" ? "MSIX" : SettingsState.channel == "flatpak" ? "Flatpak" : SettingsState.channel == "package" ? Copy.about_installation_package : Copy.about_installation_installer; }
                 Rectangle { height: 4px; }
                 Divider {}
                 Rectangle { height: 8px; }
@@ -553,7 +559,7 @@ export component Pages inherits VerticalLayout {
                         if SettingsState.display-details.length == 0: Text { text: SettingsState.displays == "" ? Copy.about_unavailable : SettingsState.displays; color: #f1f1f2; font-size: 13px; wrap: word-wrap; }
                         for display in SettingsState.display-details: VerticalLayout { alignment: start; spacing: 3px;
                             Text { text: display.summary; color: #f1f1f2; font-size: 13px; wrap: word-wrap; }
-                            Text { text: "HDR · " + display.hdr; color: #a1a1ab; font-size: 12px; wrap: word-wrap; }
+                            if display.hdr != "": Text { text: "HDR · " + display.hdr; color: #a1a1ab; font-size: 12px; wrap: word-wrap; }
                         }
                     }
                 }

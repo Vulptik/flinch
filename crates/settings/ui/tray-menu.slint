@@ -208,7 +208,8 @@ export component TrayRecentWindow inherits Window {
     in property <string> pin-label;
     in property <string> show-label;
     in property <string> folder-label;
-    // Rows, then the folder row at index rows.length.
+    in property <string> show-all-label;
+    // Rows, then Show All at index rows.length and the folder row after it.
     in-out property <int> highlight: -1;
     // Which part of the highlighted capture row the keyboard is on: 0 open, 1 pin (screenshots
     // only), 2 copy, 3 show.
@@ -226,13 +227,15 @@ export component TrayRecentWindow inherits Window {
     preferred-height: root.menu-height; min-height: root.menu-height; max-height: root.menu-height;
     callback act(int, string);
     callback folder();
+    callback show-all();
     callback back();
     callback hovered(bool);
     public function focus-menu() { keys.focus(); }
-    private property <int> count: root.rows.length + 1;
+    private property <int> count: root.rows.length + 2;
 
     function activate-highlight() {
-        if root.highlight == root.rows.length { root.folder(); }
+        if root.highlight == root.rows.length { root.show-all(); }
+        else if root.highlight == root.rows.length + 1 { root.folder(); }
         else if root.highlight >= 0 {
             root.act(root.highlight, root.part == 1 ? "pin" : root.part == 2 ? "copy" : root.part == 3 ? "show" : "open");
         }
@@ -250,15 +253,13 @@ export component TrayRecentWindow inherits Window {
             if event.text == Key.DownArrow {
                 Interaction.keyboard-mode = true;
                 root.part = 0;
-                root.highlight = root.highlight < 0 ? (root.rows.length == 0 ? root.rows.length : 0) : Math.mod(root.highlight + 1, root.count);
-                if root.rows.length == 0 { root.highlight = 0; }
+                root.highlight = root.highlight < 0 ? 0 : Math.mod(root.highlight + 1, root.count);
                 return accept;
             }
             if event.text == Key.UpArrow {
                 Interaction.keyboard-mode = true;
                 root.part = 0;
                 root.highlight = root.highlight <= 0 ? root.count - 1 : root.highlight - 1;
-                if root.rows.length == 0 { root.highlight = 0; }
                 return accept;
             }
             // Shift+Tab arrives as Backtab.
@@ -361,17 +362,45 @@ export component TrayRecentWindow inherits Window {
                 }
             }
             MenuSeparator { }
+            show-all-item := Rectangle {
+                height: 32px; border-radius: 5px;
+                accessible-role: button;
+                accessible-label: root.show-all-label;
+                accessible-action-default => { root.show-all(); }
+                private property <bool> lit: root.highlight == root.rows.length;
+                background: show-all-hit.pressed ? #ffffff18 : self.lit ? #ffffff10 : transparent;
+                animate background { duration: Interaction.motion-enabled ? 90ms : 0ms; easing: ease-out; }
+                show-all-hit := TouchArea {
+                    changed has-hover => {
+                        if self.has-hover { Interaction.keyboard-mode = false; root.highlight = root.rows.length; root.part = 0; root.hovered(true); }
+                    }
+                    clicked => { root.show-all(); }
+                }
+                HorizontalLayout {
+                    padding-left: 10px; padding-right: 10px; spacing: 10px;
+                    Rectangle {
+                        width: 16px;
+                        MenuIcon { y: (parent.height - self.height) / 2; name: "history"; colorize: show-all-item.lit ? #f1f1f2 : #a8a8ae; }
+                    }
+                    Text { vertical-alignment: center; text: root.show-all-label; color: #f1f1f2; overflow: elide; }
+                }
+                Rectangle {
+                    border-radius: parent.border-radius;
+                    border-width: Interaction.keyboard-mode && show-all-item.lit ? 1px : 0px;
+                    border-color: #ff606080;
+                }
+            }
             folder-item := Rectangle {
                 height: 32px; border-radius: 5px;
                 accessible-role: button;
                 accessible-label: root.folder-label;
                 accessible-action-default => { root.folder(); }
-                private property <bool> lit: root.highlight == root.rows.length;
+                private property <bool> lit: root.highlight == root.rows.length + 1;
                 background: folder-hit.pressed ? #ffffff18 : self.lit ? #ffffff10 : transparent;
                 animate background { duration: Interaction.motion-enabled ? 90ms : 0ms; easing: ease-out; }
                 folder-hit := TouchArea {
                     changed has-hover => {
-                        if self.has-hover { Interaction.keyboard-mode = false; root.highlight = root.rows.length; root.part = 0; root.hovered(true); }
+                        if self.has-hover { Interaction.keyboard-mode = false; root.highlight = root.rows.length + 1; root.part = 0; root.hovered(true); }
                     }
                     clicked => { root.folder(); }
                 }

@@ -60,7 +60,13 @@ pub(super) fn should_show_recording_hud(
   mode: RecordingMode,
   presentation_mode: RecordingPresentationMode,
 ) -> bool {
-  !presentation_mode.is_silent()
+  // Nothing hides Flinch's windows from a Linux screen share, but an area recording's border
+  // and toolbar sit outside the recorded area there, so they show anyway.
+  #[cfg(not(windows))]
+  let visible = !presentation_mode.is_silent() || mode == RecordingMode::Area;
+  #[cfg(windows)]
+  let visible = !presentation_mode.is_silent();
+  visible
     && matches!(
       mode,
       RecordingMode::Fullscreen | RecordingMode::Area | RecordingMode::ActiveWindow
@@ -440,8 +446,16 @@ async fn bootstrap_recording_hud_with<Fut: std::future::Future<Output = anyhow::
       .or_else(crate::monitors::get_primary_monitor)
       .map(|m| (Some(m.width), Some(m.height)))
       .unwrap_or_else(|| {
-        let (width, height) = crate::video::capture::windows::get_primary_monitor_resolution();
-        (Some(width), Some(height))
+        #[cfg(windows)]
+        {
+          let (width, height) = crate::video::capture::platform::get_primary_monitor_resolution();
+          (Some(width), Some(height))
+        }
+        // Linux has no primary monitor query yet, so the size stays unknown.
+        #[cfg(not(windows))]
+        {
+          (None, None)
+        }
       })
   } else {
     (None, None)
@@ -653,6 +667,19 @@ pub(super) async fn cleanup_failed_video_start(app: &AppHandle, hud: &RecordingH
   }
 }
 
+/// Wayland gives applications no way to see which window sits under a region, and the X11 route
+/// is not ported yet, so the source app stays unknown.
+#[cfg(not(windows))]
+pub(super) fn detect_source_app_at_region(
+  _x: i32,
+  _y: i32,
+  _width: u32,
+  _height: u32,
+) -> Option<String> {
+  None
+}
+
+#[cfg(windows)]
 pub(super) fn detect_source_app_at_region(
   x: i32,
   y: i32,
@@ -807,7 +834,11 @@ mod tests {
                 assert!(rect.is_none() && width.is_none() && height.is_none());
               } else {
                 assert_eq!(rect, Some((-100.0, -200.0, 220.0, 40.0)));
+                // Linux knows no pointer position, so no monitor under it.
+                #[cfg(windows)]
                 assert!(width.unwrap() > 0 && height.unwrap() > 0);
+                #[cfg(not(windows))]
+                let _ = (width, height);
               }
               std::future::ready(if fail {
                 Err(anyhow::anyhow!("injected presentation failure"))
@@ -821,7 +852,7 @@ mod tests {
             },
           )
           .await;
-          let visible = !presentation.is_silent();
+          let visible = should_show_recording_hud(mode, presentation);
           assert_eq!(shown.get(), i32::from(visible));
           assert_eq!(supervised.get(), i32::from(visible && !fail));
           assert_eq!(hud.controls.is_some(), visible);
@@ -1081,8 +1112,13 @@ mod tests {
       RecordingMode::ActiveWindow,
       RecordingPresentationMode::FullUi
     ));
+    // Linux shows the area recording's border and toolbar outside what is recorded.
+    assert_eq!(
+      should_show_recording_hud(RecordingMode::Area, RecordingPresentationMode::Silent),
+      cfg!(not(windows))
+    );
     assert!(!should_show_recording_hud(
-      RecordingMode::Area,
+      RecordingMode::Fullscreen,
       RecordingPresentationMode::Silent
     ));
   }
@@ -1106,6 +1142,7 @@ mod tests {
   }
 
   #[test]
+  #[cfg_attr(not(windows), ignore = "Windows path fixture")]
   fn recording_temp_path_marks_the_filename_without_changing_container_extension() {
     let path = PathBuf::from(r"C:\captures\recording.mp4");
     let temp_path = recording_temp_path(&path);

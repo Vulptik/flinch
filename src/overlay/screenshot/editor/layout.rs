@@ -5,9 +5,11 @@ use super::{
   PANEL_PAD, TOOLBAR_VERTICAL_PAD,
 };
 use crate::overlay::screenshot::cache;
+pub(super) use crate::overlay::screenshot::model::{
+  contains, inset, text_border_hit, text_box_bounds, text_input_rect, text_width_handle,
+};
 use crate::overlay::selection::Rect;
 use crate::overlay::selection_core::SelectionControllerState;
-use crate::screenshot::annotations::{Annotation, Label};
 use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::Graphics::Gdi::InvalidateRect;
 
@@ -222,55 +224,6 @@ pub(super) fn appearance_cell(panel: RECT, index: i32, m: Metrics) -> RECT {
   width_row(panel, index, m)
 }
 
-pub(super) fn text_box_bounds(annotation: &Annotation) -> Option<RECT> {
-  let Label::Text(data) = annotation.label.as_ref()? else {
-    return None;
-  };
-  let &(x, y) = annotation.points.first()?;
-  Some(RECT {
-    left: x - 7,
-    top: y - 7,
-    right: x + data.wrap_width + 7,
-    bottom: y + data.extent.1.max(data.size) + 7,
-  })
-}
-
-pub(super) fn text_width_handle(bounds: RECT) -> RECT {
-  let center = (bounds.top + bounds.bottom) / 2;
-  RECT {
-    left: bounds.right - 6,
-    right: bounds.right + 7,
-    top: center - 6,
-    bottom: center + 7,
-  }
-}
-
-pub(super) fn text_border_hit(bounds: RECT, pos: (f64, f64)) -> bool {
-  contains(bounds, pos) && !contains(inset(bounds, 5), pos)
-}
-
-pub(super) fn text_input_rect(
-  point: (i32, i32),
-  wrap_width: i32,
-  extent: (i32, i32),
-  bounds: RECT,
-  _toolbar: RECT,
-) -> RECT {
-  let left = point.0.clamp(bounds.left, bounds.right - 1);
-  let top = point.1.clamp(bounds.top, bounds.bottom - 1);
-  // Keep the input at the text anchor; clipping does not move the saved annotation.
-  let width = wrap_width.min((bounds.right - left).max(1));
-  let height = (extent.1 + 8)
-    .clamp(32, 320)
-    .min((bounds.bottom - top).max(1));
-  RECT {
-    left,
-    top,
-    right: left + width,
-    bottom: top + height,
-  }
-}
-
 pub(super) fn color_cell(panel: RECT, index: i32, m: Metrics) -> RECT {
   let pad = m.px(8);
   let w = (panel.right - panel.left - pad * 2) / 4;
@@ -457,22 +410,6 @@ pub(super) fn toolbar_index(toolbar: RECT, pos: (f64, f64), m: Metrics) -> Optio
   ACTIONS
     .into_iter()
     .find(|index| contains(toolbar_button(toolbar, *index, m), pos))
-}
-
-pub(super) fn inset(rect: RECT, amount: i32) -> RECT {
-  RECT {
-    left: rect.left + amount,
-    top: rect.top + amount,
-    right: rect.right - amount,
-    bottom: rect.bottom - amount,
-  }
-}
-
-pub(super) fn contains(rect: RECT, pos: (f64, f64)) -> bool {
-  pos.0 >= rect.left as f64
-    && pos.0 < rect.right as f64
-    && pos.1 >= rect.top as f64
-    && pos.1 < rect.bottom as f64
 }
 
 pub(super) fn combine_bounds(old: Option<RECT>, new: Option<RECT>) -> Option<RECT> {

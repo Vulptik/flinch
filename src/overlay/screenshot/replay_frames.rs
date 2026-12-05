@@ -57,12 +57,20 @@ struct Step {
 
 /// Checks an export against its step's expectations, so a broken plan cannot pass quietly.
 fn check_export(editor: &AnnotationEditor, steps: &[Step], expect: &[String]) {
-  let count = |tool: Tool| editor.annotations.iter().filter(|a| a.tool == tool).count();
+  let count = |tool: Tool| {
+    editor
+      .model
+      .annotations
+      .iter()
+      .filter(|a| a.tool == tool)
+      .count()
+  };
   for check in expect {
     let wanted = expect.iter().filter(|c| *c == check).count();
     match check.as_str() {
       "bent-arrow" => assert!(
         editor
+          .model
           .annotations
           .iter()
           .any(|a| a.tool == Tool::Arrow && a.points.len() == 3),
@@ -76,6 +84,7 @@ fn check_export(editor: &AnnotationEditor, steps: &[Step], expect: &[String]) {
           .expect("a text expectation needs typed text");
         assert!(
           editor
+            .model
             .annotations
             .iter()
             .any(|a| matches!(&a.label, Some(Label::Text(t)) if t.content == typed)),
@@ -449,12 +458,12 @@ fn render_replay_frames() {
   shared.controller.cursor_pos = (680.0, 360.0);
   let mut hud = LayeredBitmap::new(width as i32, height as i32).expect("HUD DIB");
   let mut shell = RecordingOverlayShell::new(started, "en".into());
-  shell.phase = RecordingPhase::Recording;
+  shell.model.phase = RecordingPhase::Recording;
   let mut timer_style = TimerTextStyle::Hms;
   let mut metrics = recording_toolbar::fitted_metrics(
     &mut shell.chrome,
     "en",
-    shell.phase,
+    shell.model.phase,
     Duration::ZERO,
     timer_style,
   )
@@ -487,8 +496,7 @@ fn render_replay_frames() {
       if let Some(action) = target.strip_prefix("toolbar:") {
         let action: i32 = action.parse().expect("toolbar action");
         assert!(ACTIONS.contains(&action));
-        let rect =
-          AnnotationEditor::confirmed(&shared.controller).expect("confirmed crop for toolbar");
+        let rect = EditorModel::confirmed(&shared.controller).expect("confirmed crop for toolbar");
         center(toolbar_button(
           editor.toolbar_rect(&shared.controller, rect),
           action,
@@ -496,8 +504,8 @@ fn render_replay_frames() {
         ))
       } else if let Some(color) = target.strip_prefix("color:") {
         let color: i32 = color.parse().expect("palette index");
-        assert!((0..12).contains(&color) && editor.color_open);
-        let rect = AnnotationEditor::confirmed(&shared.controller).expect("palette crop");
+        assert!((0..12).contains(&color) && editor.model.color_open);
+        let rect = EditorModel::confirmed(&shared.controller).expect("palette crop");
         center(color_cell(
           editor.picker_rect(&shared.controller, rect),
           color,
@@ -505,8 +513,8 @@ fn render_replay_frames() {
         ))
       } else if let Some(row) = target.strip_prefix("width:") {
         let row: i32 = row.parse().expect("width index");
-        assert!((0..3).contains(&row) && editor.width_open);
-        let rect = AnnotationEditor::confirmed(&shared.controller).expect("width crop");
+        assert!((0..3).contains(&row) && editor.model.width_open);
+        let rect = EditorModel::confirmed(&shared.controller).expect("width crop");
         center(width_row(
           editor.picker_rect(&shared.controller, rect),
           row,
@@ -541,7 +549,7 @@ fn render_replay_frames() {
         } else if record {
           let previous = shared.controller.cursor_pos;
           shared.controller.cursor_pos = point;
-          if pressed && shell.hover == HoverTarget::Drag {
+          if pressed && shell.model.hover == HoverTarget::Drag {
             recording_origin = (
               (recording_origin.0 + (point.0 - previous.0).round() as i32)
                 .clamp(0, width as i32 - metrics.width),
@@ -627,7 +635,8 @@ fn render_replay_frames() {
                 layout,
               );
               if pressed && target == HoverTarget::Pause {
-                shell.acknowledge_pause(!shell.is_paused(), record_time, started + record_time);
+                let paused = !shell.is_paused();
+                shell.acknowledge_pause(paused, record_time, started + record_time);
               }
               if pressed && target == HoverTarget::Stop {
                 record = false;
@@ -672,7 +681,7 @@ fn render_replay_frames() {
                   if from_snap == snapped
               ));
             }
-            assert!(editor.draft.is_none() && editor.text_edit.is_none());
+            assert!(editor.model.draft.is_none() && editor.text_edit.is_none());
             check_export(
               &editor,
               &steps,
@@ -689,7 +698,7 @@ fn render_replay_frames() {
                 _ => panic!("a plain release must capture"),
               }
             } else {
-              let rect = AnnotationEditor::confirmed(&shared.controller).expect("export crop");
+              let rect = EditorModel::confirmed(&shared.controller).expect("export crop");
               crate::overlay::selection::finalize_rect(rect, width as f64, height as f64)
                 .expect("valid export crop")
             };
@@ -712,11 +721,14 @@ fn render_replay_frames() {
               &source,
               width,
               height,
-              &editor.annotations,
+              &editor.model.annotations,
             );
-            let output_pixels =
-              crate::screenshot::annotations::composite(crop, &selection, &editor.annotations)
-                .expect("production annotation export");
+            let output_pixels = crate::screenshot::annotations::composite(
+              crop,
+              &selection,
+              &editor.model.annotations,
+            )
+            .expect("production annotation export");
             image::save_buffer(
               output.join("captured-result.png"),
               &output_pixels,
@@ -754,7 +766,7 @@ fn render_replay_frames() {
               metrics = recording_toolbar::fitted_metrics(
                 &mut shell.chrome,
                 "en",
-                shell.phase,
+                shell.model.phase,
                 Duration::ZERO,
                 timer_style,
               )
@@ -831,7 +843,7 @@ fn render_replay_frames() {
       } else if record {
         let layout =
           recording_toolbar::toolbar_layout(metrics, recording_origin.0, recording_origin.1);
-        shell.hover =
+        shell.model.hover =
           recording_toolbar::toolbar_hover(position.0 as i32, position.1 as i32, layout);
         if !shell.is_paused() {
           record_time += Duration::from_secs_f64(1.0 / 30.0);
@@ -847,15 +859,15 @@ fn render_replay_frames() {
           &mut shell.chrome,
           layout,
           metrics,
-          shell.hover,
+          shell.model.hover,
           paused,
           record_time,
           timer_style,
           "en",
-          shell.phase,
-          recording_toolbar::recording_pulse_alpha(shell.phase, record_time),
+          shell.model.phase,
+          recording_toolbar::recording_pulse_alpha(shell.model.phase, record_time),
           if pressed {
-            shell.hover
+            shell.model.hover
           } else {
             HoverTarget::None
           },
@@ -917,7 +929,7 @@ fn render_replay_frames() {
           false,
         );
         assert!(
-          !editor.render_failed,
+          !editor.model.render_failed,
           "native render failed in step {step_index}"
         );
         paint_native_field(&editor, parent.0, bitmap.dc);
@@ -944,7 +956,7 @@ fn render_replay_frames() {
       )
       .write_image(&rgba, width, height, image::ExtendedColorType::Rgba8)
       .expect("write native frame");
-      manifest.push(serde_json::json!({"file":name,"step":step_index,"kind":step.kind,"tag":step.tag,"cursor":[position.0,position.1],"cursor_id":cursor_id,"cursor_hotspot":hotspot,"pressed":pressed,"recording":record,"hud":hud_file,"paused":record && shell.is_paused(),"elapsed":record_time.as_secs_f64(),"annotations":editor.annotations.len(),"text_active":editor.text_edit.is_some()}));
+      manifest.push(serde_json::json!({"file":name,"step":step_index,"kind":step.kind,"tag":step.tag,"cursor":[position.0,position.1],"cursor_id":cursor_id,"cursor_hotspot":hotspot,"pressed":pressed,"recording":record,"hud":hud_file,"paused":record && shell.is_paused(),"elapsed":record_time.as_secs_f64(),"annotations":editor.model.annotations.len(),"text_active":editor.text_edit.is_some()}));
       index += 1;
     }
     println!("Replay {step_index}: {} / {index} frames", step.kind);

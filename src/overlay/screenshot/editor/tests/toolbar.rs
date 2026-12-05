@@ -21,10 +21,10 @@ fn rendered_popovers_keep_palette_samples_font_styles_and_error_details_inside_t
     for mode in 0..4 {
       let mut editor = AnnotationEditor::new(lang.into());
       editor.monitors.clear();
-      editor.tool = if mode >= 2 { Tool::Text } else { Tool::Pen };
-      editor.color_open = mode == 0;
-      editor.width_open = mode != 0;
-      editor.text_style_open = mode == 3;
+      editor.model.tool = if mode >= 2 { Tool::Text } else { Tool::Pen };
+      editor.model.color_open = mode == 0;
+      editor.model.width_open = mode != 0;
+      editor.model.text_style_open = mode == 3;
       let popup = if mode == 0 {
         1
       } else if mode == 3 {
@@ -87,13 +87,13 @@ fn rendered_popovers_keep_palette_samples_font_styles_and_error_details_inside_t
       let mut editor = AnnotationEditor::new(lang.into());
       editor.monitors.clear();
       match error {
-        0 => editor.text_error = true,
+        0 => editor.model.text_error = true,
         1 | 2 => {
-          editor.render_failed = true;
-          editor.error_button = Some(if error == 1 { 5 } else { 6 });
+          editor.model.render_failed = true;
+          editor.model.error_button = Some(if error == 1 { 5 } else { 6 });
         },
         _ => {
-          editor.limited = Some(match error {
+          editor.model.limited = Some(match error {
             3 => DrawingLimit::Drawings,
             4 => DrawingLimit::Stroke,
             5 => DrawingLimit::Marker,
@@ -101,7 +101,7 @@ fn rendered_popovers_keep_palette_samples_font_styles_and_error_details_inside_t
           })
         },
       }
-      editor.error_details_pinned = true;
+      editor.model.error_details_pinned = true;
       editor.error_fade = crate::overlay::motion::Tween::new(1.0, Duration::ZERO, Instant::now());
       let age = Duration::from_secs(1);
       editor.motion = crate::overlay::motion::Motion::preview(age, age, age, 0, None);
@@ -126,7 +126,7 @@ fn rendered_popovers_keep_palette_samples_font_styles_and_error_details_inside_t
 fn indicator_visibility_tracks_crop_mode_and_invalidates_cached_scene() {
   let mut controller = SelectionControllerState::new(800, 600, 0, 0);
   let mut editor = AnnotationEditor::new("en".into());
-  editor.tool = Tool::Pen;
+  editor.model.tool = Tool::Pen;
   assert!(
     editor.shows_selection_indicator(&controller),
     "initial selection retains measurements"
@@ -142,7 +142,7 @@ fn indicator_visibility_tracks_crop_mode_and_invalidates_cached_scene() {
     moving: None,
     resizing: None,
   };
-  editor.tool = Tool::Select;
+  editor.model.tool = Tool::Select;
   let area_key = editor.cache_key(&controller).expect("confirmed cache key");
   for tool in [
     Tool::Pen,
@@ -153,15 +153,15 @@ fn indicator_visibility_tracks_crop_mode_and_invalidates_cached_scene() {
     Tool::Text,
     Tool::Marker,
   ] {
-    editor.tool = tool;
+    editor.model.tool = tool;
     assert!(!editor.shows_selection_indicator(&controller));
     assert_ne!(editor.cache_key(&controller), Some(area_key));
   }
-  editor.tool = Tool::Select;
-  editor.object_mode = true;
+  editor.model.tool = Tool::Select;
+  editor.model.object_mode = true;
   assert!(!editor.shows_selection_indicator(&controller));
   assert_ne!(editor.cache_key(&controller), Some(area_key));
-  editor.object_mode = false;
+  editor.model.object_mode = false;
   assert!(editor.shows_selection_indicator(&controller));
   assert_eq!(editor.cache_key(&controller), Some(area_key));
 }
@@ -184,10 +184,10 @@ fn crop_changes_restore_automatic_toolbar_placement() {
   let mut editor = AnnotationEditor::new("en".into());
   editor.monitors.clear();
   editor.sync_crop(&mut controller);
-  editor.toolbar_position = Some((10, 10));
+  editor.model.toolbar_position = Some((10, 10));
   editor.sync_crop(&mut controller);
   assert_eq!(
-    editor.toolbar_position,
+    editor.model.toolbar_position,
     Some((10, 10)),
     "unchanged crop keeps manual placement"
   );
@@ -204,7 +204,7 @@ fn crop_changes_restore_automatic_toolbar_placement() {
   };
   editor.sync_crop(&mut controller);
   assert!(
-    editor.toolbar_position.is_none(),
+    editor.model.toolbar_position.is_none(),
     "follow the crop during movement"
   );
   assert_eq!(editor.toolbar_rect(&controller, moved).top, 712);
@@ -215,18 +215,18 @@ fn crop_changes_restore_automatic_toolbar_placement() {
     resizing: None,
   };
   editor.sync_crop(&mut controller);
-  editor.toolbar_position = Some((10, 10));
-  editor.undo();
+  editor.model.toolbar_position = Some((10, 10));
+  editor.model.undo();
   editor.sync_crop(&mut controller);
   assert!(
-    editor.toolbar_position.is_none(),
+    editor.model.toolbar_position.is_none(),
     "undo also restores automatic placement"
   );
   assert_eq!(crop_tuple(&controller), (100.0, 100.0, 500.0, 300.0));
-  editor.toolbar_position = Some((10, 10));
-  editor.redo();
+  editor.model.toolbar_position = Some((10, 10));
+  editor.model.redo();
   editor.sync_crop(&mut controller);
-  assert!(editor.toolbar_position.is_none());
+  assert!(editor.model.toolbar_position.is_none());
   assert_eq!(crop_tuple(&controller), (700.0, 400.0, 500.0, 300.0));
   let resized = Rect { w: 400.0, ..moved };
   controller.interaction = SelectionInteraction::Confirmed {
@@ -235,13 +235,13 @@ fn crop_changes_restore_automatic_toolbar_placement() {
     moving: None,
     resizing: None,
   };
-  editor.toolbar_position = Some((10, 10));
+  editor.model.toolbar_position = Some((10, 10));
   editor.sync_crop(&mut controller);
   assert!(
-    editor.toolbar_position.is_none(),
+    editor.model.toolbar_position.is_none(),
     "resizing also updates placement"
   );
-  assert!(editor.annotations.is_empty());
+  assert!(editor.model.annotations.is_empty());
 }
 
 #[test]
@@ -271,20 +271,23 @@ fn toolbar_relocation_clamps_and_cancel_restores_without_drawing_changes() {
     None
   );
   for position in [(-500, -500), (2000, 2000)] {
-    editor.toolbar_position = Some(position);
+    editor.model.toolbar_position = Some(position);
     let moved = editor.toolbar_rect(&controller, rect);
     assert!(moved.left >= 0 && moved.top >= 0 && moved.right <= 800 && moved.bottom <= 600);
     assert_eq!(moved.right - moved.left, original.right - original.left);
     assert!(toolbar_button(moved, 0, UNSCALED).left >= toolbar_grip(moved, UNSCALED).right);
   }
   editor.toolbar_drag = Some((original, (16, 22)));
-  editor.toolbar_press = true;
+  editor.model.toolbar_press = true;
   editor.cancel_gesture();
-  assert_eq!(editor.toolbar_position, Some((original.left, original.top)));
+  assert_eq!(
+    editor.model.toolbar_position,
+    Some((original.left, original.top))
+  );
   assert!(editor.toolbar_drag.is_none());
-  assert!(!editor.toolbar_press);
-  assert!(editor.annotations.is_empty());
-  assert!(!editor.history.can_undo());
+  assert!(!editor.model.toolbar_press);
+  assert!(editor.model.annotations.is_empty());
+  assert!(!editor.model.history.can_undo());
 }
 
 #[test]
@@ -358,14 +361,14 @@ fn relocated_toolbar_anchors_all_pickers_and_error_chrome() {
     (Tool::Text, false, false, 192, 200),
     (Tool::Text, false, true, 192, 128),
   ] {
-    editor.tool = tool;
-    editor.color_open = color;
-    editor.width_open = !color;
-    editor.text_style_open = style;
-    editor.toolbar_position = None;
+    editor.model.tool = tool;
+    editor.model.color_open = color;
+    editor.model.width_open = !color;
+    editor.model.text_style_open = style;
+    editor.model.toolbar_position = None;
     let original = editor.picker_rect(&controller, rect);
     for position in [(200, 700), (0, 0), (1100, 890)] {
-      editor.toolbar_position = Some(position);
+      editor.model.toolbar_position = Some(position);
       let toolbar = editor.toolbar_rect(&controller, rect);
       let panel = editor.picker_rect(&controller, rect);
       assert_eq!(
@@ -387,18 +390,18 @@ fn relocated_toolbar_anchors_all_pickers_and_error_chrome() {
         editor.toolbar_cursor(&controller),
         "moved picker receives pointer input"
       );
-      editor.render_failed = true;
-      editor.error_button = Some(1);
-      editor.color_open = false;
-      editor.width_open = false;
+      editor.model.render_failed = true;
+      editor.model.error_button = Some(1);
+      editor.model.color_open = false;
+      editor.model.width_open = false;
       let badge = error_badge_rect(toolbar, 1, UNSCALED);
       controller.cursor_pos = (
         (badge.left + badge.right) as f64 / 2.0,
         (badge.top + badge.bottom) as f64 / 2.0,
       );
       assert_eq!(editor.current_hover_key(&controller), Some(1));
-      editor.color_open = color;
-      editor.width_open = !color;
+      editor.model.color_open = color;
+      editor.model.width_open = !color;
       let tooltip = error_tooltip_rect(toolbar, 1, bounds, 300, 60, UNSCALED);
       let region = editor.chrome_region(&controller, rect);
       for chrome in [panel, badge, tooltip] {
@@ -755,7 +758,7 @@ fn editor_toolbar_and_pickers_follow_the_crop_monitor_dpi() {
     "150% toolbar is half again as wide"
   );
   assert!(scaled.left >= 2560, "toolbar stays on the crop monitor");
-  editor.color_open = true;
+  editor.model.color_open = true;
   let panel = editor.picker_rect(&controller, scaled_rect);
   assert_eq!(panel.right - panel.left, m.px(176));
   let swatch = color_cell(panel, 5, m);
@@ -765,7 +768,7 @@ fn editor_toolbar_and_pickers_follow_the_crop_monitor_dpi() {
   );
   assert_eq!(editor.current_hover_key(&controller), Some(25));
   let pen = toolbar_button(scaled, 1, m);
-  editor.color_open = false;
+  editor.model.color_open = false;
   controller.cursor_pos = (pen.right as f64 - 2.0, pen.bottom as f64 - 2.0);
   assert_eq!(
     editor.current_hover_key(&controller),
@@ -793,11 +796,11 @@ fn popovers_center_on_their_button_and_carets_point_where_they_open() {
   editor.monitors.clear();
   let m = editor.metrics(&controller, rect);
   for (button, tool) in [(7, Tool::Pen), (11, Tool::Pen), (11, Tool::Text)] {
-    editor.tool = tool;
-    editor.color_open = button == 7;
-    editor.width_open = button == 11;
+    editor.model.tool = tool;
+    editor.model.color_open = button == 7;
+    editor.model.width_open = button == 11;
     for position in [None, Some((300, 0))] {
-      editor.toolbar_position = position;
+      editor.model.toolbar_position = position;
       let toolbar = editor.toolbar_rect(&controller, rect);
       let cell = toolbar_button(toolbar, button, m);
       let panel = editor.picker_rect(&controller, rect);
@@ -883,8 +886,8 @@ fn the_font_sample_previews_the_hovered_size_and_returns_to_the_selected_one() {
   };
   let mut editor = AnnotationEditor::new("en".into());
   editor.monitors.clear();
-  editor.tool = Tool::Text;
-  editor.width_open = true;
+  editor.model.tool = Tool::Text;
+  editor.model.width_open = true;
   let age = Duration::from_secs(1);
   editor.motion = crate::overlay::motion::Motion::preview(age, age, age, 2, None);
   let panel = editor.picker_rect(&controller, rect);
@@ -910,7 +913,7 @@ fn the_font_sample_previews_the_hovered_size_and_returns_to_the_selected_one() {
       ((cell.top + cell.bottom) / 2) as f64,
     );
   };
-  assert_eq!(editor.text_size, 24);
+  assert_eq!(editor.model.text_size, 24);
   controller.cursor_pos = (0.0, 0.0);
   let resting = sample(&mut editor, &controller);
   // Hovering 64 shows 64 before any click; the selection itself is unchanged.
@@ -921,7 +924,7 @@ fn the_font_sample_previews_the_hovered_size_and_returns_to_the_selected_one() {
   );
   let previewed = sample(&mut editor, &controller);
   assert_ne!(previewed, resting);
-  assert_eq!(editor.text_size, 24);
+  assert_eq!(editor.model.text_size, 24);
   // Hovering the selected size, or leaving the choices, shows the selected size again.
   hover(&mut controller, 2);
   assert_eq!(sample(&mut editor, &controller), resting);

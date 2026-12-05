@@ -17,9 +17,8 @@ use windows_numerics::Matrix3x2;
 use super::gdi::layered::LayeredBitmap;
 pub use super::icons::Icon;
 
-pub const LABEL_SIZE: f32 = 12.0;
-/// Corner radius of every overlay panel: toolbars, popovers, the magnifier and notifications.
-pub const PANEL_RADIUS: f32 = 14.0;
+pub use super::constants::PANEL_RADIUS;
+pub use super::text_style::TextStyle;
 
 /// Corner radius for a button, highlight or image inset `gap` logical pixels inside a panel.
 /// Its corners stay concentric with the panel's, so the space between them is even all the way
@@ -28,48 +27,6 @@ pub fn inner_radius(gap: f32) -> f32 {
   (PANEL_RADIUS - gap).max(0.0)
 }
 
-#[derive(Clone, Copy, PartialEq)]
-pub struct TextStyle {
-  pub size: f32,
-  pub semibold: bool,
-  pub leading: bool,
-}
-
-impl TextStyle {
-  pub const LABEL: Self = Self {
-    size: LABEL_SIZE,
-    semibold: false,
-    leading: false,
-  };
-  pub const DIMENSIONS: Self = Self {
-    size: 18.0,
-    semibold: true,
-    leading: false,
-  };
-  pub const COORDINATES: Self = Self {
-    size: 13.0,
-    semibold: false,
-    leading: false,
-  };
-  pub const TITLE: Self = Self {
-    size: 15.0,
-    semibold: true,
-    leading: true,
-  };
-  pub const DETAILS: Self = Self {
-    size: 13.0,
-    semibold: false,
-    leading: true,
-  };
-
-  /// The same style at a monitor's UI scale, as a scaled scene records it.
-  pub fn scaled(self, scale: f32) -> Self {
-    Self {
-      size: self.size * scale,
-      ..self
-    }
-  }
-}
 const MAX_SURFACE_BYTES: i64 = 16 * 1024 * 1024;
 const MAX_UI_SCALE: f32 = 5.0;
 const SHADOW_LAYERS: u8 = 8;
@@ -1137,7 +1094,10 @@ mod tests {
         _ => None,
       })
       .collect();
-    assert_eq!(sizes, vec![LABEL_SIZE * 2.0, 24.0]);
+    assert_eq!(
+      sizes,
+      vec![crate::overlay::constants::LABEL_SIZE * 2.0, 24.0]
+    );
     assert_eq!(
       TextStyle::DETAILS.scaled(1.5).size,
       TextStyle::DETAILS.size * 1.5

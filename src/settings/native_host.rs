@@ -68,6 +68,13 @@ static QUITTING: AtomicBool = AtomicBool::new(false);
 static UI_ACTIVE: AtomicBool = AtomicBool::new(false);
 static CONFLICT_REFRESH: AtomicBool = AtomicBool::new(false);
 static EXIT_GENERATION: AtomicU64 = AtomicU64::new(0);
+/// Windows draws in software for ClearType text (see the vendored Skia renderer's patch notes).
+#[cfg(windows)]
+const RENDERER: &str = "skia-software";
+/// Elsewhere Skia picks OpenGL, falling back to software: softbuffer presents Wayland windows
+/// without alpha, and the rounded window needs it.
+#[cfg(not(windows))]
+const RENDERER: &str = "skia";
 
 pub fn run() -> anyhow::Result<()> {
   #[cfg(debug_assertions)]
@@ -80,12 +87,14 @@ pub fn run() -> anyhow::Result<()> {
   let chrome_failure = Rc::new(RefCell::new(None));
   slint::BackendSelector::new()
     .backend_name("winit".into())
-    .renderer_name("skia-software".into())
+    .renderer_name(RENDERER.into())
     .with_winit_window_attributes_hook(crate::app::tray_menu::window_attributes)
     .with_winit_custom_application_handler(super::native_keys::Handler::new(
       windows::ChromeHandler::new(chrome_failure.clone()),
     ))
     .select()?;
+  #[cfg(not(windows))]
+  crate::app::desktop_entry::register();
   let runtime = crate::app::runtime::initialize()?;
   if let Err(error) = super::placement::initialize(&runtime) {
     tracing::warn!(%error, "Settings placement persistence unavailable");
@@ -104,6 +113,9 @@ pub fn run() -> anyhow::Result<()> {
   }
   super::placement::shutdown(&runtime);
   super::text_panel::shutdown();
+  super::recent_window::shutdown();
+  #[cfg(not(windows))]
+  crate::dialogs::shutdown();
   VIEW.with(|view| {
     view.borrow_mut().take();
   });
@@ -185,6 +197,10 @@ fn show_on_owner_with<
       })
       .map_err(|_| "Native window generation exhausted")?;
     let window = SettingsWindow::new().map_err(|error| error.to_string())?;
+    // Wayland composites every window, so Flinch draws its own rounded corners and shadow there,
+    // as GTK apps do.
+    #[cfg(not(windows))]
+    window.set_chrome_inset(super::chrome::inset());
     windows::configure_fonts(&window).map_err(|error| error.to_string())?;
     super::placement::restore(&window)?;
     ui::connect_search(&window)?;
@@ -320,6 +336,9 @@ fn refresh(window: &SettingsWindow, config: &Config) -> Result<(), String> {
       .resolve_capture_path(CaptureType::Video)
       .to_string_lossy()
       .into_owned(),
+    #[cfg(not(windows))]
+    channel: crate::app::desktop_entry::channel().into(),
+    #[cfg(windows)]
     channel: if cfg!(feature = "msix") {
       "msix"
     } else {
@@ -328,6 +347,24 @@ fn refresh(window: &SettingsWindow, config: &Config) -> Result<(), String> {
     .into(),
   };
   ui::apply_snapshot(window, &snapshot, &presentation)?;
+  // Linux desktops place notifications themselves, and some keep them up for their own time.
+  #[cfg(not(windows))]
+  {
+    window
+      .global::<SettingsState>()
+      .set_notification_position_supported(false);
+    let weak = window.as_weak();
+    crate::app::runtime::spawn(async move {
+      let managed = crate::overlay::notification::duration_managed_by_desktop().await;
+      if let Err(error) = weak.upgrade_in_event_loop(move |window| {
+        window
+          .global::<SettingsState>()
+          .set_notification_duration_managed(managed);
+      }) {
+        tracing::debug!(%error, "Settings closed before the notification service answered");
+      }
+    });
+  }
   update_conflicts(window, &config.language);
   if let Some((_, controller)) = current() {
     let controller = controller.borrow();
@@ -353,7 +390,7 @@ fn update_conflicts(window: &SettingsWindow, _language: &str) {
   };
   let statuses = state.get_all();
   use crate::shortcuts::state::{ShortcutStatus, ShortcutType as T};
-  let conflicts = [
+  let keys = [
     T::ScreenshotArea,
     T::ScreenshotFullscreen,
     T::ScreenshotActiveWindow,
@@ -365,8 +402,8 @@ fn update_conflicts(window: &SettingsWindow, _language: &str) {
     T::CopyText,
     T::PickColor,
     T::LastRegion,
-  ]
-  .map(|key| {
+  ];
+  let conflicts = keys.map(|key| {
     statuses
       .get(&key)
       .is_some_and(|info| info.status == ShortcutStatus::Conflicted)
@@ -374,6 +411,22 @@ fn update_conflicts(window: &SettingsWindow, _language: &str) {
   window
     .global::<SettingsState>()
     .set_shortcut_conflicts(std::rc::Rc::new(slint::VecModel::from(conflicts.to_vec())).into());
+  // Shortcuts the desktop holds without keys, such as one the user declined in its prompt.
+  #[cfg(not(windows))]
+  {
+    let unconfirmed = keys.map(|key| {
+      statuses.get(&key).is_some_and(|info| {
+        info.status == ShortcutStatus::Registered
+          && info
+            .shortcut
+            .parse::<crate::app::hotkeys::Shortcut>()
+            .is_ok_and(|shortcut| crate::app::hotkeys::shortcut_unconfirmed(shortcut.id()))
+      })
+    });
+    window.global::<SettingsState>().set_shortcut_unconfirmed(
+      std::rc::Rc::new(slint::VecModel::from(unconfirmed.to_vec())).into(),
+    );
+  }
 }
 pub(crate) fn shortcuts_changed() {
   if !UI_ACTIVE.load(Ordering::Acquire) || CONFLICT_REFRESH.swap(true, Ordering::AcqRel) {
@@ -764,12 +817,21 @@ fn check_updates(generation: u64) {
   let app = controller.borrow().app.clone();
   let enabled = Config::current(&app).check_for_updates;
   // Guard before dispatch as well as inside the transport-independent service.
+  // Only native Linux packages check; Flatpak and unpackaged builds are updated elsewhere.
+  #[cfg(not(windows))]
+  if crate::app::desktop_entry::channel() != "package" {
+    return;
+  }
   if cfg!(feature = "msix") || !enabled {
     return;
   }
+  #[cfg(windows)]
+  let transport = super::updates::WindowsManifest;
+  #[cfg(not(windows))]
+  let transport = super::updates::LinuxManifest;
   crate::app::runtime::spawn(async move {
     let result = super::updates::check(
-      &super::updates::WindowsManifest,
+      &transport,
       cfg!(feature = "msix"),
       enabled,
       env!("CARGO_PKG_VERSION"),
@@ -1046,6 +1108,19 @@ fn finish_capture(
     // Test and save before restoring registrations: the lease still suppresses
     // capture handlers and configuration publication cannot re-enable them.
     let mut failed_edit = None;
+    #[cfg(not(windows))]
+    let entered = edit
+      .as_ref()
+      .and_then(|(_, value)| value.parse::<crate::app::hotkeys::Shortcut>().ok())
+      .map(|shortcut| shortcut.id());
+    // The combination the hotkey already has ends the capture like a cancel, unless the desktop
+    // holds it without keys and the user is asking to give them.
+    let edit = edit.filter(|(action, value)| {
+      let unchanged = super::is_saved_shortcut(&Config::current(&app), *action, value);
+      #[cfg(not(windows))]
+      let unchanged = unchanged && !entered.is_some_and(crate::app::hotkeys::shortcut_unconfirmed);
+      !unchanged
+    });
     let saved = if let Some((action, value)) = edit {
       let candidate = Config::try_from((
         Config::current(&app),
@@ -1075,6 +1150,12 @@ fn finish_capture(
       Ok(())
     };
     let restored = lease.release().await;
+    // Keys entered again for a hotkey the desktop holds without keys: let the user give them
+    // there, as the desktop does not ask about a shortcut it already has.
+    #[cfg(not(windows))]
+    if let (Ok(()), Ok(()), Some(id)) = (&saved, &restored, entered) {
+      crate::app::hotkeys::confirm_shortcut(id);
+    }
     let result = match (saved, restored) {
       (Ok(()), Ok(())) => Ok(()),
       (Err(error), Ok(())) | (Ok(()), Err(error)) => Err(error.to_rich_string()),
@@ -1429,6 +1510,10 @@ async fn perform_action(app: AppHandle, action: &str) -> Result<Option<Config>, 
     "copy-diagnostics" => {
       let text = collect_diagnostics(app.clone()).await?.copy;
       crate::app::runtime::spawn_blocking(move || {
+        #[cfg(not(windows))]
+        if crate::commands::clipboard::wl_copy_fallback(&app) {
+          return crate::commands::clipboard::wl_copy("text/plain;charset=utf-8", text.as_bytes());
+        }
         let state = app
           .try_state::<crate::state::ClipboardState>()
           .ok_or_else(|| "Clipboard service unavailable".to_owned())?;
@@ -1495,7 +1580,7 @@ async fn perform_action(app: AppHandle, action: &str) -> Result<Option<Config>, 
 }
 
 struct Diagnostics {
-  windows: String,
+  system: String,
   graphics: String,
   graphics_adapters: Vec<(String, String)>,
   displays: String,
@@ -1519,10 +1604,10 @@ fn format_diagnostics(
   info: &serde_json::Value,
   monitors: Vec<crate::monitors::MonitorInfo>,
 ) -> Result<Diagnostics, String> {
-  let windows = info
-    .get("windowsBuild")
+  let system = info
+    .get("system")
     .and_then(serde_json::Value::as_str)
-    .ok_or("Windows diagnostics are missing")?
+    .ok_or("System diagnostics are missing")?
     .to_owned();
   let mut graphics_adapters = Vec::new();
   let graphics = if let Some(error) = info
@@ -1557,6 +1642,10 @@ fn format_diagnostics(
   let displays = monitors
     .into_iter()
     .map(|monitor| {
+      // Linux has no common source for HDR state, so its displays list none.
+      #[cfg(not(windows))]
+      let status = String::new();
+      #[cfg(windows)]
       let hdr = info
         .pointer("/graphics/outputs")
         .and_then(serde_json::Value::as_array)
@@ -1566,6 +1655,7 @@ fn format_diagnostics(
               && output.get("y").and_then(serde_json::Value::as_i64) == Some(i64::from(monitor.y))
           })
         });
+      #[cfg(windows)]
       let status = match hdr
         .and_then(|output| output.get("hdr"))
         .and_then(serde_json::Value::as_bool)
@@ -1587,6 +1677,9 @@ fn format_diagnostics(
         (monitor.dpi_scale * 100.0).round()
       );
       display_details.push((summary.clone(), status.clone()));
+      #[cfg(not(windows))]
+      return Ok::<_, String>(summary);
+      #[cfg(windows)]
       Ok::<_, String>(format!("{summary} · HDR: {status}"))
     })
     .collect::<Result<Vec<_>, _>>()?
@@ -1599,25 +1692,37 @@ fn format_diagnostics(
     .get("channel")
     .and_then(serde_json::Value::as_str)
     .ok_or("Channel diagnostics are missing")?;
-  let installation = if channel == "msix" {
-    "MSIX".to_owned()
-  } else {
-    crate::i18n::native_settings(language, "about_installation_installer")?
+  // An unpackaged Linux build reports no installation channel.
+  let installation = match channel {
+    "" => None,
+    "msix" => Some("MSIX".to_owned()),
+    "flatpak" => Some("Flatpak".to_owned()),
+    "package" => Some(crate::i18n::native_settings(
+      language,
+      "about_installation_package",
+    )?),
+    _ => Some(crate::i18n::native_settings(
+      language,
+      "about_installation_installer",
+    )?),
   };
   let mut copy = format!("Flinch {version}");
   for (label, value) in [
-    ("about_windows", windows.as_str()),
-    ("about_channel", installation.as_str()),
-    ("about_gpu", graphics.as_str()),
-    ("about_displays", displays.as_str()),
+    ("about_system", Some(system.as_str())),
+    ("about_channel", installation.as_deref()),
+    ("about_gpu", Some(graphics.as_str())),
+    ("about_displays", Some(displays.as_str())),
   ] {
+    let Some(value) = value else {
+      continue;
+    };
     copy.push_str(&format!(
       "\n{}: {value}",
       crate::i18n::native_settings(language, label)?
     ));
   }
   Ok(Diagnostics {
-    windows,
+    system,
     graphics,
     graphics_adapters,
     displays,
@@ -1773,7 +1878,7 @@ fn finish_diagnostics_result(generation: u64, result: Result<Diagnostics, String
     match result {
       Ok(info) => {
         let state = window.global::<SettingsState>();
-        state.set_windows_build(info.windows.into());
+        state.set_system(info.system.into());
         state.set_graphics(info.graphics.into());
         state.set_graphics_adapters(slint::ModelRc::new(slint::VecModel::from(
           info

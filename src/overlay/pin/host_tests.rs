@@ -153,12 +153,12 @@ fn a_pin_opens_zooms_fades_moves_and_closes_through_its_messages() {
   settle();
   assert!(!animating(later()));
   let pin = state(hwnd);
-  assert_eq!(pin.zoom, frame::ORIGINAL);
+  assert_eq!(pin.zoom, steps::ORIGINAL);
   assert_eq!(pin.placed.map(|p| (p.2, p.3)), Some(pin.window_for(1.0)));
 
   // The wheel zooms around the pointer and shows a label until it fades.
   wheel(hwnd, 1, 0, (232, 224));
-  assert_eq!(state(hwnd).zoom, frame::ORIGINAL + 1);
+  assert_eq!(state(hwnd).zoom, steps::ORIGINAL + 1);
   assert!(state(hwnd).label.is_some());
   fixture.send_host(WM_TIMER, FRAME_TIMER);
   settle();
@@ -169,7 +169,7 @@ fn a_pin_opens_zooms_fades_moves_and_closes_through_its_messages() {
 
   // Zooming out redraws the image smaller once it settles; zooming back in redraws it first.
   wheel(hwnd, -2, 0, (232, 224));
-  assert_eq!(state(hwnd).zoom, frame::ORIGINAL - 1);
+  assert_eq!(state(hwnd).zoom, steps::ORIGINAL - 1);
   settle();
   assert_eq!(
     state(hwnd).visuals.as_ref().map(Visuals::rendered),
@@ -211,7 +211,7 @@ fn a_pin_opens_zooms_fades_moves_and_closes_through_its_messages() {
   let pin = state(hwnd);
   assert_eq!(
     (pin.zoom, pin.opacity),
-    (frame::ORIGINAL, OPACITIES.len() - 1)
+    (steps::ORIGINAL, OPACITIES.len() - 1)
   );
 
   // Messages that only end a drag or keep the size change nothing.
@@ -229,7 +229,7 @@ fn a_pin_opens_zooms_fades_moves_and_closes_through_its_messages() {
   send(hwnd, WM_KEYDOWN, 0x1B, 0);
   assert!(state(hwnd).presence.closing());
   wheel(hwnd, 1, 0, (232, 224));
-  assert_eq!(state(hwnd).zoom, frame::ORIGINAL);
+  assert_eq!(state(hwnd).zoom, steps::ORIGINAL);
   command(hwnd, ORIGINAL_SIZE);
   settle();
   assert!(!alive(hwnd));

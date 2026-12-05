@@ -3,9 +3,22 @@
 //! Selection chrome is never exported.
 
 use anyhow::{Context, Result};
+#[cfg(windows)]
 use windows::Win32::Foundation::RECT;
+/// The same four fields as Win32 `RECT`, so the shared drawing geometry compiles on Linux.
+#[cfg(not(windows))]
+#[allow(non_camel_case_types, clippy::upper_case_acronyms)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RECT {
+  pub left: i32,
+  pub top: i32,
+  pub right: i32,
+  pub bottom: i32,
+}
+#[cfg(windows)]
 use windows::Win32::Graphics::Gdi::HDC;
 
+#[cfg(windows)]
 use crate::overlay::gdi::bitmap::ScreenshotBitmap;
 use crate::overlay::selection::Selection;
 
@@ -67,8 +80,14 @@ pub enum Label {
   Number(u16),
 }
 
+#[cfg(windows)]
 pub fn text_data(content: String, size: i32, wrap_width: i32) -> Result<TextData> {
   super::text::measure_text(content, size, wrap_width)
+}
+
+#[cfg(not(windows))]
+pub fn text_data(content: String, size: i32, wrap_width: i32) -> Result<TextData> {
+  super::skia_text::measure_text(content, size, wrap_width)
 }
 
 pub const MAX_POINTS: usize = 4096;
@@ -304,6 +323,97 @@ impl Annotation {
   }
 }
 
+/// The checks every renderer runs before painting a drawing.
+pub(crate) fn check_paintable(annotation: &Annotation) -> Result<()> {
+  use anyhow::ensure;
+  ensure!(
+    (1..=10).contains(&annotation.width)
+      || (annotation.tool == Tool::Highlighter
+        && (1..=MAX_HIGHLIGHTER_WIDTH).contains(&annotation.width)),
+    "Invalid annotation stroke width"
+  );
+  ensure!(
+    super::path::inverse(annotation.path_transform).is_some(),
+    "Invalid path transform"
+  );
+  ensure!(
+    annotation.label.is_some() || !matches!(annotation.tool, Tool::Text | Tool::Marker),
+    "Label annotation is missing its payload"
+  );
+  match &annotation.label {
+    Some(Label::Text(data)) => ensure!(
+      annotation.tool == Tool::Text && data.extent.0 > 0 && data.extent.1 > 0,
+      "Invalid text annotation"
+    ),
+    Some(Label::Number(number)) => ensure!(
+      annotation.tool == Tool::Marker && (1..=999).contains(number),
+      "Invalid numbered marker"
+    ),
+    None => {},
+  }
+  ensure!(
+    annotation.points.len() <= MAX_POINTS,
+    "Annotation point budget exceeded"
+  );
+  ensure!(
+    annotation.tool != Tool::Arrow
+      || annotation.curve_controls.is_empty() && (2..=3).contains(&annotation.points.len())
+      || super::arrow::Arrow::from_annotation(annotation).is_some(),
+    "Invalid arrow point count"
+  );
+  Ok(())
+}
+
+/// The drawings an export of `selection` paints: those whose paint bounds reach the crop.
+pub(crate) fn exported<'a>(
+  selection: &Selection,
+  annotations: &'a [Annotation],
+) -> Vec<&'a Annotation> {
+  let clip = RECT {
+    left: selection.x as i32,
+    top: selection.y as i32,
+    right: (selection.x + selection.width) as i32,
+    bottom: (selection.y + selection.height) as i32,
+  };
+  annotations
+    .iter()
+    .filter(|drawing| {
+      drawing.paint_bounds().is_some_and(|bounds| {
+        bounds.left < clip.right
+          && bounds.right > clip.left
+          && bounds.top < clip.bottom
+          && bounds.bottom > clip.top
+      })
+    })
+    .collect()
+}
+
+/// A numbered marker is a circle this wide with its number centered in it.
+pub(crate) const MARKER_RADIUS: f32 = 18.0;
+pub(crate) const MARKER_TEXT_SIZE: i32 = 16;
+/// The square the number is laid out in: the circle's diameter.
+pub(crate) const MARKER_BOX: i32 = 36;
+/// How far a text background reaches past the text on every side.
+pub(crate) const TEXT_BACKGROUND_PADDING: f32 = 4.0;
+/// Where the outline copies of outlined text are drawn, around the text.
+pub(crate) const TEXT_OUTLINE_OFFSETS: [(f32, f32); 8] = [
+  (-2.0, -2.0),
+  (0.0, -2.0),
+  (2.0, -2.0),
+  (-2.0, 0.0),
+  (2.0, 0.0),
+  (-2.0, 2.0),
+  (0.0, 2.0),
+  (2.0, 2.0),
+];
+
+/// The colour drawn around or behind a label in `color`: near-black on light colours, white on
+/// dark ones.
+pub(crate) fn label_contrast(color: [u8; 3]) -> [u8; 3] {
+  let light = 299 * color[0] as u32 + 587 * color[1] as u32 + 114 * color[2] as u32 > 145_000;
+  if light { [20, 20, 23] } else { [255; 3] }
+}
+
 pub struct AnnotatedSelection {
   pub selection: Selection,
   pub annotations: Vec<Annotation>,
@@ -312,6 +422,7 @@ pub struct AnnotatedSelection {
 }
 
 /// Preview and output share the antialiased renderer and screenshot-pixel geometry.
+#[cfg(windows)]
 pub fn draw_annotations<'a>(
   dc: HDC,
   annotations: impl Iterator<Item = &'a Annotation>,
@@ -320,27 +431,37 @@ pub fn draw_annotations<'a>(
 ) -> Result<()> {
   super::smooth::draw(dc, annotations, origin, clip)
 }
+/// Composite onto the existing crop with the Linux Skia renderer. Does not capture or read the
+/// desktop.
+#[cfg(not(windows))]
+pub fn composite(
+  mut rgba: Vec<u8>,
+  selection: &Selection,
+  annotations: &[Annotation],
+) -> Result<Vec<u8>> {
+  let drawings = exported(selection, annotations);
+  if drawings.is_empty() {
+    return Ok(rgba);
+  }
+  super::skia::draw(
+    &mut rgba,
+    (selection.width, selection.height),
+    &drawings,
+    (selection.x as i32, selection.y as i32),
+  )
+  .context("Failed to apply screenshot drawings")?;
+  Ok(rgba)
+}
+
 /// Composite onto the existing crop. Does not capture or read the desktop.
+#[cfg(windows)]
 pub fn composite(
   rgba: Vec<u8>,
   selection: &Selection,
   annotations: &[Annotation],
 ) -> Result<Vec<u8>> {
-  let clip = RECT {
-    left: selection.x as i32,
-    top: selection.y as i32,
-    right: (selection.x + selection.width) as i32,
-    bottom: (selection.y + selection.height) as i32,
-  };
-  let visible = |drawing: &&Annotation| {
-    drawing.paint_bounds().is_some_and(|bounds| {
-      bounds.left < clip.right
-        && bounds.right > clip.left
-        && bounds.top < clip.bottom
-        && bounds.bottom > clip.top
-    })
-  };
-  if !annotations.iter().any(|drawing| visible(&drawing)) {
+  let drawings = exported(selection, annotations);
+  if drawings.is_empty() {
     return Ok(rgba);
   }
   let started = crate::overlay::screenshot::performance::enabled().then(std::time::Instant::now);
@@ -349,7 +470,7 @@ pub fn composite(
     .context("Failed to prepare annotated screenshot")?;
   draw_annotations(
     bitmap.dc,
-    annotations.iter().filter(visible),
+    drawings.into_iter(),
     (selection.x as i32, selection.y as i32),
     RECT {
       left: 0,
@@ -375,6 +496,23 @@ pub fn composite(
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  /// The platform text layout (DirectWrite on Windows, parley on Linux).
+  #[test]
+  fn measurement_handles_fallback_scripts_wrapping_and_limits() {
+    for content in ["Café 日本語 🙂", "مرحبا بالعالم", "a\n\nb", "", "e\u{301}"] {
+      let data = text_data(content.into(), 24, 120).expect("text measurement");
+      assert!(data.extent.0 > 0 && data.extent.1 > 0);
+      let repeated = text_data(content.into(), 24, 120).expect("repeat measurement");
+      assert_eq!(data, repeated);
+    }
+    let narrow = text_data("unbrokenword".repeat(10), 24, 40).expect("emergency wrap");
+    let wide = text_data("unbrokenword".repeat(10), 24, 400).expect("wide wrap");
+    assert!(narrow.extent.1 > wide.extent.1);
+    assert!(text_data("x".repeat(2049), 24, 120).is_err());
+    assert!(text_data("x".into(), 65, 120).is_err());
+    assert!(text_data("x".into(), 24, 0).is_err());
+  }
 
   #[test]
   fn transformed_translation_keeps_hit_testing_and_curve_controls_aligned() {
@@ -418,6 +556,7 @@ mod tests {
     );
   }
 
+  #[cfg(windows)]
   #[test]
   fn text_readability_styles_match_export_and_stay_within_paint_bounds() {
     let source: Vec<u8> = (0..800 * 400)
@@ -679,7 +818,7 @@ mod tests {
   }
 }
 
-#[cfg(test)]
+#[cfg(all(test, windows))]
 mod label_tests {
   use super::*;
   #[test]

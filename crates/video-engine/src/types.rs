@@ -53,6 +53,7 @@ impl EngineError {
   pub fn protocol(reason: impl Into<String>) -> Self {
     Self::new(ErrorKind::Protocol, "protocol", reason)
   }
+  #[cfg(windows)]
   pub fn native(stage: &str, error: windows::core::Error) -> Self {
     use windows::Win32::{
       Graphics::Dxgi::{
@@ -269,6 +270,20 @@ impl SessionSpec {
   /// Whether the recording has an AAC track: system audio, a microphone or both.
   pub fn audio_track(&self) -> bool {
     self.audio || self.microphone
+  }
+  /// What the recording's audio track carries, as the source report names it.
+  pub fn audio_mode(&self) -> &'static str {
+    if !self.audio_track() {
+      "silent"
+    } else if self.capture == CaptureKind::Synthetic {
+      "synthetic"
+    } else if !self.audio {
+      "microphone"
+    } else if self.microphone {
+      "system+microphone"
+    } else {
+      "system"
+    }
   }
   pub fn validate(&self) -> Result<()> {
     if self

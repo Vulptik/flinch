@@ -4,6 +4,7 @@ import { Pages, SettingsState } from "pages.slint";
 import { Palette } from "std-widgets.slint";
 export { SettingsState } from "pages.slint";
 export { TextPanelWindow, TextPanelNotice } from "text-panel.slint";
+export { RecentCapturesWindow, RecentTile, RecentHeading } from "recent-captures.slint";
 export { TrayMenuWindow, TrayRecentWindow, TrayChoiceWindow, TrayMenuRow, TrayRecentRow } from "tray-menu.slint";
 export { Typography, Interaction, TemplateEditing, TokenInsertion, TemplateBlock } from "widgets.slint";
 // Use the installed Windows variable font with optical faces for small text and display titles.
@@ -12,6 +13,8 @@ export struct SearchResult { label: string, section: string, page: int, target: 
 
 component ConfirmationDialog inherits Rectangle {
     in property <bool> open;
+    // Matches the window's rounded corners where Flinch draws them (Linux).
+    in property <length> corner-radius: 0px;
     in property <string> heading;
     in property <string> detail;
     in property <string> cancel-label;
@@ -60,6 +63,7 @@ component ConfirmationDialog inherits Rectangle {
     }
     Rectangle {
         visible: root.open || root.dialog-progress > 0;
+        border-radius: root.corner-radius;
         opacity: root.dialog-progress;
         background: #00000080;
         TouchArea {}
@@ -122,11 +126,18 @@ export component SettingsWindow inherits Window {
     icon: @image-url("assets/logo.svg");
     out property <length> initial-width: 640px;
     out property <length> initial-height: 640px;
-    preferred-width: root.initial-width; preferred-height: root.initial-height;
-    min-width: root.initial-width; max-width: root.initial-width;
-    min-height: root.initial-height; max-height: root.initial-height;
+    // Linux on Wayland draws the window's own rounded corners and shadow: the window grows by this
+    // transparent margin on every side and the frame sits inside it. Windows rounds the corners
+    // itself and keeps it at zero.
+    in property <length> chrome-inset: 0px;
+    private property <length> chrome-radius: root.chrome-inset > 0 ? 12px : 8px;
+    private property <length> outer-width: root.initial-width + 2 * root.chrome-inset;
+    private property <length> outer-height: root.initial-height + 2 * root.chrome-inset;
+    preferred-width: root.outer-width; preferred-height: root.outer-height;
+    min-width: root.outer-width; max-width: root.outer-width;
+    min-height: root.outer-height; max-height: root.outer-height;
     no-frame: true; resize-border-width: 0px;
-    background: #1c1c1f;
+    background: root.chrome-inset > 0 ? transparent : #1c1c1f;
     default-font-family: Typography.text-family; default-font-size: 14px;
     in-out property <int> page <=> SettingsState.page;
     in-out property <bool> boot <=> SettingsState.boot;
@@ -178,7 +189,13 @@ export component SettingsWindow inherits Window {
     private property <length> search-popup-height: root.search-results.length == 0 ? 56px : min(7, root.search-results.length) * 44px + 8px;
 
     frame := Rectangle {
-        background: #1c1c1f; border-radius: 8px; border-width: 0px;
+        x: root.chrome-inset; y: root.chrome-inset;
+        width: root.initial-width; height: root.initial-height;
+        background: #1c1c1f; border-radius: root.chrome-radius; border-width: 0px;
+        clip: root.chrome-inset > 0;
+        drop-shadow-blur: root.chrome-inset > 0 ? 18px : 0px;
+        drop-shadow-offset-y: root.chrome-inset > 0 ? 4px : 0px;
+        drop-shadow-color: root.chrome-inset > 0 ? #00000080 : transparent;
         TouchArea {
             clicked => {
                 if root.search-expanded && root.query == "" { root.close-search(); }
@@ -314,22 +331,22 @@ export component SettingsWindow inherits Window {
         if root.search-expanded && !root.modal-open: Rectangle {
             // Dismissal surfaces surround the field and results without forwarding
             // the same click into a setting behind the dropdown.
-            TouchArea { width: search-box.absolute-position.x; clicked => { root.close-search(); } }
-            TouchArea { x: scroller.absolute-position.x + scroller.width - 8px; width: parent.width - self.x; clicked => { root.close-search(); } }
-            TouchArea { height: search-box.absolute-position.y; clicked => { root.close-search(); } }
-            TouchArea { y: search-box.absolute-position.y + search-box.height; height: 6px; clicked => { root.close-search(); } }
+            TouchArea { width: (search-box.absolute-position.x - frame.absolute-position.x); clicked => { root.close-search(); } }
+            TouchArea { x: (scroller.absolute-position.x - frame.absolute-position.x) + scroller.width - 8px; width: parent.width - self.x; clicked => { root.close-search(); } }
+            TouchArea { height: (search-box.absolute-position.y - frame.absolute-position.y); clicked => { root.close-search(); } }
+            TouchArea { y: (search-box.absolute-position.y - frame.absolute-position.y) + search-box.height; height: 6px; clicked => { root.close-search(); } }
             TouchArea {
-                y: search-box.absolute-position.y + search-box.height + (root.query == "" ? 0px : 6px + root.search-popup-height);
+                y: (search-box.absolute-position.y - frame.absolute-position.y) + search-box.height + (root.query == "" ? 0px : 6px + root.search-popup-height);
                 height: parent.height - self.y; clicked => { root.close-search(); }
             }
             TouchArea {
-                x: search-box.absolute-position.x + search-box.width; y: search-box.absolute-position.y;
+                x: (search-box.absolute-position.x - frame.absolute-position.x) + search-box.width; y: (search-box.absolute-position.y - frame.absolute-position.y);
                 width: parent.width - self.x; height: search-box.height;
                 clicked => { root.close-search(); }
             }
         }
         if root.search-expanded && root.query != "" && !root.modal-open: Rectangle {
-            x: search-box.absolute-position.x; y: search-box.absolute-position.y + search-box.height + 6px;
+            x: (search-box.absolute-position.x - frame.absolute-position.x); y: (search-box.absolute-position.y - frame.absolute-position.y) + search-box.height + 6px;
             width: scroller.width - 8px;
             height: root.search-popup-height;
             background: #242427; border-radius: 8px; border-width: 1px; border-color: #ffffff17;
@@ -355,8 +372,8 @@ export component SettingsWindow inherits Window {
         scroll-thumb := Rectangle {
             private property <length> drag-origin;
             private property <length> scroll-origin;
-            x: scroller.absolute-position.x + scroller.width - 5px;
-            y: scroller.absolute-position.y - scroller.content-y * (scroller.height - self.height) / max(1px, scroller.content-height - scroller.height);
+            x: (scroller.absolute-position.x - frame.absolute-position.x) + scroller.width - 5px;
+            y: (scroller.absolute-position.y - frame.absolute-position.y) - scroller.content-y * (scroller.height - self.height) / max(1px, scroller.content-height - scroller.height);
             width: 4px; height: max(24px, scroller.height * scroller.height / max(1px, scroller.content-height));
             border-radius: 2px; background: thumb.pressed ? #ffffff80 : thumb.has-hover ? #ffffff60 : #ffffff30;
             visible: scroller.content-height > scroller.height;
@@ -383,6 +400,8 @@ export component SettingsWindow inherits Window {
         }
     }
     reset-confirmation := ConfirmationDialog {
+        x: root.chrome-inset; y: root.chrome-inset; width: root.initial-width; height: root.initial-height;
+        corner-radius: root.chrome-inset > 0 ? root.chrome-radius : 0px;
         open: root.confirming-reset;
         heading: Copy.system_reset_confirmation; detail: Copy.system_reset_kept;
         cancel-label: Copy.system_reset_cancel; confirm-label: Copy.system_reset_confirm;
@@ -393,6 +412,8 @@ export component SettingsWindow inherits Window {
         }
     }
     ConfirmationDialog {
+        x: root.chrome-inset; y: root.chrome-inset; width: root.initial-width; height: root.initial-height;
+        corner-radius: root.chrome-inset > 0 ? root.chrome-radius : 0px;
         open: SettingsState.confirm-invalid-close;
         heading: Copy.native_close_invalid; detail: Copy.native_close_invalid_detail;
         cancel-label: Copy.native_keep_editing; confirm-label: Copy.native_discard_invalid;

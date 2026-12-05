@@ -1,5 +1,8 @@
+#[cfg(windows)]
 use super::backend::CaptureBackend;
+#[cfg(windows)]
 use super::dxgi_backend::DxgiCaptureBackend;
+#[cfg(windows)]
 use super::gdi_fallback::GdiMonitorBackend;
 use crate::monitors::MonitorInfo;
 
@@ -18,6 +21,7 @@ impl ProbeResult {
 }
 
 /// Probe each monitor for DXGI support. ~1-5ms per monitor.
+#[cfg(windows)]
 pub fn probe_monitors(monitors: &[MonitorInfo]) -> ProbeResult {
   let mut supported = Vec::new();
   let mut unsupported = Vec::new();
@@ -48,6 +52,7 @@ pub fn probe_monitors(monitors: &[MonitorInfo]) -> ProbeResult {
 /// slice is already at the terminal backend.
 ///
 /// This runs once at recording start — roughly 5–50 ms per monitor.
+#[cfg(windows)]
 pub fn probe_backend_for_monitor(monitor: &MonitorInfo) -> (Box<dyn CaptureBackend>, bool) {
   match DxgiCaptureBackend::probe(monitor) {
     Ok(()) => {
@@ -65,6 +70,15 @@ pub fn probe_backend_for_monitor(monitor: &MonitorInfo) -> (Box<dyn CaptureBacke
       );
       (Box::new(GdiMonitorBackend::new(monitor)), true)
     },
+  }
+}
+
+/// Linux has no capture backend yet, so no monitor can be captured and plans report that.
+#[cfg(not(windows))]
+pub fn probe_monitors(monitors: &[MonitorInfo]) -> ProbeResult {
+  ProbeResult {
+    supported: Vec::new(),
+    unsupported: monitors.to_vec(),
   }
 }
 

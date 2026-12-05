@@ -94,6 +94,10 @@ pub(crate) async fn copy_text_to_clipboard_with_retry(
 ) -> Result<(), String> {
   let app_clone = app.clone();
   tokio::task::spawn_blocking(move || {
+    #[cfg(not(target_os = "windows"))]
+    if wl_copy_fallback(&app_clone) {
+      return wl_copy("text/plain;charset=utf-8", text.as_bytes());
+    }
     let clipboard_state = app_clone
       .try_state::<ClipboardState>()
       .ok_or_else(|| "Clipboard is unavailable".to_owned())?;
@@ -169,6 +173,13 @@ pub(crate) async fn copy_rgba_and_file_to_clipboard_with_retry(
   let app_clone = app.clone();
 
   tokio::task::spawn_blocking(move || {
+    // Without arboard the saved file is the image: no encoding, and its own format.
+    #[cfg(not(target_os = "windows"))]
+    if wl_copy_fallback(&app_clone) {
+      let bytes = std::fs::read(&file_path)
+        .map_err(|error| format!("Cannot read {}: {error}", file_path.display()))?;
+      return wl_copy(image_mime(&file_path), &bytes);
+    }
     let clipboard_state = app_clone
       .try_state::<ClipboardState>()
       .ok_or_else(|| "Clipboard is unavailable".to_owned())?;
@@ -223,17 +234,21 @@ fn set_image_file_clipboard_contents(
     set_image_file_clipboard_contents_windows(width, height, rgba, file_path)
   }
 
+  // As on Windows, one copy holds both: the PNG for apps that paste images, and the saved
+  // file (`text/uri-list`) for file managers, uploads and chats.
   #[cfg(not(target_os = "windows"))]
   {
-    let _ = file_path;
     let image_data = arboard::ImageData {
       width,
       height,
       bytes: std::borrow::Cow::Borrowed(rgba),
     };
     clipboard
-      .set_image(image_data)
-      .map_err(|error| crate::commands::ipc_display_context("Failed to set clipboard image", error))
+      .set()
+      .image_and_file_list(image_data, &[file_path])
+      .map_err(|error| {
+        crate::commands::ipc_display_context("Failed to set clipboard image and file", error)
+      })
   }
 }
 
@@ -391,6 +406,37 @@ fn alloc_dib_handle(width: usize, height: usize, rgba: &[u8]) -> Result<HGLOBAL,
   }
 }
 
+/// Puts a saved capture on the clipboard as a file: its `file://` URI as `text/uri-list`, which
+/// file managers, browsers and chat apps paste as the file itself.
+#[cfg(not(target_os = "windows"))]
+pub(crate) async fn copy_file_to_clipboard_with_retry(
+  app: &AppHandle,
+  file_path: std::path::PathBuf,
+) -> Result<(), String> {
+  let app_clone = app.clone();
+  tokio::task::spawn_blocking(move || {
+    if wl_copy_fallback(&app_clone) {
+      let uri = crate::app::platform::file_uri(&file_path).map_err(|error| error.to_string())?;
+      return wl_copy("text/uri-list", format!("{uri}\r\n").as_bytes());
+    }
+    let clipboard_state = app_clone
+      .try_state::<ClipboardState>()
+      .ok_or_else(|| "Clipboard is unavailable".to_owned())?;
+    run_clipboard_retry("clipboard_file_copy", |_attempt_number| {
+      let mut clipboard =
+        clipboard_state.inner().0.lock().map_err(|e| {
+          crate::commands::ipc_display_context("Failed to acquire clipboard lock", e)
+        })?;
+      clipboard.set().file_list(&[&file_path]).map_err(|error| {
+        crate::commands::ipc_display_context("Failed to set clipboard file", error)
+      })
+    })?;
+    Ok(())
+  })
+  .await
+  .map_err(|e| crate::commands::ipc_context("Clipboard task panicked", e))?
+}
+
 /// Puts a saved capture on the clipboard as a file, as Explorer's Copy does: only its path, so any
 /// size is instant, ready to paste into chats, uploads and folders.
 #[cfg(target_os = "windows")]
@@ -420,7 +466,6 @@ pub(crate) async fn copy_file_to_clipboard_with_retry(
 
 /// A pinned screenshot: the image alone, since it has no file. Too large an image is refused,
 /// for the reasons `CLIPBOARD_IMAGE_LIMIT` gives.
-#[cfg(target_os = "windows")]
 pub(crate) async fn copy_rgba_to_clipboard_with_retry(
   app: &AppHandle,
   width: u32,
@@ -433,23 +478,62 @@ pub(crate) async fn copy_rgba_to_clipboard_with_retry(
     ));
   }
   let app_clone = app.clone();
-  tokio::task::spawn_blocking(move || {
-    let clipboard_state = app_clone
-      .try_state::<ClipboardState>()
-      .ok_or_else(|| "Clipboard is unavailable".to_owned())?;
-    run_clipboard_retry("clipboard_rgba_copy", |_attempt_number| {
-      // Held so arboard users on other threads never interleave with this native write.
-      let _clipboard_guard =
-        clipboard_state.inner().0.lock().map_err(|e| {
-          crate::commands::ipc_display_context("Failed to acquire clipboard lock", e)
-        })?;
-      let image = OwnedGlobal(alloc_dib_handle(width as usize, height as usize, &rgba)?);
-      publish_one(CF_DIB_FORMAT, image, &NativeClipboard)
-    })?;
-    Ok(())
-  })
-  .await
-  .map_err(|e| crate::commands::ipc_context("Clipboard task panicked", e))?
+  tokio::task::spawn_blocking(move || copy_rgba(&app_clone, width, height, &rgba))
+    .await
+    .map_err(|e| crate::commands::ipc_context("Clipboard task panicked", e))?
+}
+
+#[cfg(target_os = "windows")]
+fn copy_rgba(app: &AppHandle, width: u32, height: u32, rgba: &[u8]) -> Result<(), String> {
+  let clipboard_state = app
+    .try_state::<ClipboardState>()
+    .ok_or_else(|| "Clipboard is unavailable".to_owned())?;
+  run_clipboard_retry("clipboard_rgba_copy", |_attempt_number| {
+    // Held so arboard users on other threads never interleave with this native write.
+    let _clipboard_guard = clipboard_state
+      .inner()
+      .0
+      .lock()
+      .map_err(|e| crate::commands::ipc_display_context("Failed to acquire clipboard lock", e))?;
+    let image = OwnedGlobal(alloc_dib_handle(width as usize, height as usize, rgba)?);
+    publish_one(CF_DIB_FORMAT, image, &NativeClipboard)
+  })?;
+  Ok(())
+}
+
+/// Through arboard, or as a PNG through `wl-copy` when arboard found no clipboard.
+#[cfg(not(target_os = "windows"))]
+fn copy_rgba(app: &AppHandle, width: u32, height: u32, rgba: &[u8]) -> Result<(), String> {
+  if wl_copy_fallback(app) {
+    let mut png = Vec::new();
+    image::ImageEncoder::write_image(
+      image::codecs::png::PngEncoder::new(&mut png),
+      rgba,
+      width,
+      height,
+      image::ExtendedColorType::Rgba8,
+    )
+    .map_err(|error| format!("Cannot encode the image for the clipboard: {error}"))?;
+    return wl_copy("image/png", &png);
+  }
+  let clipboard_state = app
+    .try_state::<ClipboardState>()
+    .ok_or_else(|| "Clipboard is unavailable".to_owned())?;
+  run_clipboard_retry("clipboard_rgba_copy", |_attempt_number| {
+    let mut clipboard = clipboard_state
+      .inner()
+      .0
+      .lock()
+      .map_err(|e| crate::commands::ipc_display_context("Failed to acquire clipboard lock", e))?;
+    clipboard
+      .set_image(arboard::ImageData {
+        width: width as usize,
+        height: height as usize,
+        bytes: std::borrow::Cow::Borrowed(rgba),
+      })
+      .map_err(|error| crate::commands::ipc_display_context("Failed to set clipboard image", error))
+  })?;
+  Ok(())
 }
 
 #[cfg(target_os = "windows")]
@@ -526,8 +610,84 @@ fn alloc_hdrop_handle(file_path: &Path) -> Result<HGLOBAL, String> {
   }
 }
 
-#[cfg(test)]
+#[cfg(all(test, windows))]
 mod quiet_tests;
+
+/// Whether this copy goes through `wl-copy`: arboard found no clipboard when the app started.
+#[cfg(not(target_os = "windows"))]
+pub(crate) fn wl_copy_fallback(app: &AppHandle) -> bool {
+  app.try_state::<ClipboardState>().is_none() && app.wl_copy_fallback()
+}
+
+/// The clipboard when arboard has none: inside Flatpak on GNOME, which offers the sandbox neither
+/// the data-control protocol nor an X server. `wl-copy` (bundled in the Flatpak, as ApexShot's
+/// is) gets keyboard focus for a moment as GNOME requires, then serves `data` as `mime` from a
+/// background copy of itself until something else is copied.
+#[cfg(not(target_os = "windows"))]
+pub(crate) fn wl_copy(mime: &str, data: &[u8]) -> Result<(), String> {
+  use std::io::Write;
+  use std::process::{Command, Stdio};
+  let mut child = Command::new("wl-copy")
+    .args(["--type", mime])
+    .stdin(Stdio::piped())
+    // The background copy inherits these, so nothing here may wait for them to close.
+    .stdout(Stdio::null())
+    .stderr(Stdio::null())
+    .spawn()
+    .map_err(|error| format!("Clipboard is unavailable: cannot run wl-copy ({error})"))?;
+  let written = child
+    .stdin
+    .take()
+    .ok_or_else(|| "wl-copy has no input".to_owned())
+    .and_then(|mut input| {
+      input
+        .write_all(data)
+        .map_err(|error| format!("Cannot hand the copy to wl-copy: {error}"))
+    });
+  let deadline = std::time::Instant::now() + WL_COPY_TIMEOUT;
+  let status = loop {
+    match child.try_wait() {
+      Ok(Some(status)) => break status,
+      Ok(None) if std::time::Instant::now() < deadline => {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+      },
+      Ok(None) => {
+        if let Err(error) = child.kill() {
+          tracing::warn!(%error, "Cannot stop a stuck wl-copy");
+        }
+        let _ = child.wait();
+        return Err("wl-copy did not finish in time".to_owned());
+      },
+      Err(error) => return Err(format!("Cannot wait for wl-copy: {error}")),
+    }
+  };
+  written?;
+  if status.success() {
+    Ok(())
+  } else {
+    Err(format!("wl-copy failed ({status})"))
+  }
+}
+
+/// How long `wl-copy` has to take the copy and hand it to its background copy.
+#[cfg(not(target_os = "windows"))]
+const WL_COPY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// A saved image's clipboard type, from its extension.
+#[cfg(not(target_os = "windows"))]
+fn image_mime(path: &Path) -> &'static str {
+  match path
+    .extension()
+    .and_then(|extension| extension.to_str())
+    .map(str::to_ascii_lowercase)
+    .as_deref()
+  {
+    Some("jpg" | "jpeg") => "image/jpeg",
+    Some("webp") => "image/webp",
+    Some("gif") => "image/gif",
+    _ => "image/png",
+  }
+}
 
 #[cfg(test)]
 mod tests {

@@ -3,18 +3,18 @@
 
 use super::placement;
 use crate::app::context::AppHandle;
-use flinch_settings::slint::{
-  self, ComponentHandle,
-  winit_030::{
-    WinitWindowAccessor,
-    winit::raw_window_handle::{HasWindowHandle, RawWindowHandle},
-  },
+#[cfg(windows)]
+use flinch_settings::slint::winit_030::{
+  WinitWindowAccessor,
+  winit::raw_window_handle::{HasWindowHandle, RawWindowHandle},
 };
+use flinch_settings::slint::{self, ComponentHandle};
 use flinch_settings::ui::{TextPanelNotice, TextPanelWindow};
 use std::cell::RefCell;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
+#[cfg(windows)]
 use windows::Win32::{
   Foundation::HWND,
   System::Threading::{AttachThreadInput, GetCurrentThreadId},
@@ -147,9 +147,14 @@ fn show(app: &AppHandle, job: u64, cancel: Arc<AtomicBool>) -> Result<(), String
   Ok(())
 }
 
+/// Wayland lets the compositor decide which window comes forward; there is nothing to raise.
+#[cfg(not(windows))]
+fn bring_to_front(_window: &TextPanelWindow) {}
+
 /// The overlay that had the foreground is gone by now, so Windows may refuse a
 /// plain activation. The native window can also still be pending on first show;
 /// `finish` raises the panel again once the result is ready.
+#[cfg(windows)]
 fn bring_to_front(window: &TextPanelWindow) {
   let handle = window
     .window()
@@ -165,6 +170,7 @@ fn bring_to_front(window: &TextPanelWindow) {
 
 /// A brief topmost pass settles the z-order even if activation is refused, and
 /// leaves the panel free to go behind the app the user pastes into.
+#[cfg(windows)]
 fn raise(hwnd: HWND) -> windows::core::Result<()> {
   let flags = SWP_NOMOVE | SWP_NOSIZE;
   // SAFETY: the HWND belongs to the live panel on this owner thread. Input

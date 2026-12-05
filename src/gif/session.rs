@@ -52,12 +52,14 @@ mod tests {
   use super::*;
 
   #[test]
+  #[cfg_attr(not(windows), ignore = "Windows path fixture")]
   fn build_gif_output_path_uses_gif_extension() {
     let path = build_gif_output_path(Path::new(r"C:\captures"), "%TYPE%_%APP%", Some("Code"));
     assert_eq!(path, PathBuf::from(r"C:\captures\gif_Code.gif"));
   }
 
   #[test]
+  #[cfg_attr(not(windows), ignore = "Windows path fixture")]
   fn build_intermediate_output_path_uses_mp4_sidecar() {
     let path = build_intermediate_output_path(Path::new(r"C:\captures\clip.gif"));
 

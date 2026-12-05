@@ -1,5 +1,6 @@
 //! Toolbar state, error notices, animation and chrome rendering.
 
+use super::EditorModel;
 use super::layout::{
   Metrics, appearance_cell, avoid_text_region, color_cell, contains, error_badge_rect,
   error_tooltip_rect, font_cell, inset, invalidate_region, layout_popover_at, layout_toolbar,
@@ -7,8 +8,8 @@ use super::layout::{
   toolbar_grip_highlight, toolbar_index, toolbar_metrics, width_row,
 };
 use super::{
-  ACTIONS, AnnotationEditor, BUTTONS, COLORS, DrawingLimit, ERROR_TOOLTIP_HEIGHT,
-  ERROR_TOOLTIP_WIDTH, FONT_SIZES, TOOLBAR_VERTICAL_PAD, TOOLS,
+  ACTIONS, AnnotationEditor, BUTTONS, COLORS, ERROR_TOOLTIP_HEIGHT, ERROR_TOOLTIP_WIDTH,
+  FONT_SIZES, TOOLBAR_VERTICAL_PAD,
 };
 use crate::overlay::chrome::Icon;
 use crate::overlay::screenshot::cache;
@@ -39,7 +40,7 @@ pub(super) fn toolbar_icon(index: i32, selected: bool) -> Option<Icon> {
   };
   Some(if selected { filled } else { rest })
 }
-use crate::screenshot::annotations::{TextAppearance, Tool};
+use crate::screenshot::annotations::TextAppearance;
 use anyhow::{Context, Result};
 use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::Graphics::Gdi::{HDC, HFONT};
@@ -47,31 +48,31 @@ use windows::Win32::Graphics::Gdi::{HDC, HFONT};
 impl AnnotationEditor {
   pub(super) fn hover_changed(&mut self, controller: &SelectionControllerState) -> bool {
     let key = self.current_hover_key(controller);
-    if key == self.hover_key {
+    if key == self.model.hover_key {
       return false;
     }
-    self.hover_key = key;
+    self.model.hover_key = key;
     true
   }
 
   pub fn animation_active(&self) -> bool {
-    self.motion.active() || self.error_frame_pending || self.button_tip.active()
+    self.motion.active() || self.model.error_frame_pending || self.button_tip.active()
   }
 
   pub fn tick_animation(&mut self, controller: &SelectionControllerState, hwnd: HWND) {
     let due = self.motion.active()
-      || self.error_frame_pending
+      || self.model.error_frame_pending
       || self.button_tip.repaint_due(std::time::Instant::now());
-    if due && let Some(rect) = Self::confirmed(controller) {
+    if due && let Some(rect) = EditorModel::confirmed(controller) {
       invalidate_region(hwnd, self.chrome_region(controller, rect));
     }
   }
 
   pub(super) fn update_motion(&mut self, controller: &SelectionControllerState) {
-    let popup = if self.color_open {
+    let popup = if self.model.color_open {
       1
-    } else if self.width_open {
-      if self.text_style_open { 3 } else { 2 }
+    } else if self.model.width_open {
+      if self.model.text_style_open { 3 } else { 2 }
     } else {
       0
     };
@@ -90,32 +91,29 @@ impl AnnotationEditor {
     controller: &SelectionControllerState,
     now: std::time::Instant,
   ) {
-    let show_error = controller.interaction.is_confirmed_idle()
-      && !self.color_open
-      && !self.width_open
-      && self.toolbar_error().is_some_and(|(_, button)| {
-        self.error_details_pinned || self.current_hover_key(controller) == Some(button)
-      });
+    let show_error = self
+      .model
+      .error_details_shown(controller, self.current_hover_key(controller));
     self
       .error_fade
       .target(u8::from(show_error) as f32, now, self.motion.enabled());
-    self.error_frame_pending = self.motion.enabled() && self.error_fade.active(now);
+    self.model.error_frame_pending = self.motion.enabled() && self.error_fade.active(now);
   }
 
   pub(super) fn current_hover_key(&self, controller: &SelectionControllerState) -> Option<i32> {
-    let rect = Self::confirmed(controller)?;
+    let rect = EditorModel::confirmed(controller)?;
     let pos = controller.cursor_pos;
     let m = self.metrics(controller, rect);
-    if self.color_open {
+    if self.model.color_open {
       let panel = self.picker_rect(controller, rect);
       if let Some(index) = (0..12).find(|i| contains(color_cell(panel, *i, m), pos)) {
         return Some(20 + index);
       }
     }
-    if self.width_open {
+    if self.model.width_open {
       let panel = self.picker_rect(controller, rect);
       if self.font_mode() {
-        if self.text_style_open {
+        if self.model.text_style_open {
           if let Some(index) = (0..3).find(|index| contains(appearance_cell(panel, *index, m), pos))
           {
             return Some(46 + index);
@@ -135,7 +133,7 @@ impl AnnotationEditor {
       }
     }
     if self.text_resize_hit(pos)
-      && self.group_selection.len() < 2
+      && self.model.group_selection.len() < 2
       && matches!(hit_test(&rect, pos), HitResult::Inside)
       && !self.toolbar_cursor(controller)
     {
@@ -146,6 +144,7 @@ impl AnnotationEditor {
       Some(60)
     } else {
       self
+        .model
         .toolbar_error()
         .and_then(|(_, button)| {
           contains(error_badge_rect(toolbar, button, m), pos).then_some(button)
@@ -160,27 +159,11 @@ impl AnnotationEditor {
     hover
       .and_then(|key| usize::try_from(key - 40).ok())
       .and_then(|index| FONT_SIZES.get(index).copied())
-      .unwrap_or(self.text_size)
-  }
-
-  /// The thickness in capture pixels that a chosen width paints with the current tool.
-  pub(super) fn painted_width(&self, width: i32) -> i32 {
-    if self.highlighter_mode() {
-      width.saturating_mul(crate::screenshot::annotations::HIGHLIGHTER_SCALE)
-    } else {
-      width
-    }
+      .unwrap_or(self.model.text_size)
   }
 
   pub(super) fn font_mode(&self) -> bool {
-    self.text_edit.is_some()
-      || self.tool == Tool::Text
-      || self.selected.is_some_and(|id| {
-        self
-          .annotations
-          .iter()
-          .any(|a| a.id == id && a.tool == Tool::Text)
-      })
+    self.model.font_mode(self.text_edit.is_some())
   }
 
   pub(super) fn metrics(&self, controller: &SelectionControllerState, rect: Rect) -> Metrics {
@@ -189,16 +172,12 @@ impl AnnotationEditor {
 
   /// The toolbar button owning the open (or next) popover: color (7) or size/style (11).
   fn picker_button(&self) -> i32 {
-    if self.color_open { 7 } else { 11 }
+    if self.model.color_open { 7 } else { 11 }
   }
 
   /// Design size at 100% of the popover `button` opens in the current mode.
   fn picker_size(&self, button: i32) -> (i32, i32) {
-    if button == 11 && self.font_mode() {
-      (192, if self.text_style_open { 128 } else { 200 })
-    } else {
-      (176, 128)
-    }
+    self.model.picker_size(button, self.text_edit.is_some())
   }
 
   /// The popover a picker button opens, before avoiding a native text field.
@@ -236,73 +215,6 @@ impl AnnotationEditor {
       .unwrap_or(preferred)
   }
 
-  pub(super) fn active_tool_button(&self) -> i32 {
-    if self.object_mode {
-      12
-    } else {
-      match self.tool {
-        Tool::Text => 13,
-        Tool::Marker => 14,
-        Tool::Highlighter => 8,
-        Tool::Blur => 16,
-        _ => TOOLS
-          .iter()
-          .position(|tool| *tool == self.tool)
-          .map_or(0, |i| i as i32),
-      }
-    }
-  }
-
-  pub(super) fn clear_toolbar_error(&mut self) {
-    self.text_error = false;
-    self.render_failed = false;
-    self.limited = None;
-    self.redact_notice = None;
-    self.error_button = None;
-    self.error_details_pinned = false;
-  }
-
-  pub(super) fn report_render_failure(&mut self) {
-    self.render_failed = true;
-    self.error_button = Some(self.active_tool_button());
-  }
-
-  pub(super) fn toolbar_error(&self) -> Option<(&'static str, i32)> {
-    if self.text_error {
-      Some(("annotation_error_text", 13))
-    } else if self.render_failed {
-      let button = self
-        .error_button
-        .unwrap_or_else(|| self.active_tool_button());
-      Some((
-        match button {
-          5 => "annotation_error_undo",
-          6 => "annotation_error_redo",
-          _ => "annotation_error_render",
-        },
-        button,
-      ))
-    } else if let Some(key) = self.redact_notice {
-      Some((key, 11))
-    } else if let Some(limit) = self.limited {
-      Some((
-        match limit {
-          DrawingLimit::Drawings => "annotation_error_drawings",
-          DrawingLimit::Stroke => "annotation_error_stroke",
-          DrawingLimit::Marker => "annotation_error_marker",
-          DrawingLimit::Identifier => "annotation_error_identifier",
-        },
-        match limit {
-          DrawingLimit::Stroke => self.active_tool_button(),
-          DrawingLimit::Marker => 14,
-          _ => self.active_tool_button(),
-        },
-      ))
-    } else {
-      None
-    }
-  }
-
   /// The toolbar's area while a confirmed crop shows it.
   pub(crate) fn crop_toolbar_rect(&self, controller: &SelectionControllerState) -> Option<RECT> {
     match controller.interaction {
@@ -312,7 +224,7 @@ impl AnnotationEditor {
   }
 
   pub(crate) fn report_magnifier_failure(&mut self) {
-    self.report_render_failure();
+    self.model.report_render_failure();
   }
 
   pub(super) fn toolbar_rect(&self, controller: &SelectionControllerState, rect: Rect) -> RECT {
@@ -321,7 +233,7 @@ impl AnnotationEditor {
       toolbar_bounds(controller, rect, &self.monitors),
       self.metrics(controller, rect),
     );
-    if let Some((left, top)) = self.toolbar_position {
+    if let Some((left, top)) = self.model.toolbar_position {
       let bounds = toolbar_bounds(controller, rect, &self.monitors);
       let width = preferred.right - preferred.left;
       let height = preferred.bottom - preferred.top;
@@ -368,24 +280,6 @@ impl AnnotationEditor {
     )
   }
 
-  fn toolbar_disabled(&self, index: i32) -> bool {
-    (index == 5 && !self.history.can_undo())
-      || (self.group_selection.len() > 1 && matches!(index, 7 | 11))
-      || (index == 6 && !self.history.can_redo())
-      || (index == 11 && self.marker_mode() && !self.blur_mode())
-      || (index == 7 && self.blur_mode())
-  }
-
-  fn toolbar_selected(&self, index: i32) -> bool {
-    let drawing = !self.object_mode;
-    (index < 5 && drawing && self.tool == TOOLS[index as usize])
-      || (index == 12 && self.object_mode)
-      || (index == 8 && drawing && self.tool == Tool::Highlighter)
-      || (index == 13 && self.tool == Tool::Text)
-      || (index == 14 && self.tool == Tool::Marker)
-      || (index == 16 && drawing && self.tool == Tool::Blur)
-  }
-
   pub(super) fn draw_toolbar(
     &mut self,
     controller: &SelectionControllerState,
@@ -398,8 +292,8 @@ impl AnnotationEditor {
     let font_mode = self.font_mode();
     let mut scene = crate::overlay::chrome::Scene::scaled(m.scale)?;
     let now = std::time::Instant::now();
-    self.hover_key = self.current_hover_key(controller);
-    let pressed_key = self.hover_key.filter(|_| self.toolbar_press);
+    self.model.hover_key = self.current_hover_key(controller);
+    let pressed_key = self.model.hover_key.filter(|_| self.model.toolbar_press);
     scene.shadow(toolbar, m.radius(crate::overlay::chrome::PANEL_RADIUS));
     scene.panel(toolbar)?;
     let grip = toolbar_grip_highlight(toolbar, m);
@@ -436,13 +330,13 @@ impl AnnotationEditor {
     ));
     for index in ACTIONS {
       let cell = toolbar_button(toolbar, index, m);
-      let selected = self.toolbar_selected(index);
-      let disabled = self.toolbar_disabled(index);
+      let selected = self.model.toolbar_selected(index);
+      let disabled = self.model.toolbar_disabled(index);
       let pressed = !disabled && pressed_key == Some(index);
       // A picker button stays lit while its popover is open, and Redact All Text while it waits.
-      let open = (index == 7 && self.color_open)
-        || (index == 11 && self.width_open)
-        || (index == 11 && self.blur_mode() && self.redaction.busy());
+      let open = (index == 7 && self.model.color_open)
+        || (index == 11 && self.model.width_open)
+        || (index == 11 && self.model.blur_mode() && self.redaction.busy());
       let hover_alpha = if disabled {
         0
       } else {
@@ -468,7 +362,7 @@ impl AnnotationEditor {
         }
       }
       if index == 7 {
-        let alpha = if self.blur_mode() { 80 } else { 255 };
+        let alpha = if self.model.blur_mode() { 80 } else { 255 };
         let ring = inset(cell, m.px(7));
         let swatch = inset(cell, m.px(9));
         scene.rounded(
@@ -480,7 +374,7 @@ impl AnnotationEditor {
         scene.rounded(
           swatch,
           (swatch.right - swatch.left) as f32 / 2.0,
-          COLORS[self.color],
+          COLORS[self.model.color],
           alpha,
         )?;
       } else {
@@ -491,17 +385,17 @@ impl AnnotationEditor {
         } else {
           theme::TEXT
         };
-        if index == 11 && self.blur_mode() {
+        if index == 11 && self.model.blur_mode() {
           scene.icon(cell, Icon::RedactText, color)?;
         } else if index == 11 {
           scene.text(
             cell,
-            &if self.marker_mode() {
+            &if self.model.marker_mode() {
               "—".into()
             } else if font_mode {
-              self.text_size.to_string()
+              self.model.text_size.to_string()
             } else {
-              self.painted_width(self.width).to_string()
+              self.model.painted_width(self.model.width).to_string()
             },
             color,
           )?;
@@ -510,7 +404,7 @@ impl AnnotationEditor {
           scene.icon(cell, icon, color)?;
         }
       }
-      if index == 7 || (index == 11 && !self.blur_mode()) {
+      if index == 7 || (index == 11 && !self.model.blur_mode()) {
         // A corner caret marks buttons that open a popover and points to where it opens.
         let opens_up = self.popover_opens_up(controller, rect, index);
         let (x, y) = (cell.right - m.px(6), cell.bottom - m.px(6));
@@ -557,25 +451,25 @@ impl AnnotationEditor {
         theme::TEXT
       }
     };
-    if self.color_open || self.width_open {
+    if self.model.color_open || self.model.width_open {
       let panel = self.picker_rect(controller, rect);
       let panel_radius = m.radius(crate::overlay::chrome::PANEL_RADIUS);
       scene.shadow(panel, panel_radius);
       scene.rounded(panel, panel_radius, theme::OUTLINE, 255)?;
       scene.rounded(inset(panel, 1), panel_radius - 1.0, theme::SURFACE, 255)?;
     }
-    if self.color_open {
+    if self.model.color_open {
       let panel = self.picker_rect(controller, rect);
       let swatch_inset = m.px(3);
       for index in 0..12 {
         let cell = color_cell(panel, index, m);
         let alpha = self.motion.hover_alpha(20 + index as usize, now);
-        if self.color == index as usize || alpha > 0 {
+        if self.model.color == index as usize || alpha > 0 {
           scene.rounded(
             cell,
             (cell.right - cell.left) as f32 / 2.0,
             theme::TEXT,
-            if self.color == index as usize {
+            if self.model.color == index as usize {
               255
             } else {
               alpha
@@ -590,10 +484,10 @@ impl AnnotationEditor {
         )?;
       }
     }
-    if self.width_open {
+    if self.model.width_open {
       let panel = self.picker_rect(controller, rect);
       if font_mode {
-        if self.text_style_open {
+        if self.model.text_style_open {
           for (index, appearance) in [
             TextAppearance::Plain,
             TextAppearance::Outline,
@@ -603,7 +497,7 @@ impl AnnotationEditor {
           .enumerate()
           {
             let cell = appearance_cell(panel, index as i32, m);
-            let selected = self.text_appearance == appearance;
+            let selected = self.model.text_appearance == appearance;
             let alpha = self.motion.hover_alpha(46 + index, now);
             if selected || alpha > 0 {
               scene.rounded(
@@ -624,11 +518,11 @@ impl AnnotationEditor {
               top: panel.top + pad,
               bottom: panel.top + m.px(88),
             },
-            self.font_sample_size(self.hover_key),
+            self.font_sample_size(self.model.hover_key),
           )?;
           for (index, size) in FONT_SIZES.into_iter().enumerate() {
             let cell = font_cell(panel, index as i32, m);
-            let selected = self.text_size == size;
+            let selected = self.model.text_size == size;
             let alpha = self.motion.hover_alpha(40 + index, now);
             if selected || alpha > 0 {
               scene.rounded(
@@ -650,7 +544,7 @@ impl AnnotationEditor {
       } else {
         for (index, width) in [3, 6, 10].into_iter().enumerate() {
           let row = width_row(panel, index as i32, m);
-          let selected = self.width == width;
+          let selected = self.model.width == width;
           let alpha = self.motion.hover_alpha(16 + index, now);
           if selected || alpha > 0 {
             scene.rounded(
@@ -663,7 +557,7 @@ impl AnnotationEditor {
           let ink = option_ink(selected);
           // Samples show actual capture-pixel sizes, so only their placement scales.
           let center = (row.top + row.bottom) / 2;
-          let painted = self.painted_width(width);
+          let painted = self.model.painted_width(width);
           scene.fill(
             RECT {
               left: row.left + m.px(12),
@@ -678,7 +572,7 @@ impl AnnotationEditor {
               left: row.left + m.px(55),
               ..row
             },
-            if self.highlighter_mode() {
+            if self.model.highlighter_mode() {
               strings.highlighter_width_options[index]
             } else {
               strings.width_options[index]
@@ -688,7 +582,7 @@ impl AnnotationEditor {
         }
       }
     }
-    if let Some((_, button)) = self.toolbar_error() {
+    if let Some((_, button)) = self.model.toolbar_error() {
       let badge = error_badge_rect(toolbar, button, m);
       toolbar_scene.rounded(badge, m.badge as f32 / 2.0, theme::SURFACE, 255)?;
       let ring = m.px(2);
@@ -711,7 +605,7 @@ impl AnnotationEditor {
     }
     let paint = Self::elevated_bounds(
       controller,
-      self.toolbar_error().map_or(toolbar, |(_, button)| {
+      self.model.toolbar_error().map_or(toolbar, |(_, button)| {
         cache::union(toolbar, error_badge_rect(toolbar, button, m))
       }),
       m,
@@ -727,7 +621,7 @@ impl AnnotationEditor {
       self.motion.toolbar_alpha(now),
       toolbar_offset,
     )?;
-    if self.color_open || self.width_open {
+    if self.model.color_open || self.model.width_open {
       let panel = self.picker_rect(controller, rect);
       let paint = self.picker_region(controller, rect);
       let offset = self.motion.popup_offset(now);
@@ -745,7 +639,7 @@ impl AnnotationEditor {
         offset,
       )?;
     }
-    if let Some((key, button)) = self.toolbar_error() {
+    if let Some((key, button)) = self.model.toolbar_error() {
       let alpha = (self.error_fade.value(now) * 255.0).round() as u8;
       if alpha > 0 {
         let message = crate::i18n::native_settings(&self.lang, key).map_err(anyhow::Error::msg)?;

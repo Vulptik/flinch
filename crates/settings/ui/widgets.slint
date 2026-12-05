@@ -223,7 +223,7 @@ export component ToggleRow inherits Rectangle {
     animate background { duration: Interaction.motion-enabled ? 140ms : 0ms; }
     animate border-color { duration: Interaction.motion-enabled ? 140ms : 0ms; }
     HorizontalLayout {
-        height: 48px;
+        y: 0px; height: 48px;
         padding-left: 16px; padding-right: 16px; spacing: 16px;
         FieldLabel { label: root.label; weight: 600; }
         switch-control := AccentSwitch { enabled: root.enabled; y: 12px; label: root.label; checked <=> root.checked; edited => { root.edited(); } }
@@ -256,6 +256,8 @@ export component LevelRow inherits Rectangle {
 
 export component SelectField inherits Rectangle {
     callback edited;
+    in property <bool> enabled: true;
+    opacity: root.enabled ? 1 : 0.45;
     in property <[string]> options;
     in property <string> label;
     in-out property <int> current-index: 0;
@@ -275,7 +277,7 @@ export component SelectField inherits Rectangle {
         stroke: #888892; stroke-width: 1.5px;
     }
     trigger := ClickSurface {
-        enabled: Interaction.editable;
+        enabled: Interaction.editable && root.enabled;
         background: transparent; border-radius: 8px;
         accessible-label: root.label;
         activated => { root.active-index = root.current-index; menu.show(); }
@@ -329,6 +331,9 @@ export component SelectRow inherits Rectangle {
     in property <[string]> options;
     in property <length> control-width: 180px;
     in-out property <int> current-index: 0;
+    in property <bool> enabled: true;
+    // Says why the row is disabled, under its label.
+    in property <string> note;
     height: 54px + error-message.height;
     border-radius: 8px;
     border-width: Interaction.highlight == label ? 1px : 0px;
@@ -338,8 +343,13 @@ export component SelectRow inherits Rectangle {
     HorizontalLayout {
         height: 54px;
         padding-left: 16px; padding-right: 16px; spacing: 16px;
-        FieldLabel { label: root.label; weight: 600; }
-        select-control := SelectField { y: 10px; width: min(root.control-width, (root.width - 32px) * 0.45); label: root.label; options: root.options; current-index <=> root.current-index; edited => { root.edited(); } }
+        if root.note == "": FieldLabel { label: root.label; weight: 600; }
+        if root.note != "": VerticalLayout {
+            alignment: center; spacing: 2px; min-width: 0px; horizontal-stretch: 1;
+            FieldLabel { label: root.label; weight: 600; height: 18px; }
+            Text { text: root.note; color: #888892; font-size: 12px; overflow: elide; }
+        }
+        select-control := SelectField { enabled: root.enabled; y: 10px; width: min(root.control-width, (root.width - 32px) * 0.45); label: root.label; options: root.options; current-index <=> root.current-index; edited => { root.edited(); } }
     }
     error-message := InlineError { y: 54px; width: parent.width; message: root.error; }
 }
@@ -509,6 +519,7 @@ export component ShortcutRow inherits Rectangle {
     reveal := Timer { interval: 220ms; triggered => { self.running = false; if Interaction.highlight != "" && Interaction.allow-search-focus && Interaction.highlight == root.label { capture-field.focus(); Interaction.target-y = root.absolute-position.y; Interaction.target-generation += 1; } } }
     in property <string> error;
     in property <bool> conflicted;
+    in property <bool> unconfirmed;
     in property <string> label;
     in property <bool> capturing;
     callback capture-request;
@@ -516,14 +527,14 @@ export component ShortcutRow inherits Rectangle {
     height: 58px + error-message.height;
     min-width: 0px; preferred-width: 0px; max-width: 65535px;
     HorizontalLayout {
-        height: 58px;
+        y: 0px; height: 58px;
         padding-left: 16px; padding-right: 16px; spacing: 12px;
         FieldLabel { label: root.label; }
         capture-field := ClickSurface {
             enabled: (Interaction.editable && Interaction.hotkeys-editable) || root.capturing;
             y: 9px; width: min(200px, root.width * 0.50); height: 40px; border-radius: 8px;
             border-width: 1px;
-            border-color: root.capturing ? #e5484d : root.conflicted ? ErrorStyle.border : self.hovered ? #ffffff38 : #ffffff1c;
+            border-color: root.capturing ? #e5484d : root.conflicted || root.unconfirmed ? ErrorStyle.border : self.hovered ? #ffffff38 : #ffffff1c;
             background: root.capturing ? #291d20 : self.pressed ? #ffffff18 : self.hovered ? #ffffff12 : #1b1b1f;
             accessible-label: root.capturing ? root.label + ": " + Copy.shortcut_press : root.label;
             activated => { root.capture-request(); }
@@ -553,5 +564,5 @@ export component ShortcutRow inherits Rectangle {
             }
         }
     }
-    error-message := InlineError { y: 58px; width: parent.width; message: root.error != "" ? root.error : root.conflicted ? Copy.shortcut_conflict : ""; }
+    error-message := InlineError { y: 58px; width: parent.width; message: root.error != "" ? root.error : root.conflicted ? Copy.shortcut_conflict : root.unconfirmed ? Copy.shortcut_unconfirmed : ""; }
 }

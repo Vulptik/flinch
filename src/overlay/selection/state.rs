@@ -6,7 +6,6 @@ pub const MIN_SELECTION_SIZE: f64 = 10.0;
 /// (`Region::MIN_SIZE`, measured with `cargo xtask test:video:smallest`).
 pub const RECORDING_MIN_SELECTION_SIZE: f64 = flinch_video_engine::types::Region::MIN_SIZE as f64;
 /// Edge margin in pixels (clamp, do not reject). Reserved for future use.
-#[allow(dead_code)]
 pub const EDGE_MARGIN: f64 = 5.0;
 /// Resize handle size in pixels
 pub const HANDLE_SIZE: f64 = 8.0;
@@ -113,7 +112,6 @@ pub enum SelectionInteraction {
   Confirmed {
     rect: Rect,
     /// Whether this came from window snap (vs free-draw)
-    #[allow(dead_code)]
     from_snap: bool,
     moving: Option<(f64, f64)>,
     resizing: Option<(Handle, Rect)>,
@@ -215,9 +213,7 @@ pub struct RenderParams {
 pub enum OverlayState {
   Idle,
   Drawing {
-    #[allow(dead_code)]
     start: (f64, f64),
-    #[allow(dead_code)]
     current: (f64, f64),
   },
   OnHold {

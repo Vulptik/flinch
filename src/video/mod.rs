@@ -5,6 +5,9 @@ pub mod config;
 pub mod controller;
 pub mod native;
 pub mod recovery;
+#[cfg(not(windows))]
+#[path = "screencast_linux.rs"]
+pub(crate) mod screencast;
 
 /// Re-export common types for convenience
 pub type Result<T> = std::result::Result<T, VideoError>;

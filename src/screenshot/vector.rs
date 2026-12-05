@@ -12,6 +12,7 @@ use windows::Win32::Graphics::Gdi::{
 use windows_numerics::{Matrix3x2, Vector2};
 
 use super::annotations::{Annotation, Label, TextAppearance, Tool};
+use super::ink::{Ink, center_line, ink_for, luma, multiply_rows};
 use crate::overlay::gdi::layered::LayeredBitmap;
 
 const TILE: i32 = 512;
@@ -79,20 +80,14 @@ impl Renderer {
 
   fn label_layout(&mut self, annotation: &Annotation) -> Result<Option<IDWriteTextLayout>> {
     let (content, size, width, centered) = match &annotation.label {
-      Some(Label::Text(data)) => {
-        ensure!(
-          annotation.tool == Tool::Text && data.extent.0 > 0 && data.extent.1 > 0,
-          "Invalid text annotation"
-        );
-        (data.content.clone(), data.size, data.wrap_width, false)
-      },
-      Some(Label::Number(number)) => {
-        ensure!(
-          annotation.tool == Tool::Marker && (1..=999).contains(number),
-          "Invalid numbered marker"
-        );
-        (number.to_string(), 16, 36, true)
-      },
+      // `check_paintable` has validated the payload against the tool.
+      Some(Label::Text(data)) => (data.content.clone(), data.size, data.wrap_width, false),
+      Some(Label::Number(number)) => (
+        number.to_string(),
+        super::annotations::MARKER_TEXT_SIZE,
+        super::annotations::MARKER_BOX,
+        true,
+      ),
       None => return Ok(None),
     };
     if self.write.is_none() {
@@ -137,8 +132,7 @@ impl Renderer {
     anchor: Vector2,
   ) {
     let color = annotation.color;
-    let light = 299 * color[0] as u32 + 587 * color[1] as u32 + 114 * color[2] as u32 > 145_000;
-    let contrast = if light { [20, 20, 23] } else { [255; 3] };
+    let contrast = super::annotations::label_contrast(color);
     // SAFETY: caller has begun this owned target's draw batch; layout/brush remain live throughout it.
     unsafe {
       self.brush.SetColor(&paint_color(color));
@@ -147,16 +141,16 @@ impl Renderer {
           self.target.FillEllipse(
             &D2D1_ELLIPSE {
               point: anchor,
-              radiusX: 18.0,
-              radiusY: 18.0,
+              radiusX: super::annotations::MARKER_RADIUS,
+              radiusY: super::annotations::MARKER_RADIUS,
             },
             &self.brush,
           );
           self.brush.SetColor(&paint_color(contrast));
           self.target.DrawTextLayout(
             Vector2 {
-              X: anchor.X - 18.0,
-              Y: anchor.Y - 18.0,
+              X: anchor.X - super::annotations::MARKER_RADIUS,
+              Y: anchor.Y - super::annotations::MARKER_RADIUS,
             },
             layout,
             &self.brush,
@@ -168,24 +162,19 @@ impl Renderer {
           match data.appearance {
             TextAppearance::Background => self.target.FillRectangle(
               &D2D_RECT_F {
-                left: anchor.X - 4.0,
-                top: anchor.Y - 4.0,
-                right: anchor.X + data.extent.0 as f32 + 4.0,
-                bottom: anchor.Y + data.extent.1 as f32 + 4.0,
+                left: anchor.X - super::annotations::TEXT_BACKGROUND_PADDING,
+                top: anchor.Y - super::annotations::TEXT_BACKGROUND_PADDING,
+                right: anchor.X
+                  + data.extent.0 as f32
+                  + super::annotations::TEXT_BACKGROUND_PADDING,
+                bottom: anchor.Y
+                  + data.extent.1 as f32
+                  + super::annotations::TEXT_BACKGROUND_PADDING,
               },
               &self.brush,
             ),
             TextAppearance::Outline => {
-              for (dx, dy) in [
-                (-2.0, -2.0),
-                (0.0, -2.0),
-                (2.0, -2.0),
-                (-2.0, 0.0),
-                (2.0, 0.0),
-                (-2.0, 2.0),
-                (0.0, 2.0),
-                (2.0, 2.0),
-              ] {
+              for (dx, dy) in super::annotations::TEXT_OUTLINE_OFFSETS {
                 self.target.DrawTextLayout(
                   Vector2 {
                     X: anchor.X + dx,
@@ -240,30 +229,7 @@ impl Renderer {
     origin: (i32, i32),
     clip: RECT,
   ) -> Result<()> {
-    ensure!(
-      (1..=10).contains(&annotation.width)
-        || (annotation.tool == Tool::Highlighter
-          && (1..=super::annotations::MAX_HIGHLIGHTER_WIDTH).contains(&annotation.width)),
-      "Invalid annotation stroke width"
-    );
-    ensure!(
-      super::path::inverse(annotation.path_transform).is_some(),
-      "Invalid path transform"
-    );
-    ensure!(
-      annotation.label.is_some() || !matches!(annotation.tool, Tool::Text | Tool::Marker),
-      "Label annotation is missing its payload"
-    );
-    ensure!(
-      annotation.points.len() <= super::annotations::MAX_POINTS,
-      "Annotation point budget exceeded"
-    );
-    ensure!(
-      annotation.tool != Tool::Arrow
-        || annotation.curve_controls.is_empty() && (2..=3).contains(&annotation.points.len())
-        || super::arrow::Arrow::from_annotation(annotation).is_some(),
-      "Invalid arrow point count"
-    );
+    super::annotations::check_paintable(annotation)?;
     let Some(bounds) = annotation.paint_bounds() else {
       return Ok(());
     };
@@ -573,7 +539,8 @@ impl Renderer {
   /// export decide from the same pixels. Text is a minority of those pixels on either kind of page.
   fn ink_under(&mut self, dc: HDC, points: &[Vector2]) -> Result<Ink> {
     let surface = surface_size(dc);
-    let samples: Vec<(i32, i32)> = center_line(points)
+    let line: Vec<(f32, f32)> = points.iter().map(|point| (point.X, point.Y)).collect();
+    let samples: Vec<(i32, i32)> = center_line(&line)
       .into_iter()
       .filter(|&(x, y)| {
         surface.is_none_or(|(width, height)| (0..width).contains(&x) && (0..height).contains(&y))
@@ -652,69 +619,6 @@ impl Renderer {
   }
 }
 
-/// How a highlighter stroke meets the capture.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Ink {
-  /// Light pages: the capture is multiplied by the ink, so dark text stays dark.
-  Multiply,
-  /// Dark pages: the capture is screened with a dimmed ink, so the background takes a deep tint
-  /// of it and light text stays light. Multiply could only darken an already dark page.
-  Lighten,
-}
-
-/// Center-line samples a highlighter reads to pick its ink.
-const INK_SAMPLES: usize = 256;
-/// Median brightness below which a stroke sits on a dark page.
-const DARK_LUMA: u32 = 110;
-/// How strongly the ink lightens a dark page, out of 255: black under yellow turns dark gold.
-const LIGHTEN: u32 = 128;
-
-/// Rec. 709 brightness, 0–255.
-fn luma([red, green, blue]: [u8; 3]) -> u32 {
-  (54 * u32::from(red) + 183 * u32::from(green) + 19 * u32::from(blue)) / 256
-}
-
-fn ink_for(median: u32) -> Ink {
-  if median < DARK_LUMA {
-    Ink::Lighten
-  } else {
-    Ink::Multiply
-  }
-}
-
-/// Up to `INK_SAMPLES` evenly spaced whole pixels along a stroke, both ends included.
-fn center_line(points: &[Vector2]) -> Vec<(i32, i32)> {
-  let pixel = |point: Vector2| (point.X.floor() as i32, point.Y.floor() as i32);
-  let Some((&first, rest)) = points.split_first() else {
-    return Vec::new();
-  };
-  let length: f32 = points
-    .windows(2)
-    .map(|pair| (pair[1].X - pair[0].X).hypot(pair[1].Y - pair[0].Y))
-    .sum();
-  let step = (length / (INK_SAMPLES - 1) as f32).max(1.0);
-  let mut samples = vec![pixel(first)];
-  let (mut previous, mut carried) = (first, 0.0f32);
-  for &point in rest {
-    let span = (point.X - previous.X).hypot(point.Y - previous.Y);
-    let mut along = step - carried;
-    while along <= span && samples.len() < INK_SAMPLES - 1 {
-      let amount = along / span;
-      samples.push(pixel(Vector2 {
-        X: previous.X + (point.X - previous.X) * amount,
-        Y: previous.Y + (point.Y - previous.Y) * amount,
-      }));
-      along += step;
-    }
-    carried = (carried + span) % step;
-    previous = point;
-  }
-  if points.len() > 1 && samples.last() != Some(&pixel(previous)) {
-    samples.push(pixel(previous));
-  }
-  samples
-}
-
 /// The width and height of the bitmap selected into `dc`, when it has one.
 fn surface_size(dc: HDC) -> Option<(i32, i32)> {
   use windows::Win32::Graphics::Gdi::{BITMAP, GetCurrentObject, GetObjectW, OBJ_BITMAP};
@@ -730,51 +634,6 @@ fn surface_size(dc: HDC) -> Option<(i32, i32)> {
     )
   };
   (read != 0 && bitmap.bmWidth > 0).then(|| (bitmap.bmWidth, bitmap.bmHeight.abs()))
-}
-
-/// `stroke` is premultiplied BGRA coverage. Multiply replaces `backdrop` with backdrop × stroke
-/// color, mixed by coverage: `backdrop × (255 − alpha + premultiplied) / 255`. Lighten screens it
-/// with the premultiplied color dimmed by `LIGHTEN`: `255 − (255 − backdrop) × (255 − ink) / 255`.
-/// Backdrop alpha is kept.
-fn multiply_rows(
-  stroke: &[u8],
-  backdrop: &mut [u8],
-  stride: usize,
-  (width, height): (usize, usize),
-  ink_mode: Ink,
-) -> Result<()> {
-  ensure!(width <= stride, "Highlighter row exceeds its tile");
-  for row in 0..height {
-    let start = row * stride * 4;
-    let end = start + width * 4;
-    let (Some(stroke), Some(backdrop)) = (stroke.get(start..end), backdrop.get_mut(start..end))
-    else {
-      anyhow::bail!("Highlighter rows exceed their tile");
-    };
-    for (ink, pixel) in stroke
-      .as_chunks::<4>()
-      .0
-      .iter()
-      .zip(backdrop.as_chunks_mut::<4>().0)
-    {
-      let coverage = ink[3] as u32;
-      if coverage == 0 {
-        continue;
-      }
-      for channel in 0..3 {
-        let under = pixel[channel] as u32;
-        let color = (ink[channel] as u32).min(coverage);
-        pixel[channel] = match ink_mode {
-          Ink::Multiply => (under * (255 - coverage + color) + 127) / 255,
-          Ink::Lighten => {
-            let tint = (color * LIGHTEN + 127) / 255;
-            255 - ((255 - under) * (255 - tint) + 127) / 255
-          },
-        } as u8;
-      }
-    }
-  }
-  Ok(())
 }
 
 fn paint_color(color: [u8; 3]) -> D2D1_COLOR_F {
@@ -987,95 +846,6 @@ mod tests {
       .expect("damage vectors");
     }
     assert_eq!(damage.to_rgba().expect("damage pixels"), preview);
-  }
-
-  #[test]
-  fn multiply_scales_the_backdrop_by_coverage_and_keeps_its_alpha() {
-    // One row of four pixels in a stride of five: none, full, half and full-black coverage.
-    let mut stroke = vec![0u8; 5 * 4];
-    stroke[4..8].copy_from_slice(&[21, 204, 250, 255]);
-    stroke[8..12].copy_from_slice(&[10, 102, 125, 128]);
-    stroke[12..16].copy_from_slice(&[0, 0, 0, 255]);
-    let mut backdrop = [200u8, 200, 200, 255].repeat(5);
-    backdrop[16..20].copy_from_slice(&[9, 9, 9, 7]);
-    multiply_rows(&stroke, &mut backdrop, 5, (4, 1), Ink::Multiply).expect("multiply");
-    assert_eq!(
-      &backdrop[0..4],
-      &[200, 200, 200, 255],
-      "no coverage, no change"
-    );
-    assert_eq!(
-      &backdrop[4..8],
-      &[16, 160, 196, 255],
-      "full coverage multiplies"
-    );
-    assert_eq!(
-      &backdrop[8..12],
-      &[107, 180, 198, 255],
-      "half coverage mixes"
-    );
-    assert_eq!(&backdrop[12..16], &[0, 0, 0, 255], "black ink stays black");
-    assert_eq!(
-      &backdrop[16..20],
-      &[9, 9, 9, 7],
-      "pixels past the width are left alone"
-    );
-    assert!(multiply_rows(&stroke, &mut backdrop, 5, (6, 1), Ink::Multiply).is_err());
-    assert!(multiply_rows(&stroke, &mut backdrop, 5, (4, 2), Ink::Multiply).is_err());
-  }
-
-  #[test]
-  fn lighten_tints_a_dark_backdrop_and_keeps_light_text_light() {
-    // Full yellow coverage over a dark pixel, white text, nothing and half coverage.
-    let mut stroke = vec![0u8; 4 * 4];
-    stroke[0..4].copy_from_slice(&[0, 220, 255, 255]);
-    stroke[4..8].copy_from_slice(&[0, 220, 255, 255]);
-    stroke[12..16].copy_from_slice(&[0, 110, 128, 128]);
-    let mut backdrop = [28u8, 28, 31, 255].repeat(4);
-    backdrop[4..8].copy_from_slice(&[255, 255, 255, 255]);
-    multiply_rows(&stroke, &mut backdrop, 4, (4, 1), Ink::Lighten).expect("lighten");
-    assert_eq!(
-      &backdrop[0..4],
-      &[28, 126, 143, 255],
-      "dark turns deep gold"
-    );
-    assert_eq!(&backdrop[4..8], &[255; 4], "white text stays white");
-    assert_eq!(
-      &backdrop[8..12],
-      &[28, 28, 31, 255],
-      "no coverage, no change"
-    );
-    assert!(
-      backdrop[13] > 28 && backdrop[13] < 126,
-      "half coverage tints half"
-    );
-    assert_eq!(luma([255, 255, 255]), 255);
-    assert_eq!(luma([0, 0, 0]), 0);
-    assert_eq!(ink_for(DARK_LUMA - 1), Ink::Lighten);
-    assert_eq!(ink_for(DARK_LUMA), Ink::Multiply);
-  }
-
-  #[test]
-  fn center_lines_sample_evenly_from_end_to_end() {
-    let at = |x: f32, y: f32| Vector2 { X: x, Y: y };
-    assert!(center_line(&[]).is_empty());
-    assert_eq!(center_line(&[at(4.5, 7.2)]), [(4, 7)]);
-    let short = center_line(&[at(0.0, 0.0), at(10.0, 0.0)]);
-    assert_eq!(short, (0..=10).map(|x| (x, 0)).collect::<Vec<_>>());
-    let long = center_line(&[at(0.0, 0.0), at(500.0, 0.0), at(500.0, 500.0)]);
-    assert!(long.len() <= INK_SAMPLES && long.len() >= INK_SAMPLES - 2);
-    assert_eq!(long.first(), Some(&(0, 0)));
-    assert_eq!(long.last(), Some(&(500, 500)));
-    // Every sample lies on the stroke, spaced about 1000 / 255 px apart.
-    assert!(
-      long
-        .iter()
-        .all(|&(x, y)| y == 0 || (499..=500).contains(&x))
-    );
-    assert!(long.windows(2).all(|pair| {
-      let gap = (pair[1].0 - pair[0].0).abs() + (pair[1].1 - pair[0].1).abs();
-      (1..=6).contains(&gap)
-    }));
   }
 
   #[test]

@@ -131,6 +131,47 @@ jobs:
         working-directory: .
         run: cargo xtask test:run --integration-only
 
+  linux:
+    # The release packages build in Debian 12 (the oldest glibc and PipeWire Flinch supports), so
+    # the checks run there too.
+    runs-on: ubuntu-latest
+    container: debian:12
+    steps:
+      - name: Install build tools and libraries
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends ca-certificates curl git build-essential \
+            pkg-config nasm clang libclang-dev libpipewire-0.3-dev libfontconfig1-dev \
+            libfreetype-dev libasound2-dev libxkbcommon-dev libwayland-dev
+
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+
+      - name: Setup Rust
+        # rustup itself, then the exact Rust, components and target named in rust-toolchain.toml.
+        run: |
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain none
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          "$HOME/.cargo/bin/rustup" toolchain install
+
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: . -> target
+          # Failing runs still save the build, so the next run does not compile from scratch.
+          cache-on-failure: true
+
+      - name: Format and Clippy
+        run: cargo xtask check:linux
+
+      # Tests that need a desktop session are ignored on Linux; they run on a VM.
+      - name: Rust unit tests
+        run: cargo xtask test:linux
+
   coverage:
     runs-on: windows-latest
     steps:

@@ -837,6 +837,7 @@ fn gif_error(error: gif::EncodingError) -> EngineError {
   EngineError::new(ErrorKind::Io, "gif write", error.to_string())
 }
 
+pub(crate) mod offline;
 #[cfg(test)]
 #[path = "gif/tests.rs"]
 mod tests;

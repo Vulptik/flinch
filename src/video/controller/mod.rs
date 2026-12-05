@@ -5,9 +5,9 @@
 
 mod diagnostics;
 mod native;
-#[cfg(test)]
+#[cfg(all(test, windows))]
 mod native_desktop_tests;
-#[cfg(test)]
+#[cfg(all(test, windows))]
 mod native_pipeline_tests;
 #[cfg(test)]
 mod native_tests;
@@ -190,12 +190,19 @@ impl VideoRecorder {
         launch,
       );
     }
+    #[cfg(windows)]
+    let monitors = crate::monitors::list_monitors();
+    // Linux areas come in Flinch's desktop space; the screen stream holds the output's own pixels.
+    #[cfg(not(windows))]
+    let mut capture_config = capture_config;
+    #[cfg(not(windows))]
+    let monitors = crate::monitors::native_recording_area(&mut capture_config);
     native::start(
       self,
       capture_config,
       output_path,
       final_output_path,
-      &crate::monitors::list_monitors(),
+      &monitors,
       native::standby_or_launch,
     )
   }

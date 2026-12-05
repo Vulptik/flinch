@@ -340,7 +340,7 @@ fn pressing_a_drawing_closes_the_grab_hand_without_waiting_for_set_cursor() {
   };
   f.state().shared.controller.overlay_state = OverlayState::OnHold { rect };
   let mut editor = crate::overlay::screenshot::editor::AnnotationEditor::new("en".into());
-  editor.annotations.push(Annotation {
+  editor.model.annotations.push(Annotation {
     id: 1,
     tool: Tool::Rectangle,
     points: vec![(60, 60), (140, 120)],
@@ -412,7 +412,7 @@ fn selecting_again_from_a_drawing_tool_keeps_drawings_stays_in_the_editor_and_un
   };
   f.state().shared.controller.overlay_state = OverlayState::OnHold { rect: old };
   let mut editor = crate::overlay::screenshot::editor::AnnotationEditor::new("en".into());
-  editor.annotations.push(Annotation {
+  editor.model.annotations.push(Annotation {
     id: 1,
     tool: Tool::Rectangle,
     points: vec![(60, 60), (140, 120)],
@@ -439,7 +439,10 @@ fn selecting_again_from_a_drawing_tool_keeps_drawings_stays_in_the_editor_and_un
     f.state().shared.controller.interaction,
     SelectionInteraction::Confirmed { .. }
   ));
-  assert_eq!(f.state().editor.as_ref().unwrap().annotations.len(), 1);
+  assert_eq!(
+    f.state().editor.as_ref().unwrap().model.annotations.len(),
+    1
+  );
   send(WM_MOUSEMOVE, at(310, 235));
   send(WM_LBUTTONUP, at(310, 235));
 
@@ -449,7 +452,10 @@ fn selecting_again_from_a_drawing_tool_keeps_drawings_stays_in_the_editor_and_un
     panic!("the new crop lands back in the editor");
   };
   assert!(rect.x >= 249.0 && rect.w >= 50.0, "{rect:?}");
-  assert_eq!(f.state().editor.as_ref().unwrap().annotations.len(), 1);
+  assert_eq!(
+    f.state().editor.as_ref().unwrap().model.annotations.len(),
+    1
+  );
 
   // The new crop is one undoable step back to the old one.
   let back = (XBUTTON1 as usize) << 16;
@@ -462,7 +468,10 @@ fn selecting_again_from_a_drawing_tool_keeps_drawings_stays_in_the_editor_and_un
     panic!("undo keeps a crop");
   };
   assert_eq!(rect.to_x1y1x2y2(), old.to_x1y1x2y2());
-  assert_eq!(f.state().editor.as_ref().unwrap().annotations.len(), 1);
+  assert_eq!(
+    f.state().editor.as_ref().unwrap().model.annotations.len(),
+    1
+  );
 }
 
 #[test]
@@ -483,7 +492,7 @@ fn right_click_deletes_the_drawing_under_it_cancels_one_in_progress_and_otherwis
   };
   f.state().shared.controller.overlay_state = OverlayState::OnHold { rect: crop };
   let mut editor = crate::overlay::screenshot::editor::AnnotationEditor::new("en".into());
-  editor.annotations.push(Annotation {
+  editor.model.annotations.push(Annotation {
     id: 1,
     tool: Tool::Rectangle,
     points: vec![(60, 60), (140, 120)],
@@ -502,7 +511,7 @@ fn right_click_deletes_the_drawing_under_it_cancels_one_in_progress_and_otherwis
   let at = |x: isize, y: isize| LPARAM(x | (y << 16));
   // SAFETY: synchronous dispatch to this thread's hidden fixture; no global input.
   let send = |msg, point| unsafe { SendMessageW(hwnd, msg, None, Some(point)) };
-  let drawings = |f: &mut Fixture| f.state().editor.as_ref().unwrap().annotations.len();
+  let drawings = |f: &mut Fixture| f.state().editor.as_ref().unwrap().model.annotations.len();
 
   // A pen stroke in progress is cancelled, leaving the existing drawing alone.
   send(WM_MOUSEMOVE, at(180, 140));
@@ -751,19 +760,6 @@ fn the_color_picker_shows_the_frozen_screen_undimmed() {
       "({x}, {y}) is not dimmed"
     );
   }
-}
-
-#[test]
-fn picker_keys_pick_cancel_and_nudge_one_or_ten_pixels() {
-  assert_eq!(pick_key(0x0D, false), Some(PickKey::Pick));
-  assert_eq!(pick_key(0x20, true), Some(PickKey::Pick));
-  assert_eq!(pick_key(0x1B, false), Some(PickKey::Cancel));
-  assert_eq!(pick_key(0x25, false), Some(PickKey::Nudge(-1, 0)));
-  assert_eq!(pick_key(0x27, true), Some(PickKey::Nudge(10, 0)));
-  assert_eq!(pick_key(0x26, true), Some(PickKey::Nudge(0, -10)));
-  assert_eq!(pick_key(0x28, false), Some(PickKey::Nudge(0, 1)));
-  assert_eq!(pick_key(0x4D, false), None, "no magnifier toggle");
-  assert_eq!(pick_key(0x41, false), None);
 }
 
 #[test]

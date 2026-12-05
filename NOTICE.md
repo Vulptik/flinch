@@ -14,8 +14,9 @@ Reciprocal License.
 Source code: https://github.com/Vulptik/flinch
 
 Third-party components keep their own licenses, found beside each component (for example
-`vendor/`, `resources/icons/fluent/`, `resources/ocr/`, `resources/cursors/` and
-`crates/video-engine/native/vpl/`).
+`vendor/`, `resources/icons/fluent/`, `resources/ocr/`, `resources/cursors/`,
+`crates/video-engine/native/vpl/`, `crates/video-engine/native/x264/` and
+`crates/settings/ui/fonts/`).
 
 The Flinch name and logo are trademarks of Vulptik and are not covered by these licenses. See
 `TRADEMARKS.md`.

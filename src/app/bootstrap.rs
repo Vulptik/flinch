@@ -36,11 +36,33 @@ pub fn activate(app: &AppHandle) -> anyhow::Result<Option<Instance>> {
   // A settings reset or restore must be visible even if settings is never opened.
   crate::commands::config::show_pending_load_warning();
   crate::screenshot::warm_up_desktop_duplication();
+  #[cfg(windows)]
   crate::overlay::magnifier::warm_up();
+  #[cfg(windows)]
   crate::overlay::chrome::warm_up();
   crate::probe_profile::seed_last_region(app);
   super::hotkeys::initialize().map_err(anyhow::Error::msg)?;
   super::setup_tray_icon(app).map_err(|error| anyhow::anyhow!(error.to_string()))?;
+  #[cfg(not(windows))]
+  {
+    let dispatch = {
+      let app = app.clone();
+      move |id: &str| super::tray::dispatch(app.clone(), id)
+    };
+    super::instance::set_action_handler(dispatch.clone());
+    super::instance::first_launch(dispatch);
+    // The desktop ending the screen share (GNOME's stop button) stops and saves the recording.
+    let weak = app.downgrade();
+    crate::video::screencast::set_ended_handler(move || {
+      if let Some(app) = weak.upgrade() {
+        super::runtime::spawn(async move {
+          if let Err(error) = crate::commands::stop_active_recording_if_any(app).await {
+            tracing::error!(%error, "Cannot stop the recording after the screen share ended");
+          }
+        });
+      }
+    });
+  }
   crate::shortcuts::setup_global_shortcuts_delayed(app, 250);
   if let Err(error) = crate::commands::video::start::cleanup_orphaned_recording_temp_files(app) {
     tracing::warn!(%error, "Cannot clean interrupted recording temporary files");

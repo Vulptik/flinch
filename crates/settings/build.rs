@@ -74,11 +74,36 @@ fn build_ui() -> Result<(), Box<dyn std::error::Error>> {
     ));
   }
   copy.push_str("}\n");
+  // Linux has no Segoe UI, so the settings windows embed Inter (SIL OFL, see ui/fonts/), and the
+  // app's selection overlay is drawn in Slint. Both ride on generated files so Windows builds stay
+  // exactly as they are.
+  let linux = env::var("CARGO_CFG_TARGET_OS")? == "linux";
+  let mut entry = root.join("ui/settings.slint");
+  if linux {
+    let font = root.join("ui/fonts/Inter-VariableFont.ttf");
+    println!("cargo:rerun-if-changed={}", font.display());
+    let font = serde_json::to_string(&font.display().to_string())?;
+    copy.insert_str(0, &format!("import {font};\n"));
+    let settings = serde_json::to_string(&entry.display().to_string())?;
+    let overlay = root.join("ui/selection-overlay.slint");
+    println!("cargo:rerun-if-changed={}", overlay.display());
+    let overlay = serde_json::to_string(&overlay.display().to_string())?;
+    let dialog = root.join("ui/task-dialog.slint");
+    println!("cargo:rerun-if-changed={}", dialog.display());
+    let dialog = serde_json::to_string(&dialog.display().to_string())?;
+    entry = output.join("linux.slint");
+    fs::write(
+      &entry,
+      format!(
+        "export * from {settings};\nexport {{ SelectionOverlay, ToolbarButton, EditorHandle, WidthRow, TextOffset, HintPill }} from {overlay};\nexport {{ TaskDialogWindow, TaskDialogButtonData }} from {dialog};\n"
+      ),
+    )?;
+  }
   fs::write(output.join("copy.slint"), copy)?;
   let config = slint_build::CompilerConfiguration::new()
     .with_style("fluent".into())
     .with_include_paths(vec![output]);
-  slint_build::compile_with_config(root.join("ui/settings.slint"), config)?;
+  slint_build::compile_with_config(entry, config)?;
   #[cfg(windows)]
   {
     println!("cargo:rerun-if-changed=../../windows/app.manifest");

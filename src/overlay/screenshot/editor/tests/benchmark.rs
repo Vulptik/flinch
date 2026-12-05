@@ -126,17 +126,19 @@ pub(super) fn rendering_performance_baseline() {
           }
         }
         assert!(
-          editor.apply_change(crate::overlay::screenshot::history::Change {
-            counter: None,
-            index: editor.annotations.len(),
-            before: None,
-            after: Some(annotation)
-          })
+          editor
+            .model
+            .apply_change(crate::overlay::screenshot::history::Change {
+              counter: None,
+              index: editor.model.annotations.len(),
+              before: None,
+              after: Some(annotation)
+            })
         );
       }
-      editor.next_id = count as u64 + 1;
+      editor.model.next_id = count as u64 + 1;
       if workload == "long_pen" {
-        editor.draft = Some(Annotation {
+        editor.model.draft = Some(Annotation {
           corner_radius: 0,
           rotation_millidegrees: 0,
           path_transform: crate::screenshot::path::IDENTITY,
@@ -171,9 +173,9 @@ pub(super) fn rendering_performance_baseline() {
         }
         if workload == "undo_redo" {
           if frame % 2 == 0 {
-            editor.undo();
+            editor.model.undo();
           } else {
-            editor.redo();
+            editor.model.redo();
           }
         }
         if workload == "crop_move_resize" {
@@ -227,7 +229,7 @@ pub(super) fn rendering_performance_baseline() {
             restored.is_some(),
           );
         }
-        assert!(!editor.render_failed);
+        assert!(!editor.model.render_failed);
         let present_started = Instant::now();
         // SAFETY: both full-sized DIB DCs are live and owned by this test thread.
         unsafe {
@@ -260,7 +262,7 @@ pub(super) fn rendering_performance_baseline() {
       }
       let render_wall_us = elapsed_us(wall_started);
       let render_after = resources();
-      editor.finish_gesture();
+      editor.model.finish_gesture();
       let selection = Selection {
         x: 80,
         y: 60,
@@ -278,8 +280,9 @@ pub(super) fn rendering_performance_baseline() {
       )
       .expect("valid fixture crop");
       let export_started = Instant::now();
-      let output = crate::screenshot::annotations::composite(crop, &selection, &editor.annotations)
-        .expect("export benchmark");
+      let output =
+        crate::screenshot::annotations::composite(crop, &selection, &editor.model.annotations)
+          .expect("export benchmark");
       let export_us = elapsed_us(export_started);
       let during = resources();
       let paints = editor.diagnostics.as_ref().expect("diagnostics").report();

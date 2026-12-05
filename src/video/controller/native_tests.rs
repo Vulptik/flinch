@@ -839,7 +839,7 @@ fn publication_never_replaces_a_file_created_during_the_recording() {
   std::fs::write(&destination, b"someone else's file").expect("intervening file");
   std::fs::write(&source, b"native media").expect("source");
   let saved = native::publish_with(&source, &destination, |_, _| {
-    Err(std::io::Error::from_raw_os_error(17))
+    Err(std::io::Error::from_raw_os_error(native::NOT_SAME_DEVICE))
   })
   .expect("copied across volumes");
   assert_eq!(saved, folder.join("capture (1).mp4"));
@@ -869,7 +869,7 @@ fn cross_volume_publication_copies_beside_the_destination_and_other_failures_are
   std::fs::create_dir_all(destination.parent().expect("parent")).expect("folder");
   std::fs::write(&source, b"native media").expect("source");
   native::publish_with(&source, &destination, |_, _| {
-    Err(std::io::Error::from_raw_os_error(17))
+    Err(std::io::Error::from_raw_os_error(native::NOT_SAME_DEVICE))
   })
   .expect("copied across volumes");
   assert_eq!(
@@ -895,7 +895,7 @@ fn cross_volume_publication_copies_beside_the_destination_and_other_failures_are
   let target = directory.path().join("final").join("second.mp4");
   assert!(
     native::publish_with(&missing, &target, |_, _| Err(
-      std::io::Error::from_raw_os_error(17)
+      std::io::Error::from_raw_os_error(native::NOT_SAME_DEVICE)
     ))
     .is_err()
   );
@@ -909,6 +909,10 @@ fn cross_volume_publication_copies_beside_the_destination_and_other_failures_are
 }
 
 #[test]
+#[cfg_attr(
+  not(windows),
+  ignore = "Linux launches the worker once the portal has shared a stream, at prepare"
+)]
 fn a_process_that_is_not_an_engine_worker_fails_the_launch_within_its_deadline() {
   // In tests the current executable is the test harness: it rejects the worker switch as an
   // unknown option and exits, so the host never receives a hello and must not wait past it.
@@ -1061,6 +1065,7 @@ fn a_poisoned_standby_slot_launches_on_demand_instead_of_failing() {
 }
 
 #[test]
+#[cfg(windows)]
 fn the_standby_launcher_fails_within_its_hello_deadline_outside_a_worker() {
   let started = std::time::Instant::now();
   let error = native::launch_standby_worker()

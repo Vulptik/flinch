@@ -13,8 +13,8 @@ use flinch_settings::{
 };
 use flinch_video_engine::{
   EngineError,
+  audio::{LevelMeter, devices},
   types::{MICROPHONE_BLOCKED_STAGE, MICROPHONE_MISSING_STAGE},
-  windows::audio::devices::{self, LevelMeter},
 };
 
 const VIDEOS_PAGE: i32 = 4;
@@ -42,7 +42,7 @@ impl Meter for LevelMeter {
 type Listing = Result<Vec<devices::Microphone>, EngineError>;
 type Opening = Result<Box<dyn Meter>, EngineError>;
 
-/// Where microphones come from: Windows, or scripted ones in quiet tests.
+/// Where microphones come from: the system, or scripted ones in quiet tests.
 #[derive(Clone, Copy)]
 struct Devices {
   list: fn() -> Listing,
@@ -53,7 +53,7 @@ fn open_level_meter(device: Option<String>) -> Opening {
   LevelMeter::open(device).map(|meter| Box::new(meter) as Box<dyn Meter>)
 }
 
-const WINDOWS: Devices = Devices {
+const SYSTEM: Devices = Devices {
   list: devices::microphones,
   open: open_level_meter,
 };
@@ -63,7 +63,7 @@ struct State {
   generation: u64,
   timer: Option<slint::Timer>,
   meter: Option<Box<dyn Meter>>,
-  /// The microphone the meter is for (opening or open); `Some(None)` is the Windows default.
+  /// The microphone the meter is for (opening or open); `Some(None)` is the system default.
   meter_for: Option<Option<String>>,
   opening: bool,
   level: f32,
@@ -76,7 +76,7 @@ struct State {
 
 thread_local! {
   static STATE: RefCell<State> = RefCell::new(State::default());
-  static DEVICES: Cell<Devices> = const { Cell::new(WINDOWS) };
+  static DEVICES: Cell<Devices> = const { Cell::new(SYSTEM) };
 }
 
 /// Starts watching for the presenter of `generation`; a later generation replaces it.
@@ -298,7 +298,7 @@ mod tests {
   use std::sync::Mutex;
   use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 
-  /// The scripted microphones: what Windows lists, what opening one does and what it hears.
+  /// The scripted microphones: what the system lists, what opening one does and what it hears.
   static LISTED: Mutex<Option<Listing>> = Mutex::new(None);
   static OPENED: Mutex<Vec<Option<String>>> = Mutex::new(Vec::new());
   static OPEN_ERROR: Mutex<Option<EngineError>> = Mutex::new(None);

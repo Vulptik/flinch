@@ -19,7 +19,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
   }
 
-  if cfg!(target_os = "windows") {
+  // Build scripts compile for the host, so this is the Windows build.
+  #[cfg(windows)]
+  {
     winresource::WindowsResource::new()
       .set_icon("icons/icon.ico")
       .set("ProductName", "Flinch")

@@ -24,4 +24,5 @@ pub use capture::{
 };
 /// The offscreen replay shows the same notification swatch a real pick does.
 #[cfg(test)]
+#[cfg(windows)]
 pub(crate) use color_pick::swatch as color_swatch;

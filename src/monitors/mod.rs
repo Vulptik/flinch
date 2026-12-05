@@ -8,9 +8,21 @@
 //! The primary use case is "cursor-follows" capture behavior where
 //! the active monitor is determined by cursor position at capture time.
 
+#[cfg(windows)]
 mod windows;
 
+#[cfg(windows)]
+use windows as platform;
+
+#[cfg(windows)]
 pub use windows::*;
+
+#[cfg(not(windows))]
+mod linux;
+#[cfg(not(windows))]
+use linux as platform;
+#[cfg(not(windows))]
+pub use linux::*;
 
 /// Monitor information with bounds in physical pixels.
 ///
@@ -83,7 +95,7 @@ pub fn smallest_scale_in(monitors: &[MonitorInfo], x: i32, y: i32, width: u32, h
 /// Returns `None` if no monitor contains the point (shouldn't happen with
 /// `MONITOR_DEFAULTTONEAREST` on Windows).
 pub fn monitor_at_point(x: i32, y: i32) -> Option<MonitorInfo> {
-  windows::monitor_at_point_impl(x, y)
+  platform::monitor_at_point_impl(x, y)
 }
 
 /// Get the monitor currently under the cursor.
@@ -191,8 +203,9 @@ pub fn parse_monitor_id(id: &str) -> Option<MonitorInfo> {
 ///
 /// Returns (x, y, width, height) where (x, y) is the top-left corner
 /// of the virtual desktop (may be negative).
+#[cfg(windows)]
 pub fn get_virtual_desktop_bounds() -> (i32, i32, u32, u32) {
-  windows::get_virtual_desktop_bounds_impl()
+  platform::get_virtual_desktop_bounds_impl()
 }
 
 #[cfg(test)]
@@ -333,6 +346,10 @@ mod tests {
   }
 
   #[test]
+  #[cfg_attr(
+    not(windows),
+    ignore = "Needs a Wayland session: run with --ignored on the desktop"
+  )]
   fn test_parse_monitor_id_accepts_live_monitor_ids() {
     let monitors = list_monitors();
     let first = monitors

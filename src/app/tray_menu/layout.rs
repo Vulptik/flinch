@@ -166,35 +166,8 @@ pub(crate) fn recent_height(captures: usize) -> f32 {
   } else {
     captures as f32 * RECENT_ROW
   };
-  2.0 * PADDING + list + SEPARATOR + ROW
-}
-
-/// Shorten a file name in the middle to fit `max`, keeping a little more of its end, where the
-/// app, kind and extension are.
-pub(crate) fn fit_middle(name: &str, max: f32, mut measure: impl FnMut(&str) -> f32) -> String {
-  if measure(name) <= max {
-    return name.to_owned();
-  }
-  let chars: Vec<char> = name.chars().collect();
-  let shortened = |kept: usize| {
-    let head = kept * 2 / 5;
-    let tail = kept - head;
-    let mut text: String = chars[..head].iter().collect();
-    text.push('…');
-    text.extend(&chars[chars.len() - tail..]);
-    text
-  };
-  // The longest shortening that fits; measured widths grow with the characters kept.
-  let (mut low, mut high) = (0, chars.len().saturating_sub(1));
-  while low < high {
-    let middle = (low + high).div_ceil(2);
-    if measure(&shortened(middle)) <= max {
-      low = middle;
-    } else {
-      high = middle - 1;
-    }
-  }
-  shortened(low)
+  // Show All, then Open Captures Folder.
+  2.0 * PADDING + list + SEPARATOR + 2.0 * ROW
 }
 
 /// Physical pixels for a logical length at a monitor scale.
@@ -377,8 +350,8 @@ mod tests {
       (8.0f32 + 20.0 + 16.0 + 10.0 + 302.0 + 10.0 + 12.0).ceil(),
       "a submenu row leaves room for its chevron"
     );
-    assert_eq!(recent_height(0), 8.0 + 36.0 + 9.0 + 32.0);
-    assert_eq!(recent_height(5), 8.0 + 5.0 * 52.0 + 9.0 + 32.0);
+    assert_eq!(recent_height(0), 8.0 + 36.0 + 9.0 + 2.0 * 32.0);
+    assert_eq!(recent_height(5), 8.0 + 5.0 * 52.0 + 9.0 + 2.0 * 32.0);
     assert_eq!(choice_height(4), 8.0 + 4.0 * 32.0);
     assert_eq!(
       choice_width(&["Off", "10 seconds"], measure),
@@ -386,27 +359,6 @@ mod tests {
       "room for the check and the widest choice"
     );
     assert_eq!(choice_width(&["Off"], |_| 1.0), 160.0);
-  }
-
-  #[test]
-  fn long_names_lose_their_middle_and_keep_more_of_the_end() {
-    let measure = |text: &str| text.chars().count() as f32 * 10.0;
-    assert_eq!(fit_middle("short.png", 200.0, measure), "short.png");
-    let name = "2026-11-08_14-32-05_Discord_screenshot.png";
-    let fitted = fit_middle(name, 200.0, measure);
-    assert_eq!(fitted, "2026-11…reenshot.png");
-    assert_eq!(fitted.chars().count(), 20, "as long as fits");
-    assert_eq!(
-      fit_middle("ab", 5.0, measure),
-      "…",
-      "nothing fits but the ellipsis"
-    );
-    assert_eq!(
-      fit_middle("日本語のスクリーンショット.png", 100.0, measure)
-        .chars()
-        .count(),
-      10
-    );
   }
 
   #[test]

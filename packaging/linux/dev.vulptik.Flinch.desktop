@@ -1,0 +1,53 @@
+[Desktop Entry]
+Type=Application
+Name=Flinch
+Comment=Take screenshots and record your screen
+Exec=flinch
+Icon=dev.vulptik.Flinch
+Terminal=false
+Categories=Utility;
+Keywords=screenshot;screen;capture;recording;video;gif;
+StartupNotify=false
+StartupWMClass=dev.vulptik.Flinch
+Actions=screenshot;capture-edit;recent-window;settings;quit;
+X-KDE-DBUS-Restricted-Interfaces=org.kde.KWin.ScreenShot2
+
+[Desktop Action screenshot]
+Name=Take Screenshot
+Name[fr]=Prendre une capture
+Name[de]=Screenshot erstellen
+Name[es]=Tomar captura
+Name[it]=Fai uno screenshot
+Exec=flinch --action screenshot
+
+[Desktop Action capture-edit]
+Name=Capture and Edit
+Name[fr]=Capturer et modifier
+Name[de]=Erfassen und bearbeiten
+Name[es]=Capturar y editar
+Name[it]=Cattura e modifica
+Exec=flinch --action capture-edit
+
+[Desktop Action recent-window]
+Name=Recent Captures
+Name[fr]=Captures récentes
+Name[de]=Letzte Aufnahmen
+Name[es]=Capturas recientes
+Name[it]=Catture recenti
+Exec=flinch --action recent-window
+
+[Desktop Action settings]
+Name=Settings
+Name[fr]=Paramètres
+Name[de]=Einstellungen
+Name[es]=Ajustes
+Name[it]=Impostazioni
+Exec=flinch --action settings
+
+[Desktop Action quit]
+Name=Exit
+Name[fr]=Quitter
+Name[de]=Beenden
+Name[es]=Salir
+Name[it]=Esci
+Exec=flinch --action quit

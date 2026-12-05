@@ -17,6 +17,7 @@ fn only_boundaries_after_the_moof_header_and_before_the_payload_straddle() {
 
 /// Test-only inverse of realignment: insert a `free` box of `pad` bytes before the
 /// `moof_index`-th fragment, keeping every absolute offset valid.
+#[cfg(windows)]
 fn insert_free(path: &Path, moof_index: usize, pad: u64) {
   let mut file = File::open(path).expect("open");
   let length = file.metadata().expect("size").len();
@@ -47,12 +48,14 @@ fn insert_free(path: &Path, moof_index: usize, pad: u64) {
   drop(file);
   fs::write(path, out).expect("rewrite");
 }
+#[cfg(windows)]
 fn read_box_any(file: &mut File, item: &Entry) -> Vec<u8> {
   file.seek(SeekFrom::Start(item.start)).expect("seek");
   let mut bytes = vec![0u8; item.size as usize];
   file.read_exact(&mut bytes).expect("read");
   bytes
 }
+#[cfg(windows)]
 fn moofs(path: &Path) -> Vec<u64> {
   let mut file = File::open(path).expect("open");
   let length = file.metadata().expect("size").len();
@@ -64,6 +67,7 @@ fn moofs(path: &Path) -> Vec<u64> {
     .collect()
 }
 
+#[cfg(windows)]
 #[test]
 fn a_straddling_fragment_truncates_windows_playback_until_the_file_is_realigned() {
   let _com = crate::windows::Apartment::new().expect("COM");
@@ -120,6 +124,7 @@ fn a_straddling_fragment_truncates_windows_playback_until_the_file_is_realigned(
   assert!(!path.with_extension("realign.partial").exists());
 }
 
+#[cfg(windows)]
 #[test]
 fn realignment_failures_leave_the_original_and_no_partial() {
   let _com = crate::windows::Apartment::new().expect("COM");
@@ -175,6 +180,7 @@ fn realignment_failures_leave_the_original_and_no_partial() {
   assert!(count_straddles(&orphan).is_err(), "moof without mdat");
 }
 
+#[cfg(windows)]
 #[test]
 fn recovered_prefixes_are_realigned_for_windows_playback() {
   let _com = crate::windows::Apartment::new().expect("COM");
