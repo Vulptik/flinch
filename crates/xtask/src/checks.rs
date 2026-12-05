@@ -475,11 +475,29 @@ fn packaging() -> Result<()> {
   }
   if let Ok(tag) = std::env::var("GITHUB_REF") {
     ensure!(
-      !tag.starts_with("refs/tags/") || tag == format!("refs/tags/v{version}"),
+      tag_matches(&tag, &version),
       "Tag {tag} differs from {version}"
     );
   }
   Ok(())
+}
+
+/// Whether the ref a workflow runs on fits the app version: any branch, or the release tag
+/// `v<version>` or one of its betas, `v<version>-beta.<n>` (as `release.yml` accepts).
+fn tag_matches(reference: &str, version: &str) -> bool {
+  let Some(tag) = reference.strip_prefix("refs/tags/") else {
+    return true;
+  };
+  let Some(rest) = tag
+    .strip_prefix('v')
+    .and_then(|tag| tag.strip_prefix(version))
+  else {
+    return false;
+  };
+  rest.is_empty()
+    || rest
+      .strip_prefix("-beta.")
+      .is_some_and(|beta| !beta.is_empty() && beta.bytes().all(|byte| byte.is_ascii_digit()))
 }
 
 fn native() -> Result<()> {
@@ -730,6 +748,30 @@ pub fn contracts() -> Result<()> {
     "Config, localization, native host, packaging, artifacts, workflow and installer contracts passed"
   );
   Ok(())
+}
+
+#[cfg(test)]
+mod tag_tests {
+  use super::tag_matches;
+
+  #[test]
+  fn release_and_beta_tags_of_the_app_version_pass() {
+    assert!(tag_matches("refs/heads/main", "1.3.0"));
+    assert!(tag_matches("refs/tags/v1.3.0", "1.3.0"));
+    assert!(tag_matches("refs/tags/v1.3.0-beta.1", "1.3.0"));
+    assert!(tag_matches("refs/tags/v1.3.0-beta.12", "1.3.0"));
+    for wrong in [
+      "refs/tags/v1.3.1",
+      "refs/tags/v1.3.1-beta.1",
+      "refs/tags/v1.3.0-rc.1",
+      "refs/tags/v1.3.0-beta.",
+      "refs/tags/v1.3.0-beta.1a",
+      "refs/tags/v1.3.00",
+      "refs/tags/1.3.0",
+    ] {
+      assert!(!tag_matches(wrong, "1.3.0"), "{wrong}");
+    }
+  }
 }
 
 #[cfg(test)]
