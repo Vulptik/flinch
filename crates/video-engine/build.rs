@@ -91,6 +91,19 @@ fn build_x264() -> Result<(), Box<dyn std::error::Error>> {
   let source = std::path::Path::new(&std::env::var("CARGO_MANIFEST_DIR")?).join("native/x264");
   let build = std::path::Path::new(&std::env::var("OUT_DIR")?).join("x264");
   std::fs::create_dir_all(&build)?;
+  // `configure` runs these directly, but a checkout made on Windows (or a source archive of one)
+  // carries no executable bit, so they are made runnable first.
+  #[cfg(unix)]
+  for script in ["config.guess", "config.sub", "version.sh"] {
+    use std::os::unix::fs::PermissionsExt;
+    let path = source.join(script);
+    let mut permissions = std::fs::metadata(&path)?.permissions();
+    if permissions.mode() & 0o111 != 0o111 {
+      permissions.set_mode(permissions.mode() | 0o111);
+      std::fs::set_permissions(&path, permissions)
+        .map_err(|error| format!("Cannot make {} runnable: {error}", path.display()))?;
+    }
+  }
   let configured = std::process::Command::new("bash")
     .arg(source.join("configure"))
     .args([
