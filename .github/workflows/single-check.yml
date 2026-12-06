@@ -17,7 +17,6 @@ permissions:
   contents: read
 
 jobs:
-  # Same job id as Build's test job, so rust-cache restores that job's build.
   test:
     runs-on: windows-latest
     timeout-minutes: 30
@@ -29,11 +28,12 @@ jobs:
         # Installs the exact Rust, components and target named in rust-toolchain.toml.
         run: rustup toolchain install
 
-      # Reads the Build test job's cache and never overwrites it.
+      # Reads the cache of the Build job that runs this gate (its `shared-key`), never overwriting it.
       - name: Cache Rust dependencies
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: . -> target
+          shared-key: ${{ inputs.check == 'test:video' && 'windows-video' || inputs.check == 'test:installer' && 'windows-lint' || 'windows-app' }}
           save-if: false
 
       - name: Run ${{ inputs.check }}

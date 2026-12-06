@@ -20,6 +20,9 @@ concurrency:
   group: build-${{ github.ref }}
   cancel-in-progress: true
 
+# Jobs run side by side, each grouped around the builds its steps share. Each job's Rust cache has
+# a fixed `shared-key`; the Pre-release check's matching jobs restore the same caches, since a tag
+# can read the caches main saved.
 jobs:
   lint:
     runs-on: windows-latest
@@ -37,6 +40,7 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: . -> target
+          shared-key: windows-lint
           # Failing runs still save the build, so the next run does not compile from scratch.
           cache-on-failure: true
 
@@ -64,7 +68,8 @@ jobs:
         run: |
           cargo check --manifest-path Cargo.toml --features native-settings,msix
 
-  test:
+  # The app's library tests with its default features.
+  test-unit:
     runs-on: windows-latest
     steps:
       - name: Checkout repository
@@ -80,6 +85,7 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: . -> target
+          shared-key: windows-unit
           # Failing runs still save the build, so the next run does not compile from scratch.
           cache-on-failure: true
 
@@ -87,36 +93,69 @@ jobs:
         working-directory: .
         run: cargo test --lib -- --test-threads=1
 
+  # The video engine and lab on their own.
+  test-video:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+
+      - name: Setup Rust
+        # Installs the exact Rust, components and target named in rust-toolchain.toml.
+        run: rustup toolchain install
+
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: . -> target
+          shared-key: windows-video
+          # Failing runs still save the build, so the next run does not compile from scratch.
+          cache-on-failure: true
+
       - name: Isolated native video contracts and software AAC calibration
         run: cargo xtask test:video
-
-      - name: Native recorder against a real engine worker with synthetic sources
-        timeout-minutes: 20
-        run: cargo xtask test:recording
 
       # Failing pipeline tests keep their recordings in %TEMP% ("Kept … for diagnosis").
       - name: Collect kept recordings
         if: failure()
         shell: pwsh
-        run: |
-          $out = (New-Item -ItemType Directory -Force artifacts/ci-recordings).FullName
-          # Copy every kept recording flat, without dot-folders (upload-artifact skips hidden paths).
-          Get-ChildItem $env:TEMP -Recurse -File -Force -Include *.mp4, *.gif -ErrorAction SilentlyContinue |
-            Where-Object { $_.FullName -match '\\(flinch-test-runs|\.tmp[^\\]*)\\' } |
-            ForEach-Object {
-              # %TEMP% may be an 8.3 short path while FullName is long, so cut at the folder name.
-              $name = (($_.FullName -replace '^.*?\\(?=flinch-test-runs\\|\.tmp)', '') -replace '[\\.]+', '_') + $_.Extension
-              Copy-Item $_.FullName (Join-Path $out $name)
-              Write-Host "Kept $($_.FullName) ($($_.Length) bytes)"
-            }
+        run: ./scripts/collect-kept-recordings.ps1
 
       - name: Upload kept recordings
         if: failure()
         uses: actions/upload-artifact@v7
         with:
-          name: kept-recordings
+          name: kept-recordings-video
           path: artifacts/ci-recordings/
           if-no-files-found: ignore
+
+  # Everything built with `--no-default-features --features native-settings`: the recorder against
+  # a real worker, the settings models and headless UI, and the integration tests.
+  test-app:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+
+      - name: Setup Rust
+        # Installs the exact Rust, components and target named in rust-toolchain.toml.
+        run: rustup toolchain install
+
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: . -> target
+          shared-key: windows-app
+          # Failing runs still save the build, so the next run does not compile from scratch.
+          cache-on-failure: true
+
+      - name: Native recorder against a real engine worker with synthetic sources
+        timeout-minutes: 20
+        run: cargo xtask test:recording
 
       # Desktop gates (test:*:desktop) need a real interactive desktop; they run locally in
       # check:release, never on the runner.
@@ -130,6 +169,20 @@ jobs:
       - name: Rust integration tests
         working-directory: .
         run: cargo xtask test:run --integration-only
+
+      # Failing pipeline tests keep their recordings in %TEMP% ("Kept … for diagnosis").
+      - name: Collect kept recordings
+        if: failure()
+        shell: pwsh
+        run: ./scripts/collect-kept-recordings.ps1
+
+      - name: Upload kept recordings
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: kept-recordings-app
+          path: artifacts/ci-recordings/
+          if-no-files-found: ignore
 
   linux:
     # The release packages build in Debian 12 (the oldest glibc and PipeWire Flinch supports), so
@@ -162,6 +215,7 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: . -> target
+          shared-key: linux
           # Failing runs still save the build, so the next run does not compile from scratch.
           cache-on-failure: true
 
@@ -188,6 +242,7 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: . -> target
+          shared-key: windows-coverage
           # Failing runs still save the build, so the next run does not compile from scratch.
           cache-on-failure: true
 

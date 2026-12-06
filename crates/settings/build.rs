@@ -92,14 +92,14 @@ fn build_ui() -> Result<(), Box<dyn std::error::Error>> {
     println!("cargo:rerun-if-changed={}", dialog.display());
     let dialog = serde_json::to_string(&dialog.display().to_string())?;
     entry = output.join("linux.slint");
-    fs::write(
+    write_if_changed(
       &entry,
-      format!(
+      &format!(
         "export * from {settings};\nexport {{ SelectionOverlay, ToolbarButton, EditorHandle, WidthRow, TextOffset, HintPill }} from {overlay};\nexport {{ TaskDialogWindow, TaskDialogButtonData }} from {dialog};\n"
       ),
     )?;
   }
-  fs::write(output.join("copy.slint"), copy)?;
+  write_if_changed(&output.join("copy.slint"), &copy)?;
   let config = slint_build::CompilerConfiguration::new()
     .with_style("fluent".into())
     .with_include_paths(vec![output]);
@@ -114,4 +114,15 @@ fn build_ui() -> Result<(), Box<dyn std::error::Error>> {
       .compile()?;
   }
   Ok(())
+}
+
+/// Writes a generated Slint file only when its text changes. The Slint compiler marks every file
+/// it reads as a build input, so a rewrite on each run would make this script, and every crate
+/// built on it, stale on every build.
+#[cfg(feature = "ui")]
+fn write_if_changed(path: &std::path::Path, contents: &str) -> std::io::Result<()> {
+  if std::fs::read_to_string(path).is_ok_and(|current| current == contents) {
+    return Ok(());
+  }
+  std::fs::write(path, contents)
 }
