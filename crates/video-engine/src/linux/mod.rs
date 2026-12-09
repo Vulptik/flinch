@@ -8,4 +8,4 @@ pub mod supervisor;
 pub mod worker;
 pub mod x264;
 
-pub use worker::{PIPEWIRE_NODE_ARGUMENT, SYNTHETIC_ARGUMENT, worker};
+pub use worker::{PIPEWIRE_NODE_ARGUMENT, PIPEWIRE_SIZE_ARGUMENT, SYNTHETIC_ARGUMENT, worker};

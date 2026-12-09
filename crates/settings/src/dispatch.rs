@@ -56,6 +56,23 @@ mod tests {
     assert_eq!(queue.take(), Some("video"));
   }
 
+  /// An open request carries the activation token of the click that made it: a coalesced older
+  /// request's token is dropped with it, and a token is handed out once.
+  #[test]
+  fn only_the_newest_request_keeps_its_activation_token() {
+    let mut queue = CoalescedEvent::new();
+    assert!(queue.submit(("settings", Some("kwin-162".to_owned()))));
+    assert!(!queue.submit(("hotkeys", None)));
+    assert_eq!(queue.take(), Some(("hotkeys", None)));
+    assert_eq!(queue.take(), None);
+    assert!(queue.submit(("settings", Some("kwin-163".to_owned()))));
+    assert_eq!(
+      queue.take(),
+      Some(("settings", Some("kwin-163".to_owned())))
+    );
+    assert_eq!(queue.take(), None);
+  }
+
   #[test]
   fn failed_dispatch_can_be_retried_without_stranding_the_pending_request() {
     let mut queue = CoalescedEvent::new();

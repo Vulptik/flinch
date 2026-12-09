@@ -49,6 +49,11 @@ pub(crate) trait Platform: Media<Gpu = Frames, Compositor = Absent> {
   fn clicks(opening: &Self::Opening) -> Option<Self::Clicks>;
   /// Opens the screen stream and gives its picture size.
   fn open(opening: Self::Opening, spec: &SessionSpec) -> Result<(Self::Stream, (u32, u32))>;
+  /// The recorded region in the stream's pixels, for a region in the monitor's pixels and a
+  /// stream of `display` size. They are the same where the stream is the monitor at its size.
+  fn stream_region(region: Region, _spec: &SessionSpec, _display: (u32, u32)) -> Region {
+    region
+  }
   /// Opens the encoder for `width` x `height` and gives the encoder it selected.
   fn encoder(width: u32, height: u32, spec: &SessionSpec) -> Result<(Self::Encoder, EncoderKind)>;
   fn backend() -> Backend;
@@ -94,6 +99,9 @@ where
         None
       };
       let (stream, size) = P::open(opening, &spec)?;
+      spec.region = spec
+        .region
+        .map(|region| P::stream_region(region, &spec, size));
       (Capture::Stream(stream), size)
     },
   };

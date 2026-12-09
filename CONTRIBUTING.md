@@ -13,7 +13,8 @@ about it.
 ## Where to start
 
 Flinch runs on Windows, macOS and Linux. Changes to one platform should leave the others as they
-are; open an issue first for anything that crosses platforms so we can talk through the approach. Run `cargo xtask doctor` to check your setup, and read the
+are; open an issue first for anything that crosses platforms so we can talk through the approach. On Windows, run `cargo xtask doctor` to check your setup; on Linux, install the
+[Linux prerequisites](#linux-prerequisites) instead. Read the
 [architecture overview](docs/architecture.md) first. Each row names where the code lives and the
 nearest quiet check; broaden validation when a change crosses boundaries.
 
@@ -31,6 +32,24 @@ nearest quiet check; broaden validation when a change crosses boundaries.
 | Development tooling | `crates/xtask/`, `scripts/` | `cargo xtask test:tooling` |
 
 `cargo xtask test:run --list` previews what a test mode runs before you start it.
+
+### Linux prerequisites
+
+The Linux build needs a C toolchain, `nasm`, `clang` and these development libraries.
+
+Debian and Ubuntu:
+
+```sh
+sudo apt install build-essential pkg-config nasm clang libclang-dev libpipewire-0.3-dev \
+  libfontconfig1-dev libfreetype-dev libasound2-dev libxkbcommon-dev libwayland-dev
+```
+
+Fedora:
+
+```sh
+sudo dnf install gcc pkgconf-pkg-config nasm clang clang-devel pipewire-devel fontconfig-devel \
+  freetype-devel alsa-lib-devel libxkbcommon-devel wayland-devel
+```
 
 ## A few rules
 

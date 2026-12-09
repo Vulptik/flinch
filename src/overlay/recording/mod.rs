@@ -10,6 +10,8 @@ mod commands;
 pub mod events;
 #[cfg(target_os = "linux")]
 mod linux;
+#[cfg(target_os = "linux")]
+pub(crate) use linux::FillsOutput;
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(windows)]

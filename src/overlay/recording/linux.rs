@@ -136,6 +136,19 @@ fn placement(
   })
 }
 
+/// The recorded area fills its output. The border and toolbar stay outside the area so they are
+/// never recorded, so they have nowhere to go: the recording runs without them.
+#[derive(Debug)]
+pub(crate) struct FillsOutput;
+
+impl std::fmt::Display for FillsOutput {
+  fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    formatter.write_str("The recorded area fills its screen, leaving no room for the toolbar")
+  }
+}
+
+impl std::error::Error for FillsOutput {}
+
 /// The border's full extent around `region`, and the part of it on an output of `size`; `None`
 /// when the area fills the output and leaves the border no room.
 fn border_bounds(region: RECT, size: (i32, i32)) -> Option<(RECT, RECT)> {
@@ -408,8 +421,7 @@ impl Hud {
       .find(|(_, (name, _))| name.as_deref() == Some(placement.output.as_str()))
       .map(|(output, (_, scale))| (output.clone(), (*scale).max(1)))
       .ok_or_else(|| anyhow!("Output {} is gone", placement.output))?;
-    let (outer, shown) = border_bounds(placement.region, placement.size)
-      .ok_or_else(|| anyhow!("The recorded area leaves no room for its border"))?;
+    let (outer, shown) = border_bounds(placement.region, placement.size).ok_or(FillsOutput)?;
 
     let mut kit = canvas::Kit::new()?;
     let mut model = ToolbarModel::new(start_time, lang);
@@ -1230,6 +1242,8 @@ mod tests {
       bottom: 1080,
     };
     assert!(border_bounds(whole, (1920, 1080)).is_none());
+    // The GIF front-end tells this expected case from a real failure.
+    assert!(anyhow::Error::from(FillsOutput).is::<FillsOutput>());
     // One at the output's edge keeps its other sides.
     let (outer, shown) = border_bounds(
       RECT {

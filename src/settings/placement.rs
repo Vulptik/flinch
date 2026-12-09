@@ -384,7 +384,8 @@ pub(super) fn remember(window: &SettingsWindow) {
           }
         }
       }),
-      Err(error) => tracing::warn!(%error, "Cannot read settings window position"),
+      // The only error is "not supported": Wayland never tells a client where its window is.
+      Err(error) => tracing::debug!(%error, "Settings window position unavailable"),
     }
   });
 }

@@ -378,6 +378,18 @@ impl Window {
     }
 
     #[inline]
+    pub(crate) fn activate_with_token(&self, token: crate::window::ActivationToken) {
+        match self {
+            #[cfg(x11_platform)]
+            Window::X(w) => w.focus_window(),
+            #[cfg(wayland_platform)]
+            Window::Wayland(w) => w.activate_with_token(token),
+        }
+        #[cfg(not(wayland_platform))]
+        let _ = token;
+    }
+
+    #[inline]
     pub fn set_min_inner_size(&self, dimensions: Option<Size>) {
         x11_or_wayland!(match self; Window(w) => w.set_min_inner_size(dimensions))
     }

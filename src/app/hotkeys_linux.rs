@@ -29,6 +29,11 @@ pub fn uses_portal() -> bool {
   PORTAL.load(std::sync::atomic::Ordering::Acquire)
 }
 
+/// Clears the portal route once its manager is gone, so a later manager starts fresh.
+pub(super) fn reset_portal() {
+  PORTAL.store(false, std::sync::atomic::Ordering::Release);
+}
+
 const SCHEMA: &str = "org.gnome.settings-daemon.plugins.media-keys";
 const LIST_KEY: &str = "custom-keybindings";
 const ENTRY_SCHEMA: &str = "org.gnome.settings-daemon.plugins.media-keys.custom-keybinding";
@@ -63,6 +68,13 @@ impl Manager {
       return GlobalHotKeyManager::new()
         .map(Self::X11)
         .map_err(|error| error.to_string());
+    }
+    // Every Wayland route below writes to the developer's own desktop (GNOME's settings, Sway's
+    // bindings, a portal session that may show a dialog), so unit tests take none of them unless
+    // asked to.
+    #[cfg(test)]
+    if std::env::var_os("FLINCH_TEST_REAL_HOTKEYS").is_none() {
+      return Ok(Self::Unsupported);
     }
     // GNOME's custom shortcuts live outside the sandbox, so Flatpak always takes the portal.
     if !crate::app::desktop_entry::sandboxed()

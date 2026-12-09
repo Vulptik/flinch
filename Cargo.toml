@@ -189,6 +189,9 @@ objc2-user-notifications = { version = "0.3.2", default-features = false, featur
 [target.'cfg(target_os = "linux")'.dependencies]
 # Linux tray needs a backend; ksni is StatusNotifierItem over D-Bus, without GTK.
 tray-icon = { version = "0.26.1", default-features = false, features = ["ksni"] }
+# The tray's own ksni (same version line and features, so Cargo keeps one copy): its click
+# handlers hand out the desktop's XDG activation token, which raises a window on Wayland.
+ksni = { version = "0.3.6", default-features = false, features = ["async-io", "blocking"] }
 # XDG desktop portals: Screenshot for capture on Wayland (and sandboxed X11), FileChooser for pickers,
 # Background for Start at Boot inside Flatpak, GlobalShortcuts for hotkeys there and on other Wayland
 # desktops than GNOME.

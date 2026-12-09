@@ -39,15 +39,20 @@ pub(crate) struct ScreenCast {
 
 impl ScreenCast {
   /// Connects to `node` over the portal's PipeWire connection and waits for the compositor to
-  /// agree on a format. Returns the source and the stream's picture size.
-  pub(crate) fn connect(remote: OwnedFd, node: u32) -> Result<(Self, (u32, u32))> {
+  /// agree on a format, asking for `preferred` (the size the portal reported) when known.
+  /// Returns the source and the stream's picture size.
+  pub(crate) fn connect(
+    remote: OwnedFd,
+    node: u32,
+    preferred: Option<(u32, u32)>,
+  ) -> Result<(Self, (u32, u32))> {
     let shared = Arc::new(Shared::new(STAGE));
     let (quit, quits) = pw::channel::channel::<()>();
     let owner = shared.clone();
     let thread = std::thread::Builder::new()
       .name("PipeWire capture".into())
       .spawn(move || {
-        if let Err(error) = run(remote, node, &owner, quits) {
+        if let Err(error) = run(remote, node, preferred, &owner, quits) {
           owner.fail(error);
         }
       })
@@ -113,6 +118,7 @@ impl Drop for ScreenCast {
 fn run(
   remote: OwnedFd,
   node: u32,
+  preferred: Option<(u32, u32)>,
   shared: &Arc<Shared>,
   quits: pw::channel::Receiver<()>,
 ) -> Result<()> {
@@ -173,7 +179,7 @@ fn run(
     })
     .register()
     .map_err(native("stream callbacks"))?;
-  let format = pod(&format_choices())?;
+  let format = pod(&format_choices(preferred))?;
   let buffers = pod(&shared_memory_buffers())?;
   let header = pod(&header_meta())?;
   let mut params = [
@@ -333,10 +339,18 @@ fn pod(value: &spa::pod::Value) -> Result<Vec<u8>> {
     .map_err(|e| stream_error(format!("Parameter encoding: {e:?}")))
 }
 
-/// BGRx or BGRA at any size and rate; the compositor picks.
-fn format_choices() -> spa::pod::Value {
+/// The largest picture asked for; the frame byte limit refuses anything bigger anyway.
+const MAX_SIDE: u32 = 8192;
+
+/// BGRx or BGRA at any size and rate; the compositor picks. A compositor that offers a range of
+/// sizes (KWin does) settles on the default, so it is the screen's own size when the portal gave
+/// one: any other default would make the compositor scale the screen to it.
+fn format_choices(preferred: Option<(u32, u32)>) -> spa::pod::Value {
   use spa::param::{format::*, video::VideoFormat};
   use spa::utils::{Fraction, Rectangle};
+  let (width, height) = preferred
+    .map(|(width, height)| (width.clamp(1, MAX_SIDE), height.clamp(1, MAX_SIDE)))
+    .unwrap_or((1920, 1080));
   spa::pod::Value::Object(spa::pod::object!(
     spa::utils::SpaTypes::ObjectParamFormat,
     spa::param::ParamType::EnumFormat,
@@ -356,17 +370,14 @@ fn format_choices() -> spa::pod::Value {
       Choice,
       Range,
       Rectangle,
-      Rectangle {
-        width: 1920,
-        height: 1080
-      },
+      Rectangle { width, height },
       Rectangle {
         width: 1,
         height: 1
       },
       Rectangle {
-        width: 8192,
-        height: 8192
+        width: MAX_SIDE,
+        height: MAX_SIDE
       }
     ),
     spa::pod::property!(
@@ -444,5 +455,40 @@ impl CaptureSource<Frames> for ScreenCast {
   }
   fn take_pointer_failures(&mut self) -> Vec<EngineError> {
     Vec::new()
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+  use spa::pod::{ChoiceValue, Value};
+  use spa::utils::{Choice, ChoiceEnum};
+
+  /// The default of the format's size range.
+  fn default_size(value: Value) -> Option<(u32, u32)> {
+    let Value::Object(object) = value else {
+      return None;
+    };
+    let key = spa::param::format::FormatProperties::VideoSize.as_raw();
+    match object.properties.into_iter().find(|p| p.key == key)?.value {
+      Value::Choice(ChoiceValue::Rectangle(Choice(_, ChoiceEnum::Range { default, .. }))) => {
+        Some((default.width, default.height))
+      },
+      _ => None,
+    }
+  }
+
+  #[test]
+  fn the_screen_size_is_the_default_size() {
+    assert_eq!(
+      default_size(format_choices(Some((2560, 1440)))),
+      Some((2560, 1440))
+    );
+    assert_eq!(default_size(format_choices(None)), Some((1920, 1080)));
+    assert_eq!(
+      default_size(format_choices(Some((20000, 0)))),
+      Some((MAX_SIDE, 1))
+    );
+    assert!(pod(&format_choices(Some((2560, 1440)))).is_ok());
   }
 }

@@ -484,7 +484,8 @@ pub fn dispatch(task: &str, options: &[String]) -> Result<()> {
     "test:linux" | "test:macos" => {
       desktop_only(task)?;
       // One run, so the settings crate gets the Slint features the app turns on.
-      let mut args = vec!["test", "--lib"];
+      // `--no-fail-fast`: a failure in one crate still shows the other crates' results.
+      let mut args = vec!["test", "--lib", "--no-fail-fast"];
       for package in DESKTOP_PACKAGES {
         args.extend(["-p", package]);
       }

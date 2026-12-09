@@ -45,6 +45,11 @@ pub trait WindowExtStartupNotify {
     ///
     /// The token will be delivered inside
     fn request_activation_token(&self) -> Result<AsyncRequestSerial, NotSupportedError>;
+
+    /// Raises and focuses this existing window with a token the compositor issued for a user
+    /// action, such as a click in another client. On X11 it focuses the window as
+    /// [`Window::focus_window`](crate::window::Window::focus_window) does.
+    fn activate_with_token(&self, token: ActivationToken);
 }
 
 pub trait WindowAttributesExtStartupNotify {
@@ -71,6 +76,10 @@ impl EventLoopExtStartupNotify for ActiveEventLoop {
 impl WindowExtStartupNotify for Window {
     fn request_activation_token(&self) -> Result<AsyncRequestSerial, NotSupportedError> {
         self.window.request_activation_token()
+    }
+
+    fn activate_with_token(&self, token: ActivationToken) {
+        self.window.activate_with_token(token)
     }
 }
 

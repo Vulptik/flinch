@@ -317,6 +317,11 @@ impl Toolbar {
       Ok(()) => Self {
         shown: Some((controls, events)),
       },
+      // Expected for a full-screen GIF: it is stopped from the tray or its shortcut.
+      Err(error) if error.is::<crate::overlay::recording::FillsOutput>() => {
+        tracing::info!(%error, "Full-screen GIF records without its toolbar");
+        Self { shown: None }
+      },
       Err(error) => {
         tracing::warn!(error = %format!("{error:#}"), "GIF recording toolbar unavailable");
         Self { shown: None }

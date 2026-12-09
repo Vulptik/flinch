@@ -42,13 +42,35 @@ pub(crate) async fn portal_connection() -> ashpd::Result<ashpd::zbus::Connection
 /// entry in the system data directories) or empty for an unpackaged build, which hides the
 /// Installation row. Only native packages check for updates; Flatpak updates itself.
 pub(crate) fn channel() -> &'static str {
-  if sandboxed() {
-    "flatpak"
-  } else if packaged_entry(&system_data_dirs()).is_some() {
+  channel_with(sandboxed(), &system_data_dirs())
+}
+
+/// `channel` for a given sandbox state and data directories. Flatpak exports its apps' entries
+/// into data directories of their own, which most distributions list in `XDG_DATA_DIRS`; an entry
+/// there belongs to the Flatpak copy, not to this executable, so it does not make this a package.
+fn channel_with(sandboxed: bool, dirs: &[PathBuf]) -> &'static str {
+  if sandboxed {
+    return "flatpak";
+  }
+  let native: Vec<PathBuf> = dirs
+    .iter()
+    .filter(|dir| !flatpak_exports(dir))
+    .cloned()
+    .collect();
+  if packaged_entry(&native).is_some() {
     "package"
   } else {
     ""
   }
+}
+
+/// Whether a data directory lies inside a Flatpak exports tree, such as
+/// `/var/lib/flatpak/exports/share` or `~/.local/share/flatpak/exports/share`.
+fn flatpak_exports(dir: &Path) -> bool {
+  let parts: Vec<_> = dir.components().map(|part| part.as_os_str()).collect();
+  parts
+    .windows(2)
+    .any(|pair| pair[0] == "flatpak" && pair[1] == "exports")
 }
 
 /// Tags every later window with the app id and makes sure a desktop entry carries it. Runs once
@@ -207,6 +229,31 @@ mod tests {
     let entry = applications.join(format!("{APP_ID}.desktop"));
     std::fs::write(&entry, "[Desktop Entry]\n").expect("entry");
     assert_eq!(packaged_entry(&dirs), Some(entry));
+  }
+
+  fn write_entry(data_dir: &Path) {
+    let applications = data_dir.join("applications");
+    std::fs::create_dir_all(&applications).expect("applications dir");
+    std::fs::write(
+      applications.join(format!("{APP_ID}.desktop")),
+      "[Desktop Entry]\n",
+    )
+    .expect("entry");
+  }
+
+  #[test]
+  fn a_flatpak_export_is_not_a_native_package() {
+    let root = tempfile::tempdir().expect("temp dir");
+    let system = root.path().join("var/lib/flatpak/exports/share");
+    let user = root.path().join("home/.local/share/flatpak/exports/share");
+    write_entry(&system);
+    write_entry(&user);
+    assert_eq!(channel_with(false, &[system.clone(), user.clone()]), "");
+    let usr = root.path().join("usr/share");
+    write_entry(&usr);
+    assert_eq!(channel_with(false, &[system, usr.clone(), user]), "package");
+    assert_eq!(channel_with(true, &[usr]), "flatpak");
+    assert_eq!(channel_with(false, &[]), "");
   }
 
   #[test]

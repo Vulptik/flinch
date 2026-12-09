@@ -122,28 +122,37 @@ impl Launch for crate::video::screencast::ScreenStream {
     tracing::info!(
       node = stream.node,
       shared = ?stream.size,
+      source = ?stream.source_type,
       display = %spec.monitor,
       "Screen portal shared a stream"
     );
-    // KDE's picker also shares a region or a window, and its saved token shares it again at every
-    // recording. Flinch's areas are on the whole monitor, so it asks once more with the picker.
-    if !shares_whole_monitor(stream.size, monitor) {
+    // KDE's picker also shares a region, a window or a new virtual output, and its saved token
+    // shares it again at every recording. Flinch's areas are on a real monitor, so it asks once
+    // more with the picker.
+    if let Some(refused) = refused_share(stream.source_type, stream.size, monitor) {
       tracing::warn!(
         shared = ?stream.size,
+        source = ?stream.source_type,
         display = %spec.monitor,
-        "Screen portal shared part of the screen; asking again"
+        "Screen portal shared {refused}; asking again"
       );
       drop(stream);
-      crate::video::screencast::forget_token();
+      // A failure is logged where it happens; the picker then may not show again.
+      let _ = crate::video::screencast::forget_token();
       stream = crate::video::screencast::request(spec.cursor)?;
-      tracing::info!(node = stream.node, shared = ?stream.size, "Screen portal shared a stream");
-      if !shares_whole_monitor(stream.size, monitor) {
-        crate::video::screencast::forget_token();
+      tracing::info!(
+        node = stream.node,
+        shared = ?stream.size,
+        source = ?stream.source_type,
+        "Screen portal shared a stream"
+      );
+      if let Some(refused) = refused_share(stream.source_type, stream.size, monitor) {
+        let _ = crate::video::screencast::forget_token();
         return Err(EngineError::new(
           flinch_video_engine::ErrorKind::Capability,
           "screen portal",
           format!(
-            "The desktop shared {:?} of the {} screen, not the whole screen",
+            "The desktop shared {refused} ({:?}), not the whole {} screen",
             stream.size, spec.monitor
           ),
         ));
@@ -152,15 +161,21 @@ impl Launch for crate::video::screencast::ScreenStream {
     let executable =
       std::env::current_exe().map_err(|e| EngineError::io("video worker executable", e))?;
     let node = stream.node.to_string();
-    let host = HostSession::launch_inheriting(
-      &executable,
-      &[
-        crate::video::native::WORKER_SWITCH,
-        flinch_video_engine::linux::PIPEWIRE_NODE_ARGUMENT,
-        &node,
-      ],
-      &stream.remote,
-    )?;
+    let mut arguments = vec![
+      crate::video::native::WORKER_SWITCH.to_owned(),
+      flinch_video_engine::linux::PIPEWIRE_NODE_ARGUMENT.to_owned(),
+      node,
+    ];
+    // The stream's real size, which the worker asks PipeWire for so the compositor does not scale
+    // the screen to some other size.
+    if let Some(size) = size_argument(stream.size) {
+      arguments.extend([
+        flinch_video_engine::linux::PIPEWIRE_SIZE_ARGUMENT.to_owned(),
+        size,
+      ]);
+    }
+    let arguments: Vec<&str> = arguments.iter().map(String::as_str).collect();
+    let host = HostSession::launch_inheriting(&executable, &arguments, &stream.remote)?;
     Ok((host, stream))
   }
 }
@@ -246,6 +261,30 @@ impl<K: Launch> Host for PreparedHost<K> {
 fn monitor_size(identity: &str) -> Option<(u32, u32)> {
   let (width, height) = identity.rsplit(',').next()?.split_once('x')?;
   Some((width.parse().ok()?, height.parse().ok()?))
+}
+
+/// The worker's `WIDTHxHEIGHT` for a size the portal reported, when it reported a real one.
+#[cfg(target_os = "linux")]
+fn size_argument(size: Option<(i32, i32)>) -> Option<String> {
+  let (width, height) = size?;
+  (width > 0 && height > 0).then(|| format!("{width}x{height}"))
+}
+
+/// Why a shared stream cannot be recorded, if it cannot: a new virtual output (KDE's picker
+/// offers one beside the monitors, and it may have the monitor's size) or part of the screen.
+#[cfg(target_os = "linux")]
+fn refused_share(
+  source: Option<ashpd::desktop::screencast::SourceType>,
+  shared: Option<(i32, i32)>,
+  monitor: Option<(u32, u32)>,
+) -> Option<&'static str> {
+  if source.is_some_and(|source| source.contains(ashpd::desktop::screencast::SourceType::VIRTUAL)) {
+    Some("a virtual output")
+  } else if !shares_whole_monitor(shared, monitor) {
+    Some("part of the screen")
+  } else {
+    None
+  }
 }
 
 /// Whether a shared stream is a whole monitor: the monitor's shape at any scale. A stream or a
@@ -1253,7 +1292,8 @@ pub(super) fn move_no_replace(from: &Path, to: &Path) -> std::io::Result<()> {
 
 #[cfg(all(test, target_os = "linux"))]
 mod portal_share_tests {
-  use super::{monitor_size, shares_whole_monitor};
+  use super::{monitor_size, refused_share, shares_whole_monitor, size_argument};
+  use ashpd::desktop::screencast::SourceType;
 
   #[test]
   fn monitor_size_reads_the_spec_identity() {
@@ -1275,5 +1315,35 @@ mod portal_share_tests {
     // Unknown sizes are taken as whole.
     assert!(shares_whole_monitor(None, monitor));
     assert!(shares_whole_monitor(Some((1403, 1090)), None));
+  }
+
+  #[test]
+  fn a_virtual_output_is_refused_even_at_the_monitor_size() {
+    let monitor = Some((2560, 1440));
+    let whole = Some((2560, 1440));
+    assert_eq!(
+      refused_share(Some(SourceType::MONITOR), whole, monitor),
+      None
+    );
+    assert_eq!(refused_share(None, whole, monitor), None);
+    assert_eq!(
+      refused_share(Some(SourceType::VIRTUAL), whole, monitor),
+      Some("a virtual output")
+    );
+    assert_eq!(
+      refused_share(Some(SourceType::MONITOR), Some((1403, 1090)), monitor),
+      Some("part of the screen")
+    );
+  }
+
+  #[test]
+  fn the_worker_gets_only_a_real_stream_size() {
+    assert_eq!(
+      size_argument(Some((2560, 1440))).as_deref(),
+      Some("2560x1440")
+    );
+    assert_eq!(size_argument(None), None);
+    assert_eq!(size_argument(Some((0, 1440))), None);
+    assert_eq!(size_argument(Some((2560, -1))), None);
   }
 }

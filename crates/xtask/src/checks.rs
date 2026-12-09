@@ -599,7 +599,7 @@ fn chromium_cursors(dir: &Path) -> Result<()> {
   vendored(dir, &CHROMIUM_CURSORS)
 }
 
-fn artifacts() -> Result<()> {
+fn artifacts(git: bool) -> Result<()> {
   fluent_icons(Path::new("resources/icons/fluent"))?;
   chromium_cursors(Path::new("resources/cursors"))?;
   let inventory: Vec<String> = serde_json::from_value(json("scripts/repository-artifacts.json")?)?;
@@ -613,6 +613,9 @@ fn artifacts() -> Result<()> {
         && !re(r"(?i)\.(exe|dll|msix|msixbundle|msi|pfx|p12|key|zip)$")?.is_match(file),
       "Invalid artifact {file}"
     );
+  }
+  if !git {
+    return Ok(());
   }
   // Git reads are captured with a finite deadline. Fixed arguments avoid shell interpolation.
   for args in [
@@ -737,11 +740,17 @@ fn workflow() -> Result<()> {
 }
 
 pub fn contracts() -> Result<()> {
-  crate::coverage::policy_contract()?;
+  let git = crate::process::git_checkout()?;
+  if !git {
+    println!(
+      "No git checkout: skipping the coverage history and tracked-artifact checks; run check:contracts in a clone to include them"
+    );
+  }
+  crate::coverage::policy_contract(git)?;
   config()?;
   native()?;
   packaging()?;
-  artifacts()?;
+  artifacts(git)?;
   workflow()?;
   installer()?;
   println!(

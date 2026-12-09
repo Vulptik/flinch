@@ -59,11 +59,13 @@ static GENERATION: AtomicU64 = AtomicU64::new(0);
 /// The same for quick look: a new capture, or closing it, stops the last one's worker.
 static PEEK: AtomicU64 = AtomicU64::new(0);
 
-/// Opens the window, or brings it back with a fresh list when it is already open.
-pub(crate) fn open(app: &AppHandle) -> Result<(), String> {
+/// Opens the window, or brings it back with a fresh list when it is already open. `activation` is
+/// the XDG activation token of the click that asked (a tray click on Linux), which lets an open
+/// window come forward on Wayland.
+pub(crate) fn open(app: &AppHandle, activation: Option<String>) -> Result<(), String> {
   let app = app.clone();
   slint::invoke_from_event_loop(move || {
-    if let Err(error) = show(&app) {
+    if let Err(error) = show(&app, activation) {
       tracing::error!(%error, "Cannot open Recent Captures");
       let labels = crate::i18n::tray(&crate::i18n::get_lang(&app));
       crate::notifications::show_error(&app, labels.recent, "recent_error_open");
@@ -96,7 +98,7 @@ pub(super) fn shutdown() {
   });
 }
 
-fn show(app: &AppHandle) -> Result<(), String> {
+fn show(app: &AppHandle, activation: Option<String>) -> Result<(), String> {
   let window = VIEW.with(|view| {
     let mut view = view.borrow_mut();
     if let Some(current) = view.as_ref() {
@@ -135,6 +137,10 @@ fn show(app: &AppHandle) -> Result<(), String> {
   }
   window.window().set_minimized(false);
   window.show().map_err(|error| error.to_string())?;
+  #[cfg(target_os = "linux")]
+  super::activation::raise(window.window(), activation);
+  #[cfg(not(target_os = "linux"))]
+  let _ = activation;
   #[cfg(target_os = "macos")]
   crate::app::platform::place_window_buttons(window.as_weak());
   window.invoke_focus_grid();

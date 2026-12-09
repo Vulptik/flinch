@@ -381,6 +381,8 @@ mod tests {
   }
 
   fn meter_scenario() {
+    // The presenter spawns its loads on the worker runtime, which another test may not have made.
+    crate::app::runtime::test_runtime();
     DEVICES.with(|devices| {
       devices.set(Devices {
         list: scripted_list,

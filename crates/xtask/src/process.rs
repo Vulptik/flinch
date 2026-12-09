@@ -131,6 +131,19 @@ fn execute(cmd: &mut Command, seconds: u64, echo: bool) -> Result<String> {
   }
 }
 
+/// Whether this is a git checkout with a commit. A source download has none, so local checks that
+/// read Git skip those steps; CI always checks out the repository, so there a missing one fails.
+pub fn git_checkout() -> Result<bool> {
+  if capture(command("git").args(["rev-parse", "--verify", "HEAD"]), 10).is_ok() {
+    return Ok(true);
+  }
+  anyhow::ensure!(
+    std::env::var_os("CI").is_none(),
+    "CI checks need a git checkout"
+  );
+  Ok(false)
+}
+
 pub fn cargo(args: &[&str]) -> Result<()> {
   run(command("cargo").args(args), 1800).map(|_| ())
 }

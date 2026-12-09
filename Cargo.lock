@@ -1621,6 +1621,7 @@ dependencies = [
  "global-hotkey",
  "glutin",
  "image",
+ "ksni",
  "libc",
  "memmap2",
  "mimalloc",

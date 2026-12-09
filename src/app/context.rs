@@ -142,11 +142,20 @@ impl AppHandle {
     let clipboard = match arboard::Clipboard::new() {
       Ok(value) => Some(ClipboardState(Mutex::new(value))),
       Err(error) => {
+        // Inside Flatpak on Wayland the sandbox gets neither the data-control protocol nor an X
+        // server, so arboard has no clipboard there and `wl-copy` stands in.
+        #[cfg(target_os = "linux")]
+        if on_path("wl-copy") {
+          tracing::info!(%error, "No direct clipboard access; copies go through wl-copy");
+        } else {
+          tracing::warn!(%error, "No clipboard access and no wl-copy; copies will fail");
+        }
+        #[cfg(not(target_os = "linux"))]
         tracing::warn!(%error, "Clipboard initialization failed; clipboard operations will report unavailable");
         None
       },
     };
-    // Inside Flatpak on GNOME arboard has no clipboard; `wl-copy` stands in.
+    // Without arboard's clipboard, Linux copies go through `wl-copy`.
     #[cfg(target_os = "linux")]
     let wl_copy_fallback = clipboard.is_none();
     Self(Arc::new(Services {
@@ -222,6 +231,18 @@ impl Image<'_> {
       self.height,
     )?)
   }
+}
+
+/// Whether an executable of this name is in a `PATH` directory.
+#[cfg(target_os = "linux")]
+fn on_path(name: &str) -> bool {
+  use std::os::unix::fs::PermissionsExt;
+  std::env::var_os("PATH").is_some_and(|path| {
+    std::env::split_paths(&path).any(|dir| {
+      std::fs::metadata(dir.join(name))
+        .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
+    })
+  })
 }
 
 #[cfg(test)]

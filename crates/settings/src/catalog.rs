@@ -14,6 +14,9 @@ pub struct SearchEntry {
 }
 
 // Stable identifiers match existing tray/navigation and native setting IDs.
+/// The screen sharing row, which only Linux shows.
+const LINUX_ONLY: &str = "video-screen-sharing";
+
 const SETTINGS: &[(Section, &str, &str, &str)] = &[
   (
     Section::General,
@@ -256,6 +259,12 @@ const SETTINGS: &[(Section, &str, &str, &str)] = &[
     "microphone mic input device headset",
   ),
   (
+    Section::Videos,
+    LINUX_ONLY,
+    "videos_screen_sharing_source",
+    "screen sharing portal picker monitor choose again",
+  ),
+  (
     Section::Files,
     "files-filename-template",
     "system_filename_template",
@@ -332,6 +341,9 @@ impl Catalog {
     }
     let mut results = Vec::new();
     for &(section, id, label_key, keywords) in SETTINGS {
+      if id == LINUX_ONLY && !cfg!(target_os = "linux") {
+        continue;
+      }
       let label = self.text(platform_key(label_key))?;
       let section_key = match section {
         Section::General => "sidebar_general",

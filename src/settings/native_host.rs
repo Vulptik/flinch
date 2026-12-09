@@ -22,7 +22,7 @@ use flinch_settings::{
   edit::{EditDraft, FolderTarget, PreferenceEdit, ShortcutAction},
   model::{Section, SettingsSnapshot},
   save::{CloseDecision, EditSession, SaveRequest},
-  slint::{self, ComponentHandle, winit_030::WinitWindowAccessor},
+  slint::{self, ComponentHandle},
   ui::{self, Interaction, Presentation, SettingsState, SettingsWindow},
   windows,
 };
@@ -64,8 +64,10 @@ pub(super) struct Controller {
 thread_local! { static VIEW: RefCell<Option<View>> = const { RefCell::new(None) }; }
 thread_local! { static PREVIEW: RefCell<flinch_settings::preview::PreviewCooldown> = RefCell::new(flinch_settings::preview::PreviewCooldown::default()); }
 static GENERATION: AtomicU64 = AtomicU64::new(0);
-static PENDING_OPEN: Mutex<CoalescedEvent<(AppHandle, Option<Section>)>> =
-  Mutex::new(CoalescedEvent::new());
+/// The app, the page to show and the activation token of the click that asked, if any. Only the
+/// newest request is kept, so an older request's token is never used.
+type OpenRequest = (AppHandle, Option<Section>, Option<String>);
+static PENDING_OPEN: Mutex<CoalescedEvent<OpenRequest>> = Mutex::new(CoalescedEvent::new());
 static QUITTING: AtomicBool = AtomicBool::new(false);
 static UI_ACTIVE: AtomicBool = AtomicBool::new(false);
 static CONFLICT_REFRESH: AtomicBool = AtomicBool::new(false);
@@ -140,20 +142,30 @@ pub fn run() -> anyhow::Result<()> {
 
 /// Coalesce repeated tray/second-instance opens before submitting one UI event.
 pub(crate) fn show(app: &AppHandle, section: Option<Section>) -> Result<(), String> {
+  show_activated(app, section, None)
+}
+
+/// `show` for a user action that came with an XDG activation token (a tray click on Linux),
+/// which lets the window come forward on Wayland.
+pub(crate) fn show_activated(
+  app: &AppHandle,
+  section: Option<Section>,
+  activation: Option<String>,
+) -> Result<(), String> {
   if QUITTING.load(Ordering::Acquire) {
     return Err("Flinch is shutting down".into());
   }
   {
     let mut state = PENDING_OPEN.lock().map_err(|error| error.to_string())?;
-    if !state.submit((app.clone(), section)) {
+    if !state.submit((app.clone(), section, activation)) {
       return Ok(());
     }
   }
   slint::invoke_from_event_loop(|| {
     let request = PENDING_OPEN.lock().map(|mut state| state.take());
     match request {
-      Ok(Some((app, section))) => {
-        if let Err(error) = show_on_owner(app, section) {
+      Ok(Some((app, section, activation))) => {
+        if let Err(error) = show_on_owner(app, section, activation) {
           tracing::error!(%error, "Cannot open native settings");
         }
       },
@@ -183,8 +195,17 @@ pub(super) fn matching(generation: u64) -> Option<(SettingsWindow, Rc<RefCell<Co
   current().filter(|(_, controller)| controller.borrow().generation == generation)
 }
 
-fn show_on_owner(app: AppHandle, section: Option<Section>) -> Result<(), String> {
-  show_on_owner_with(app, section, crate::commands::config::load_config)
+fn show_on_owner(
+  app: AppHandle,
+  section: Option<Section>,
+  activation: Option<String>,
+) -> Result<(), String> {
+  show_on_owner_with(
+    app,
+    section,
+    activation,
+    crate::commands::config::load_config,
+  )
 }
 
 fn show_on_owner_with<
@@ -192,6 +213,7 @@ fn show_on_owner_with<
 >(
   app: AppHandle,
   section: Option<Section>,
+  activation: Option<String>,
   load: impl FnOnce(AppHandle) -> Fut + Send + 'static,
 ) -> Result<(), String> {
   let (window, _) = if let Some(view) = current() {
@@ -263,9 +285,16 @@ fn show_on_owner_with<
   }
   window.window().set_minimized(false);
   window.show().map_err(|error| error.to_string())?;
-  window
-    .window()
-    .with_winit_window(|window| window.focus_window());
+  #[cfg(target_os = "linux")]
+  super::activation::raise(window.window(), activation);
+  #[cfg(not(target_os = "linux"))]
+  {
+    use flinch_settings::slint::winit_030::WinitWindowAccessor;
+    let _ = activation;
+    window
+      .window()
+      .with_winit_window(|window| window.focus_window());
+  }
   #[cfg(target_os = "macos")]
   {
     crate::app::platform::place_window_buttons(window.as_weak());
@@ -497,6 +526,7 @@ fn action_error_key(action: &str) -> &'static str {
     "open-screenshots" | "open-videos" => "native_open_folder_error",
     "logs" => "native_open_logs_error",
     "copy-diagnostics" => "native_copy_error",
+    "screencast-forget" => "native_screencast_forget_error",
     action if FolderTarget::from_pick_action(action).is_some() => "native_folder_error",
     _ => "native_action_error",
   }
@@ -1421,6 +1451,11 @@ fn finish_action(
       state
         .set_diagnostics_copy_generation(state.get_diagnostics_copy_generation().wrapping_add(1));
     }
+    if action == "screencast-forget" && operation_succeeded {
+      let state = window.global::<SettingsState>();
+      state
+        .set_screencast_forget_generation(state.get_screencast_forget_generation().wrapping_add(1));
+    }
     if action == "reset" {
       window.set_confirming_reset(false);
     }
@@ -1531,6 +1566,13 @@ async fn perform_action(app: AppHandle, action: &str) -> Result<Option<Config>, 
       result => result?,
     },
     "logs" => crate::commands::open_support_logs().await?,
+    // The desktop's sharing dialog shows again at the next recording.
+    #[cfg(target_os = "linux")]
+    "screencast-forget" => {
+      if !is_probe() {
+        crate::video::screencast::forget_token()?;
+      }
+    },
     "open-screenshots" | "open-videos" => {
       let config = Config::current(&app);
       let capture = if action == "open-videos" {
@@ -1970,6 +2012,7 @@ mod template_error_tests {
         "open-videos",
         "logs",
         "copy-diagnostics",
+        "screencast-forget",
         "pick-folder-together",
       ] {
         let key = super::action_error_key(action);
@@ -2019,6 +2062,7 @@ mod template_error_tests {
       "open-videos",
       "logs",
       "copy-diagnostics",
+      "screencast-forget",
     ] {
       assert_eq!(
         super::settings_action_result(action, Err("Action failed".into())).err(),

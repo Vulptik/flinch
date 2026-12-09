@@ -628,6 +628,13 @@ impl Window {
     #[inline]
     pub fn focus_window(&self) {}
 
+    /// Asks the compositor to activate this window with a token it issued for a user action.
+    pub fn activate_with_token(&self, token: crate::window::ActivationToken) {
+        if let Some(xdg_activation) = self.xdg_activation.as_ref() {
+            xdg_activation.activate(token.token, self.surface());
+        }
+    }
+
     #[inline]
     pub fn surface(&self) -> &WlSurface {
         self.window.wl_surface()

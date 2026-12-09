@@ -58,6 +58,7 @@ pub fn configure_tray_menu(
 fn set_platform(interaction: &crate::ui::Interaction<'_>) {
   interaction.set_native_frame(cfg!(target_os = "macos"));
   interaction.set_macos(cfg!(target_os = "macos"));
+  interaction.set_linux(cfg!(target_os = "linux"));
 }
 
 fn set_families(families: &Typography<'_>) {

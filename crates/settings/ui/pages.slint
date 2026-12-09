@@ -212,6 +212,7 @@ export global SettingsState {
     // Every named action shows its failure beside its own control.
     out property <bool> action-error-contextual: error-action != "";
     in-out property <int> diagnostics-copy-generation: 0;
+    in-out property <int> screencast-forget-generation: 0;
     in-out property <bool> close-pending;
     in-out property <bool> close-timeout;
     in-out property <int> preview-cooldown;
@@ -245,6 +246,10 @@ export component Pages inherits VerticalLayout {
     private property <bool> diagnostics-copied: false;
     changed copy-generation => { root.diagnostics-copied = true; copied-reset.restart(); }
     copied-reset := Timer { interval: 2s; triggered => { self.running = false; root.diagnostics-copied = false; } }
+    private property <int> forget-generation: SettingsState.screencast-forget-generation;
+    private property <bool> screencast-forgotten: false;
+    changed forget-generation => { root.screencast-forgotten = true; forgotten-reset.restart(); }
+    forgotten-reset := Timer { interval: 4s; triggered => { self.running = false; root.screencast-forgotten = false; } }
     private property <bool> customize-files: false;
     in property <length> available-height;
     alignment: start; spacing: 0px;
@@ -433,6 +438,18 @@ export component Pages inherits VerticalLayout {
             if SettingsState.microphone: SelectRow { error: SettingsState.field-errors[41]; label: Copy.videos_microphone; options: SettingsState.microphone-options; control-width: 240px; current-index <=> SettingsState.microphone-index; edited => { SettingsState.edit-request("microphone-index"); } }
             if SettingsState.microphone: LevelRow { label: Copy.videos_microphone_level; level: SettingsState.microphone-level; problem: SettingsState.microphone-problem; }
         }
+        // Linux records the screen the desktop's sharing dialog gave it, and remembers that choice.
+        if Interaction.linux: SectionHeader { label: Copy.videos_screen_sharing_upper; }
+        if Interaction.linux: Card {
+            ButtonRow {
+                label: Copy.videos_screen_sharing_source;
+                description: root.screencast-forgotten ? Copy.videos_screen_sharing_forgotten : Copy.videos_screen_sharing_source_description;
+                button-label: Copy.videos_screen_sharing_choose_again;
+                enabled: !root.screencast-forgotten;
+                activated => { SettingsState.action("screencast-forget"); }
+            }
+        }
+        if Interaction.linux && SettingsState.error-action == "screencast-forget" && SettingsState.action-error != "": ActionError { horizontal-inset: 8px; action: SettingsState.error-action; }
     }
     if SettingsState.page == 5: VerticalLayout {
         alignment: start; spacing: 0px;

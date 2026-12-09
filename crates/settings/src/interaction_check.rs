@@ -66,6 +66,7 @@ pub const ACTIONS: &[&str] = &[
   "logs",
   "rate",
   "privacy",
+  "screencast-forget",
 ];
 
 pub fn click(window: &slint::Window, x: f32, y: f32) {
@@ -557,6 +558,8 @@ pub fn run(window: &SettingsWindow) -> Result<usize, String> {
       ("reset-folder-together", 5, 598.0, 263.0),
       ("reset-folder-screenshots", 5, 598.0, 269.0),
       ("reset-folder-videos", 5, 598.0, 321.0),
+      // Linux only: the fixture shows it on every platform.
+      ("screencast-forget", 4, 566.0, 616.0),
     ]
     .into_iter()
     .chain(ABOUT_ACTIONS.map(|(action, x, y)| (action, 6, x, y)))
@@ -579,12 +582,17 @@ pub fn run(window: &SettingsWindow) -> Result<usize, String> {
       window
         .global::<SettingsState>()
         .set_folder_index(i32::from(action.ends_with("-together")));
+      window
+        .global::<Interaction>()
+        .set_linux(action == "screencast-forget");
       window.set_page(page);
       window.global::<SettingsState>().set_action_error("".into());
       window
         .window()
         .take_snapshot()
         .map_err(|error| error.to_string())?;
+      // Rows below the fold are scrolled into view; a page change scrolls back to the top.
+      let y = y + reveal(window, y);
       for keyboard in [false, true] {
         actions.borrow_mut().clear();
         click_content(window.window(), x, y);
@@ -623,7 +631,13 @@ pub fn run(window: &SettingsWindow) -> Result<usize, String> {
       let visible_failure = folder_failure
         || matches!(
           action,
-          "import" | "export" | "open-screenshots" | "open-videos" | "logs" | "copy-diagnostics"
+          "import"
+            | "export"
+            | "open-screenshots"
+            | "open-videos"
+            | "logs"
+            | "copy-diagnostics"
+            | "screencast-forget"
         );
       let message = if visible_failure {
         crate::catalog::Catalog::load(locale)?
@@ -632,6 +646,7 @@ pub fn run(window: &SettingsWindow) -> Result<usize, String> {
             "export" => "native_export_error",
             "logs" => "native_open_logs_error",
             "copy-diagnostics" => "native_copy_error",
+            "screencast-forget" => "native_screencast_forget_error",
             _ if folder_failure => "native_folder_error",
             _ => "native_open_folder_error",
           })?

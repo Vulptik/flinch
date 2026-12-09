@@ -8,6 +8,9 @@ pub use flinch_settings::model::Section;
 use flinch_settings::model::SettingsSnapshot;
 
 #[cfg(all(feature = "native-settings", target_os = "linux"))]
+#[path = "activation_linux.rs"]
+pub(crate) mod activation;
+#[cfg(all(feature = "native-settings", target_os = "linux"))]
 #[path = "chrome_linux.rs"]
 pub(crate) mod chrome;
 #[cfg(all(feature = "native-settings", target_os = "macos"))]

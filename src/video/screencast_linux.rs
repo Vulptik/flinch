@@ -31,11 +31,13 @@ const PICKER_TIMEOUT: Duration = Duration::from_secs(120);
 /// The restore token's file in the configuration folder.
 const TOKEN_FILE: &str = "screencast-token";
 
-/// An open screen stream: the PipeWire connection, the stream's node and the screen's size.
+/// An open screen stream: the PipeWire connection, the stream's node, the screen's size and
+/// what the user shared (KDE's picker also offers a new virtual output).
 pub(crate) struct ScreenStream {
   pub remote: OwnedFd,
   pub node: u32,
   pub size: Option<(i32, i32)>,
+  pub source_type: Option<ashpd::desktop::screencast::SourceType>,
   /// Dropping it ends the portal session.
   _close: tokio::sync::oneshot::Sender<()>,
 }
@@ -65,14 +67,22 @@ fn write_token(token: &str) {
 }
 
 /// Forgets the saved share, so the portal shows its picker at the next request.
-pub(crate) fn forget_token() {
-  let Some(path) = token_path() else {
-    return;
-  };
-  match std::fs::remove_file(&path) {
-    Ok(()) => {},
-    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {},
-    Err(error) => tracing::warn!(%error, path = %path.display(), "Screen portal token not removed"),
+pub(crate) fn forget_token() -> Result<(), String> {
+  match token_path() {
+    Some(path) => remove_token(&path),
+    None => Ok(()),
+  }
+}
+
+/// Removes a saved token; one that is already gone is forgotten too.
+fn remove_token(path: &std::path::Path) -> Result<(), String> {
+  match std::fs::remove_file(path) {
+    Ok(()) => Ok(()),
+    Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+    Err(error) => {
+      tracing::warn!(%error, path = %path.display(), "Screen portal token not removed");
+      Err(format!("Cannot remove {}: {error}", path.display()))
+    },
   }
 }
 
@@ -151,13 +161,14 @@ pub(crate) fn request(cursor: bool) -> Result<ScreenStream, EngineError> {
       });
     })
     .map_err(|e| EngineError::io("screen portal thread", e))?;
-  let (remote, node, size) = answered
+  let (remote, node, size, source_type) = answered
     .recv()
     .map_err(|_| portal_error("The screen portal thread ended"))??;
   Ok(ScreenStream {
     remote,
     node,
     size,
+    source_type,
     _close: close,
   })
 }
@@ -165,7 +176,12 @@ pub(crate) fn request(cursor: bool) -> Result<ScreenStream, EngineError> {
 type Opened = (
   ashpd::desktop::screencast::Screencast,
   ashpd::desktop::Session<ashpd::desktop::screencast::Screencast>,
-  (OwnedFd, u32, Option<(i32, i32)>),
+  (
+    OwnedFd,
+    u32,
+    Option<(i32, i32)>,
+    Option<ashpd::desktop::screencast::SourceType>,
+  ),
 );
 
 async fn open(cursor: bool, token: Option<String>) -> Result<Opened, EngineError> {
@@ -223,10 +239,37 @@ async fn open(cursor: bool, token: Option<String>) -> Result<Opened, EngineError
     .streams()
     .first()
     .ok_or_else(|| portal_error("The portal shared no screen"))?;
-  let (node, size) = (stream.pipe_wire_node_id(), stream.size());
+  let (node, size, source_type) = (
+    stream.pipe_wire_node_id(),
+    stream.size(),
+    stream.source_type(),
+  );
   let remote = proxy
     .open_pipe_wire_remote(&session, Default::default())
     .await
     .map_err(portal_error)?;
-  Ok((proxy, session, (remote, node, size)))
+  Ok((proxy, session, (remote, node, size, source_type)))
+}
+
+#[cfg(test)]
+mod tests {
+  use super::remove_token;
+
+  #[test]
+  fn forgetting_removes_the_token_and_accepts_a_missing_one() {
+    let folder = tempfile::tempdir().expect("temp dir");
+    let token = folder.path().join("screencast-token");
+    std::fs::write(&token, "saved").expect("token");
+    assert_eq!(remove_token(&token), Ok(()));
+    assert!(!token.exists());
+    assert_eq!(remove_token(&token), Ok(()));
+  }
+
+  #[test]
+  fn a_token_that_cannot_be_removed_is_an_error() {
+    let folder = tempfile::tempdir().expect("temp dir");
+    // A directory is not removed as a file.
+    let error = remove_token(folder.path()).expect_err("a directory is not a token file");
+    assert!(error.contains("Cannot remove"), "{error}");
+  }
 }

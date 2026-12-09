@@ -9,10 +9,11 @@ use crate::software::session::{Backend, Platform};
 use crate::{EngineError, ErrorKind, Result, control::Interrupts, types::*, watchdog::Watchdog};
 use std::{os::fd::OwnedFd, sync::Arc};
 
-/// The portal's PipeWire connection and the stream's node.
+/// The portal's PipeWire connection, the stream's node and the size the portal reported for it.
 pub(crate) struct Portal {
   pub(crate) remote: OwnedFd,
   pub(crate) node: u32,
+  pub(crate) size: Option<(u32, u32)>,
 }
 
 /// Where a session's pictures come from.
@@ -69,7 +70,15 @@ impl Platform for Software {
     None
   }
   fn open(portal: Portal, _: &SessionSpec) -> Result<(ScreenCast, (u32, u32))> {
-    ScreenCast::connect(portal.remote, portal.node)
+    ScreenCast::connect(portal.remote, portal.node, portal.size)
+  }
+  /// A compositor may scale the screen into the stream (HiDPI, or a size it chose), while the
+  /// selection is in the monitor's pixels.
+  fn stream_region(region: Region, spec: &SessionSpec, display: (u32, u32)) -> Region {
+    match monitor_size(&spec.monitor) {
+      Some(monitor) => scale_region(region, monitor, display),
+      None => region,
+    }
   }
   fn encoder(width: u32, height: u32, spec: &SessionSpec) -> Result<(X264Service, EncoderKind)> {
     Ok((
@@ -83,6 +92,106 @@ impl Platform for Software {
       encoder_library: "x264",
       preset: Some(super::encoder::PRESET),
     }
+  }
+}
+
+/// The monitor's size from a spec's monitor identity, `x,y,WIDTHxHEIGHT`.
+fn monitor_size(identity: &str) -> Option<(u32, u32)> {
+  let (width, height) = identity.rsplit(',').next()?.split_once('x')?;
+  Some((width.parse().ok()?, height.parse().ok()?))
+}
+
+/// `region` on a `monitor`-sized screen, scaled onto a `display`-sized stream of it. Edges round
+/// to the nearest pixel; the result stays even, at least `Region::MIN_SIZE` and inside the
+/// stream whenever the stream is that large.
+fn scale_region(region: Region, monitor: (u32, u32), display: (u32, u32)) -> Region {
+  if monitor == display || monitor.0 == 0 || monitor.1 == 0 {
+    return region;
+  }
+  let (x, width) = scale_span(region.x, region.width, monitor.0, display.0);
+  let (y, height) = scale_span(region.y, region.height, monitor.1, display.1);
+  Region {
+    x,
+    y,
+    width,
+    height,
+  }
+}
+
+/// One axis of `scale_region`: the span `start..start + length` of `from` pixels, on `to`.
+fn scale_span(start: u32, length: u32, from: u32, to: u32) -> (u32, u32) {
+  let (from, to) = (u64::from(from), u64::from(to));
+  let scale = |value: u64| (value * to + from / 2) / from;
+  let end = scale(u64::from(start) + u64::from(length)).min(to);
+  let start = scale(u64::from(start)).min(end);
+  let length = ((end - start) & !1)
+    .max(u64::from(Region::MIN_SIZE))
+    .min(to & !1);
+  let start = start.min(to - length);
+  // Both are at most `to`, itself a u32.
+  (
+    u32::try_from(start).unwrap_or(u32::MAX),
+    u32::try_from(length).unwrap_or(u32::MAX),
+  )
+}
+
+#[cfg(test)]
+mod region_tests {
+  use super::*;
+
+  fn region(x: u32, y: u32, width: u32, height: u32) -> Region {
+    Region {
+      x,
+      y,
+      width,
+      height,
+    }
+  }
+
+  #[test]
+  fn a_region_follows_a_downscaled_stream() {
+    // The report's area on a 2560x1440 screen the compositor streamed at 1920x1080.
+    let scaled = scale_region(region(298, 88, 2260, 996), (2560, 1440), (1920, 1080));
+    assert_eq!(scaled, region(224, 66, 1694, 746));
+    assert!(scaled.within(1920, 1080).is_ok());
+    // The whole screen stays the whole stream.
+    let whole = scale_region(region(0, 0, 2560, 1440), (2560, 1440), (1920, 1080));
+    assert_eq!(whole, region(0, 0, 1920, 1080));
+    // A corner area keeps to the stream's edge.
+    let corner = scale_region(region(2522, 1402, 38, 38), (2560, 1440), (1707, 960));
+    assert!(corner.within(1707, 960).is_ok(), "{corner:?}");
+  }
+
+  #[test]
+  fn a_region_follows_an_upscaled_stream() {
+    // Monitor pixels in logical size, the stream at 150%.
+    let scaled = scale_region(region(100, 50, 400, 300), (1707, 960), (2560, 1440));
+    assert!(scaled.within(2560, 1440).is_ok(), "{scaled:?}");
+    assert_eq!((scaled.width, scaled.height), (600, 450));
+  }
+
+  #[test]
+  fn a_tiny_region_keeps_the_smallest_size() {
+    let min = Region::MIN_SIZE;
+    let scaled = scale_region(region(1000, 500, min, min), (2560, 1440), (1280, 720));
+    assert_eq!((scaled.width, scaled.height), (min, min));
+    assert!(scaled.within(1280, 720).is_ok());
+    let corner = scale_region(region(2526, 1406, min, min), (2560, 1440), (1280, 720));
+    assert!(corner.within(1280, 720).is_ok(), "{corner:?}");
+  }
+
+  #[test]
+  fn matching_sizes_change_nothing() {
+    let area = region(297, 87, 2261, 997);
+    assert_eq!(scale_region(area, (2560, 1440), (2560, 1440)), area);
+    assert_eq!(scale_region(area, (0, 0), (1920, 1080)), area);
+  }
+
+  #[test]
+  fn the_monitor_size_comes_from_its_identity() {
+    assert_eq!(monitor_size("0,0,2560x1440"), Some((2560, 1440)));
+    assert_eq!(monitor_size("-1920,0,1920x1080"), Some((1920, 1080)));
+    assert_eq!(monitor_size("primary"), None);
   }
 }
 
@@ -158,7 +267,12 @@ mod portal {
     let started = Instant::now();
     let (session_state, check) = crate::software::session::tests::record_from(
       spec,
-      Source::Stream(Portal { remote, node }),
+      Source::Stream(Portal {
+        remote,
+        node,
+        size: size
+          .and_then(|(width, height)| Some((width.try_into().ok()?, height.try_into().ok()?))),
+      }),
       5,
     );
     println!(

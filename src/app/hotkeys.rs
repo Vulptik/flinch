@@ -121,6 +121,8 @@ pub fn shutdown() {
   MANAGER.with(|manager| {
     manager.borrow_mut().take();
   });
+  #[cfg(target_os = "linux")]
+  linux::reset_portal();
   let retired = match ENTRIES.lock() {
     Ok(mut entries) => Some(std::mem::take(&mut *entries)),
     Err(error) => {

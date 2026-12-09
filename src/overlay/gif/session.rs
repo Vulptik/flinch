@@ -81,10 +81,17 @@ pub(super) fn encode_gif_background(
         path = %output_path.display(),
         "GIF encoding complete"
       );
+      let (width, height) = (
+        output_width.max(selection_rect.w as u32),
+        output_height.max(selection_rect.h as u32),
+      );
+      // The compositor may scale the screen into the stream, so the file names the real size.
+      #[cfg(target_os = "linux")]
+      let (width, height) = encoded_size(&output_path).unwrap_or((width, height));
       Some(GifResult {
         path: output_path,
-        width: output_width.max(selection_rect.w as u32),
-        height: output_height.max(selection_rect.h as u32),
+        width,
+        height,
         duration_seconds,
       })
     },
@@ -128,6 +135,40 @@ pub(super) fn stop_shared_gif_recording_blocking(
 ) -> Result<std::path::PathBuf, String> {
   crate::commands::video::stop::stop_video_recorder_blocking(app)?
     .ok_or_else(|| "GIF recorder was already idle during stop".to_string())
+}
+
+/// A GIF's picture size, from its header.
+#[cfg(target_os = "linux")]
+fn encoded_size(path: &std::path::Path) -> Option<(u32, u32)> {
+  use std::io::Read;
+  let mut header = [0u8; 10];
+  std::fs::File::open(path)
+    .ok()?
+    .read_exact(&mut header)
+    .ok()?;
+  if !header.starts_with(b"GIF8") {
+    return None;
+  }
+  let side = |low: u8, high: u8| u32::from(u16::from_le_bytes([low, high]));
+  Some((side(header[6], header[7]), side(header[8], header[9])))
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod size_tests {
+  #[test]
+  fn the_encoded_size_is_read_from_the_gif_header() {
+    let folder = tempfile::tempdir().expect("temp dir");
+    let gif = folder.path().join("a.gif");
+    std::fs::write(&gif, b"GIF89a\x00\x0a\xa0\x05\xf0\x00\x00;").expect("gif");
+    assert_eq!(super::encoded_size(&gif), Some((2560, 1440)));
+    let other = folder.path().join("b.gif");
+    std::fs::write(&other, b"PNG").expect("short file");
+    assert_eq!(super::encoded_size(&other), None);
+    assert_eq!(
+      super::encoded_size(&folder.path().join("missing.gif")),
+      None
+    );
+  }
 }
 
 #[cfg(test)]

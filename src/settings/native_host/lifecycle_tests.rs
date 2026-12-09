@@ -346,7 +346,7 @@ fn asynchronous_open_coalesces_navigation_and_keeps_preferences_editable_after_s
       },
       std::path::PathBuf::new(),
     );
-    show_on_owner_with(app.clone(), Section::from_id("files"), move |app| {
+    show_on_owner_with(app.clone(), Section::from_id("files"), None, move |app| {
       std::future::ready(if failure {
         Err("injected startup status failure".into())
       } else {

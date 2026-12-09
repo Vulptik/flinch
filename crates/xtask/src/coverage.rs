@@ -550,8 +550,12 @@ pub fn run() -> Result<()> {
   Ok(())
 }
 
-pub fn policy_contract() -> Result<()> {
-  protect_history(&Policy::parse(&read(POLICY)?)?)?;
+/// `git` says whether there is history to compare the policy with.
+pub fn policy_contract(git: bool) -> Result<()> {
+  let policy = Policy::parse(&read(POLICY)?)?;
+  if git {
+    protect_history(&policy)?;
+  }
   let build = read(".github/workflows/build.yml")?;
   let release = read(".github/workflows/release.yml")?;
   for (name, workflow) in [("Build", build), ("Release", release)] {

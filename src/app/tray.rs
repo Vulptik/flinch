@@ -49,7 +49,15 @@ pub fn setup_tray_icon(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>
   let menu_app = app.downgrade();
   MenuEvent::set_event_handler(Some(move |event: MenuEvent| {
     if let Some(app) = menu_app.upgrade() {
-      dispatch(app, event.id.as_ref());
+      let id = event.id.as_ref();
+      // The click's activation token is only readable here, on the tray's own thread.
+      #[cfg(target_os = "linux")]
+      let activation = opens_window(id)
+        .then(crate::settings::activation::tray_token)
+        .flatten();
+      #[cfg(not(target_os = "linux"))]
+      let activation = None;
+      dispatch_activated(app, id, activation);
     }
   }));
   let click_app = app.downgrade();
@@ -357,6 +365,18 @@ fn set_capture_delay(app: AppHandle, value: &str) -> Option<tokio::task::JoinHan
 }
 
 pub(super) fn dispatch(app: AppHandle, id: &str) {
+  dispatch_activated(app, id, None);
+}
+
+/// The tray items that bring a window forward, which on Wayland needs the click's token.
+#[cfg(target_os = "linux")]
+fn opens_window(id: &str) -> bool {
+  matches!(id, "recent-window" | "settings" | "hotkeys")
+}
+
+/// `dispatch` with the XDG activation token of the click, which windows it opens use to come
+/// forward.
+fn dispatch_activated(app: AppHandle, id: &str, activation: Option<String>) {
   if let Some((capture, action)) = recent_action(id) {
     super::runtime::spawn(crate::recent_captures::act(app, capture, action));
     return;
@@ -373,18 +393,18 @@ pub(super) fn dispatch(app: AppHandle, id: &str) {
       super::runtime::spawn(crate::recent_captures::open_folder(app));
     },
     "recent-window" => {
-      if let Err(error) = crate::settings::recent_window::open(&app) {
+      if let Err(error) = crate::settings::recent_window::open(&app, activation) {
         tracing::error!(%error, "Cannot open Recent Captures from tray");
       }
     },
     "settings" => {
-      if let Err(error) = crate::settings::native_host::show(&app, None) {
+      if let Err(error) = crate::settings::native_host::show_activated(&app, None, activation) {
         tracing::error!(%error, "Cannot open settings from tray");
       }
     },
     "hotkeys" => {
       let hotkeys = Some(flinch_settings::model::Section::Hotkeys);
-      if let Err(error) = crate::settings::native_host::show(&app, hotkeys) {
+      if let Err(error) = crate::settings::native_host::show_activated(&app, hotkeys, activation) {
         tracing::error!(%error, "Cannot open the Hotkeys settings from tray");
       }
     },

@@ -323,6 +323,11 @@ mod shortcut_timing_tests {
     let app = AppHandle::isolated(crate::config::Config::default(), std::path::PathBuf::new());
     let details = get_support_diagnostics(app).await.expect("diagnostics");
     assert_eq!(details["version"], env!("CARGO_PKG_VERSION"));
+    // On Linux the channel depends on how this machine installed Flinch; `channel_with` tests the
+    // decision itself.
+    #[cfg(target_os = "linux")]
+    let channel = crate::app::desktop_entry::channel();
+    #[cfg(not(target_os = "linux"))]
     let channel = if cfg!(not(windows)) {
       ""
     } else if cfg!(feature = "msix") {
