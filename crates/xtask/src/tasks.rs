@@ -42,6 +42,8 @@ pub const COMMANDS: &[&str] = &[
   "check:clippy",
   "check:linux",
   "test:linux",
+  "check:macos",
+  "test:macos",
   "test:installer",
   "test:installer:startup",
   "test:installer:plan",
@@ -50,6 +52,7 @@ pub const COMMANDS: &[&str] = &[
   "pack:installer",
   "pack:linux",
   "pack:flatpak",
+  "pack:macos",
   "pack:vendor-kit",
   "installer:tools",
   "version:sync",
@@ -87,13 +90,28 @@ const NATIVE_RECORDING_PLAN: &[&str] = &[
   "--ignored",
   "--test-threads=1",
 ];
-/// The crates that build on Linux; the installer and the video lab are Windows-only.
-const LINUX_PACKAGES: &[&str] = &["flinch", "flinch-video-engine", "flinch-settings"];
+/// The crates that build on Linux and macOS; the installer and the video lab are Windows-only.
+const DESKTOP_PACKAGES: &[&str] = &["flinch", "flinch-video-engine", "flinch-settings"];
 
 /// Linux tasks refuse to run elsewhere: on Windows the Linux code is not even compiled.
 fn linux_only(task: &str) -> Result<()> {
   ensure!(cfg!(target_os = "linux"), "{task} runs on Linux");
   Ok(())
+}
+
+/// macOS tasks refuse to run elsewhere, for the same reason.
+fn macos_only(task: &str) -> Result<()> {
+  ensure!(cfg!(target_os = "macos"), "{task} runs on macOS");
+  Ok(())
+}
+
+/// `check:linux` and `test:linux` on Linux, their `:macos` twins on macOS.
+fn desktop_only(task: &str) -> Result<()> {
+  if task.ends_with(":macos") {
+    macos_only(task)
+  } else {
+    linux_only(task)
+  }
 }
 
 /// The native recorder against the real desktop and loopback audio.
@@ -316,6 +334,7 @@ pub fn dispatch(task: &str, options: &[String]) -> Result<()> {
     "test",
     "test:run",
     "pack:msix",
+    "pack:macos",
     "version:sync",
     "assets:verify-executable",
     "installer:verify-imports",
@@ -452,21 +471,21 @@ pub fn dispatch(task: &str, options: &[String]) -> Result<()> {
     "test:recording:sync:desktop" => process::powershell("scripts/recording-sync-probe.ps1", &[]),
     "check:format" => cargo(&["fmt", "--all", "--check"]),
     // Warnings fail it, as on Windows: dead code is gated, moved or deleted, never allowed.
-    "check:linux" => {
-      linux_only(task)?;
+    "check:linux" | "check:macos" => {
+      desktop_only(task)?;
       dispatch("check:format", &[])?;
       let mut args = vec!["clippy", "--all-targets"];
-      for package in LINUX_PACKAGES {
+      for package in DESKTOP_PACKAGES {
         args.extend(["-p", package]);
       }
       args.extend(["--", "-D", "warnings"]);
       cargo(&args)
     },
-    "test:linux" => {
-      linux_only(task)?;
+    "test:linux" | "test:macos" => {
+      desktop_only(task)?;
       // One run, so the settings crate gets the Slint features the app turns on.
       let mut args = vec!["test", "--lib"];
-      for package in LINUX_PACKAGES {
+      for package in DESKTOP_PACKAGES {
         args.extend(["-p", package]);
       }
       cargo(&args)
@@ -549,6 +568,10 @@ pub fn dispatch(task: &str, options: &[String]) -> Result<()> {
       linux_only(task)?;
       linux_package::flatpak()
     },
+    #[cfg(target_os = "macos")]
+    "pack:macos" => crate::macos_package::pack(options),
+    #[cfg(not(target_os = "macos"))]
+    "pack:macos" => bail!("{task} runs on macOS"),
     "pack:msix" => packaging::msix(options),
     "version:sync" => packaging::sync_version(options),
     "installer:validate-runtime" => packaging::validate_runtime(&serde_json::from_str(

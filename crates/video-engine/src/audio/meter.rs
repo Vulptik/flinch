@@ -28,10 +28,14 @@ impl LevelMeter {
   }
   /// Opens `id` (`None`: the default microphone). A missing microphone fails with the stage
   /// `MICROPHONE_MISSING_STAGE`.
-  #[cfg(target_os = "linux")]
+  #[cfg(not(windows))]
   pub fn open(id: Option<String>) -> Result<Self> {
     use super::service::AudioPlatform;
-    let mut capture = crate::linux::audio::LinuxAudio::open(
+    #[cfg(target_os = "linux")]
+    use crate::linux::audio::LinuxAudio as Platform;
+    #[cfg(target_os = "macos")]
+    use crate::macos::audio::MacAudio as Platform;
+    let mut capture = Platform::open(
       Endpoint::Microphone,
       id,
       Arc::new(crate::watchdog::Watchdog::default()),

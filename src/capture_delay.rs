@@ -151,8 +151,8 @@ pub fn wait_blocking(app: &AppHandle, trigger: Trigger) -> Outcome {
   wait_blocking_for(app, trigger, seconds, pill)
 }
 
-/// The countdown pill is a Win32 window and is not ported to Linux yet.
-#[cfg(not(windows))]
+/// The countdown pill is not ported to Linux yet.
+#[cfg(target_os = "linux")]
 fn pill(_lang: &str) -> Result<Box<dyn Presenter>, String> {
   Err(crate::unsupported::unsupported_message(
     "The Capture Delay countdown",
@@ -160,7 +160,7 @@ fn pill(_lang: &str) -> Result<Box<dyn Presenter>, String> {
 }
 
 /// The countdown pill on the pointer's monitor.
-#[cfg(windows)]
+#[cfg(not(target_os = "linux"))]
 fn pill(lang: &str) -> Result<Box<dyn Presenter>, String> {
   crate::overlay::countdown::Pill::new(lang).map(|pill| Box::new(pill) as Box<dyn Presenter>)
 }

@@ -62,6 +62,16 @@ pub fn confirm(id: u32) {
   }
 }
 
+/// Wakes the portal thread to hand the desktop's hold on Flinch's keys back.
+static RELEASE: tokio::sync::Notify = tokio::sync::Notify::const_new();
+
+/// Lets go of every key the desktop holds for Flinch until the next shortcut set binds them again.
+/// The desktop takes a bound shortcut's keys from every window, Settings' shortcut field included,
+/// so Settings releases them while the user records a new shortcut.
+pub fn release_keys() {
+  RELEASE.notify_one();
+}
+
 fn set_unconfirmed(ids: BTreeSet<u32>) {
   {
     let mut unconfirmed = UNCONFIRMED
@@ -191,9 +201,10 @@ async fn run(
   let _ = ready.send(Ok(()));
   let mut activations = std::pin::pin!(activations);
   let mut changes = std::pin::pin!(changes);
-  // The open session and the set it binds; `active` is what presses may trigger now. Settings
-  // turns every shortcut off while the user records a new one and then back on: that pause only
-  // empties `active`, so the desktop is asked again only when the set really changes.
+  // The open session and the set it binds; `active` is what presses may trigger now. While the
+  // user records a new shortcut, Settings releases the keys (`release_keys`), which closes the
+  // session; the set coming back binds the same shortcuts again, which the desktop does not ask
+  // about. Any other pause only empties `active`.
   let mut session: Option<Session<GlobalShortcuts>> = None;
   let mut bound = Wanted::new();
   let mut active = Wanted::new();
@@ -201,13 +212,20 @@ async fn run(
     tokio::select! {
       wanted = receiver.recv() => {
         let Some(mut wanted) = wanted else { break };
-        // Take the newest set once the changes stop.
+        // Take the newest set once the changes stop. A release is taken at once, so a set already
+        // waiting here still binds after it.
         let mut open = true;
         while open {
-          match tokio::time::timeout(SETTLE, receiver.recv()).await {
-            Ok(Some(newer)) => wanted = newer,
-            Ok(None) => open = false,
-            Err(_) => break,
+          tokio::select! {
+            newer = tokio::time::timeout(SETTLE, receiver.recv()) => match newer {
+              Ok(Some(newer)) => wanted = newer,
+              Ok(None) => open = false,
+              Err(_) => break,
+            },
+            () = RELEASE.notified() => {
+              close(session.take()).await;
+              active.clear();
+            },
           }
         }
         if !open {
@@ -276,6 +294,10 @@ async fn run(
           }
         }
         set_unconfirmed(unconfirmed);
+      },
+      () = RELEASE.notified() => {
+        close(session.take()).await;
+        active.clear();
       },
       () = CONFIGURE.notified() => {
         // The desktop asks only about shortcuts it has not seen, so one it holds without keys is

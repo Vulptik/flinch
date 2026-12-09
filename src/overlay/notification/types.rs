@@ -122,15 +122,21 @@ pub struct ProcessingFeedback {
   pub labels: Vec<String>,
 }
 impl ProcessingFeedback {
-  pub fn body(&self) -> String {
+  /// The current stage's label.
+  pub fn label(&self) -> &str {
     let index = usize::from(self.stage.load(std::sync::atomic::Ordering::Acquire));
-    let label = self
+    self
       .labels
       .get(index)
       .or_else(|| self.labels.first())
       .map(String::as_str)
-      .unwrap_or("");
+      .unwrap_or("")
+  }
+
+  /// The stage's label and the time spent so far.
+  #[cfg(not(target_os = "macos"))]
+  pub fn body(&self) -> String {
     let seconds = self.started.elapsed().as_secs();
-    format!("{label} · {}:{:02}", seconds / 60, seconds % 60)
+    format!("{} · {}:{:02}", self.label(), seconds / 60, seconds % 60)
   }
 }

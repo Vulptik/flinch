@@ -1,0 +1,94 @@
+// A pinned screenshot on macOS: the image at one capture pixel per screen pixel, a thin outline
+// around it, and its zoom or opacity label. The window has the system's shadow, its level and its
+// opacity from the app (`src/overlay/pin/macos.rs`), which also handles every input reported here.
+
+export component PinWindow inherits Window {
+    no-frame: true;
+    always-on-top: true;
+    title: "Flinch";
+    background: transparent;
+    default-font-family: "Inter";
+
+    // Already scaled to the zoom, shown pixel for pixel.
+    in property <image> image;
+    in property <color> outline;
+    in property <color> surface;
+    in property <color> text-color;
+    in property <string> label;
+    in property <float> label-opacity;
+
+    // A press of the primary button, the pointer moving and the press ending, in window
+    // coordinates; the app moves the window once the pointer has travelled a few pixels.
+    callback pressed(length, length);
+    callback dragged();
+    callback released();
+    callback double-clicked();
+    callback menu(length, length);
+    // Wheel or trackpad scroll with ⌘ held or not, at the pointer; true when taken.
+    callback scrolled(length, bool, length, length) -> bool;
+    // A key with ⌘ and Shift held or not; true when taken.
+    callback key(string, bool, bool) -> bool;
+
+    Image {
+        x: 1phx;
+        y: 1phx;
+        width: parent.width - 2phx;
+        height: parent.height - 2phx;
+        source: root.image;
+        image-fit: fill;
+        image-rendering: pixelated;
+    }
+
+    Rectangle {
+        border-width: 1phx;
+        border-color: root.outline;
+    }
+
+    if root.label-opacity > 0: Rectangle {
+        width: label-text.preferred-width + 20px;
+        height: 26px;
+        border-radius: 13px;
+        background: root.surface;
+        opacity: root.label-opacity;
+
+        label-text := Text {
+            text: root.label;
+            color: root.text-color;
+            font-size: 13px;
+            font-weight: 600;
+        }
+    }
+
+    touch := TouchArea {
+        mouse-cursor: default;
+        pointer-event(event) => {
+            if event.button == PointerEventButton.left && event.kind == PointerEventKind.down {
+                root.pressed(self.mouse-x, self.mouse-y);
+            } else if event.button == PointerEventButton.left && event.kind == PointerEventKind.up {
+                root.released();
+            } else if event.button == PointerEventButton.right && event.kind == PointerEventKind.down {
+                root.menu(self.mouse-x, self.mouse-y);
+            }
+        }
+        moved => {
+            if self.pressed {
+                root.dragged();
+            }
+        }
+        double-clicked => {
+            root.double-clicked();
+        }
+        scroll-event(event) => {
+            root.scrolled(event.delta-y, event.modifiers.control, self.mouse-x, self.mouse-y)
+                ? EventResult.accept : EventResult.reject
+        }
+    }
+
+    forward-focus: keys;
+    keys := FocusScope {
+        key-pressed(event) => {
+            root.key(event.text, event.modifiers.control, event.modifiers.shift)
+                ? EventResult.accept : EventResult.reject
+        }
+    }
+}

@@ -17,7 +17,7 @@ impl EditHint {
     self.text
   }
 
-  /// Frame pixels per screen pixel on the pointer's output, for the next placement.
+  /// Frame pixels per logical pixel on the pointer's output, for the next placement.
   pub(crate) fn set_zoom(&mut self, zoom: f32) {
     self.zoom = zoom;
   }

@@ -7,7 +7,7 @@ use flinch_settings::ui::{HintPill, SelectionOverlay};
 
 use super::*;
 
-/// The Windows pill's text size and corner, in screen pixels.
+/// The Windows pill's text size and corner, in pixels at 100% scaling.
 const FONT_SIZE: f32 = crate::overlay::constants::LABEL_SIZE;
 const RADIUS: f32 = crate::overlay::constants::PANEL_RADIUS;
 
@@ -22,7 +22,7 @@ impl SelectionHint {
     self.text
   }
 
-  /// Frame pixels per screen pixel on the pointer's output, for the next time the message shows.
+  /// Frame pixels per logical pixel on the pointer's output, for the next time the message shows.
   pub(crate) fn set_zoom(&mut self, zoom: f32) {
     self.zoom = zoom;
   }
@@ -38,13 +38,13 @@ impl SelectionHint {
 }
 
 /// A hint pill for the window: `frame` is its place in frame pixels and its opacity, `scale` the
-/// frame pixels per window pixel, and `zoom` the frame pixels per screen pixel where it shows.
+/// frame pixels per window pixel, and `zoom` the frame pixels per logical pixel where it shows.
 pub(crate) fn pill(frame: Option<(RECT, u8)>, text: &str, scale: f32, zoom: f32) -> HintPill {
   let Some((rect, alpha)) = frame else {
     return HintPill::default();
   };
   let logical = |value: i32| value as f32 / scale;
-  // The pill's own metrics are screen pixels.
+  // The pill's own metrics are logical pixels.
   let metric = |value: f32| value * zoom / scale;
   HintPill {
     visible: true,

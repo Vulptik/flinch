@@ -112,13 +112,14 @@ fn parse_manifest(current: &str, bytes: &[u8]) -> Result<Option<String>> {
   Ok((latest.cmp_precedence(&current).is_gt()).then(|| latest.to_string()))
 }
 
-/// The native Linux packages' check; Flatpak and unpackaged builds never ask (`native_host`).
+/// The check of native Linux packages and the macOS app; Flatpak and unpackaged builds never ask
+/// (`native_host`).
 #[cfg(not(windows))]
-pub(crate) struct LinuxManifest;
+pub(crate) struct HttpManifest;
 #[cfg(not(windows))]
-impl ManifestTransport for LinuxManifest {
+impl ManifestTransport for HttpManifest {
   async fn fetch(&self) -> Result<Vec<u8>> {
-    crate::app::runtime::spawn_blocking(fetch_linux)
+    crate::app::runtime::spawn_blocking(fetch_http)
       .await
       .context("Version check worker failed")?
   }
@@ -127,7 +128,7 @@ impl ManifestTransport for LinuxManifest {
 /// The same bounded walk as WinHTTP's: redirects followed by hand through `redirect_target`,
 /// the body read through `read_manifest_response`.
 #[cfg(not(windows))]
-fn fetch_linux() -> Result<Vec<u8>> {
+fn fetch_http() -> Result<Vec<u8>> {
   use std::io::Read;
   let tls = ureq::tls::TlsConfig::builder()
     .root_certs(ureq::tls::RootCerts::PlatformVerifier)
@@ -585,8 +586,8 @@ mod tests {
   #[cfg(not(windows))]
   #[test]
   #[ignore = "Explicit network check against GitHub"]
-  fn the_linux_check_reaches_github() {
-    match fetch_linux() {
+  fn the_http_check_reaches_github() {
+    match fetch_http() {
       Ok(bytes) => assert!(parse_manifest("0.0.1", &bytes).is_ok()),
       Err(error) => assert!(format!("{error:#}").contains("HTTP 404"), "{error:#}"),
     }

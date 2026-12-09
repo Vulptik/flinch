@@ -2,8 +2,8 @@
 //! pool slot is never held by the encoder; a full input queue loses the slot, as a busy pool does
 //! on Windows. Output order is input order (no B frames), so each packet keeps its slot's
 //! duration.
-use super::media::{Frames, Plane};
 use super::x264::X264;
+use crate::software::frames::{Frames, Plane};
 use crate::{
   EngineError, ErrorKind, Result, metrics::EncoderReport, recorder::VideoEncoder, types::*,
 };

@@ -7,8 +7,11 @@ use flinch_settings::edit::PreferenceEdit;
 pub use flinch_settings::model::Section;
 use flinch_settings::model::SettingsSnapshot;
 
-#[cfg(all(feature = "native-settings", not(windows)))]
+#[cfg(all(feature = "native-settings", target_os = "linux"))]
 #[path = "chrome_linux.rs"]
+pub(crate) mod chrome;
+#[cfg(all(feature = "native-settings", target_os = "macos"))]
+#[path = "chrome_macos.rs"]
 pub(crate) mod chrome;
 pub(crate) mod config_actions;
 pub(crate) mod config_service;

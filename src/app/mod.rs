@@ -3,8 +3,11 @@
 
 pub mod bootstrap;
 pub mod context;
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
 #[path = "desktop_entry_linux.rs"]
+pub(crate) mod desktop_entry;
+#[cfg(target_os = "macos")]
+#[path = "desktop_entry_macos.rs"]
 pub(crate) mod desktop_entry;
 #[cfg(test)]
 pub(crate) mod headless;
@@ -12,13 +15,19 @@ pub mod hotkeys;
 pub mod icon;
 #[cfg(windows)]
 pub mod instance;
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
 #[path = "instance_linux.rs"]
+pub mod instance;
+#[cfg(target_os = "macos")]
+#[path = "instance_macos.rs"]
 pub mod instance;
 #[cfg(windows)]
 pub mod platform;
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
 #[path = "platform_linux.rs"]
+pub mod platform;
+#[cfg(target_os = "macos")]
+#[path = "platform_macos.rs"]
 pub mod platform;
 pub mod runtime;
 pub mod tray;

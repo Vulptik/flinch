@@ -164,10 +164,10 @@ async fn finish_capture_result(
         width: result.width,
         height: result.height,
       };
-      #[cfg(windows)]
+      #[cfg(any(windows, target_os = "macos"))]
       crate::overlay::pin::open(&app, image, crate::overlay::pin::Placement::At(x, y));
       // Wayland lets the desktop place the pin.
-      #[cfg(not(windows))]
+      #[cfg(target_os = "linux")]
       {
         tracing::debug!(x, y, "Pinning a selection");
         crate::overlay::pin::open(&app, image);

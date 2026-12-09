@@ -78,16 +78,28 @@ impl Host for HostSession {
   }
 }
 
-/// A Linux recording's worker. The screen stream comes from the desktop portal, which needs the
-/// recording's cursor setting, so the portal is asked and the worker launched at Prepare; the
-/// worker inherits the stream's connection. The portal session stays open with the recording.
+/// What a worker launched at Prepare is launched with, and what stays open with its recording.
 #[cfg(not(windows))]
-#[derive(Default)]
-struct PortalHost {
-  session: std::sync::OnceLock<(HostSession, crate::video::screencast::ScreenStream)>,
+trait Launch: Sized + Send + Sync {
+  fn launch(spec: &SessionSpec) -> std::result::Result<(HostSession, Self), EngineError>;
+}
+
+/// A worker launched at Prepare, for a recording whose screen only Prepare knows: the portal's
+/// stream on Linux, the display on macOS. What the launch keeps (`K`) stays with the recording.
+#[cfg(not(windows))]
+struct PreparedHost<K> {
+  session: std::sync::OnceLock<(HostSession, K)>,
 }
 #[cfg(not(windows))]
-impl PortalHost {
+impl<K> Default for PreparedHost<K> {
+  fn default() -> Self {
+    Self {
+      session: std::sync::OnceLock::new(),
+    }
+  }
+}
+#[cfg(not(windows))]
+impl<K> PreparedHost<K> {
   fn host(&self) -> std::result::Result<&HostSession, EngineError> {
     self.session.get().map(|(host, _)| host).ok_or_else(|| {
       EngineError::new(
@@ -98,23 +110,45 @@ impl PortalHost {
     })
   }
 }
-#[cfg(not(windows))]
-impl Host for PortalHost {
-  fn prepare(&self, spec: SessionSpec) -> std::result::Result<PathBuf, EngineError> {
-    if self.session.get().is_some() {
-      return Err(EngineError::new(
-        flinch_video_engine::ErrorKind::InvalidState,
-        "video worker",
-        "This worker already recorded",
-      ));
-    }
-    let stream = crate::video::screencast::request(spec.cursor)?;
+
+/// A Linux recording's worker. The screen stream comes from the desktop portal, which needs the
+/// recording's cursor setting, so the portal is asked and the worker launched at Prepare; the
+/// worker inherits the stream's connection. The portal session stays open with the recording.
+#[cfg(target_os = "linux")]
+impl Launch for crate::video::screencast::ScreenStream {
+  fn launch(spec: &SessionSpec) -> std::result::Result<(HostSession, Self), EngineError> {
+    let monitor = monitor_size(&spec.monitor);
+    let mut stream = crate::video::screencast::request(spec.cursor)?;
     tracing::info!(
       node = stream.node,
       shared = ?stream.size,
       display = %spec.monitor,
       "Screen portal shared a stream"
     );
+    // KDE's picker also shares a region or a window, and its saved token shares it again at every
+    // recording. Flinch's areas are on the whole monitor, so it asks once more with the picker.
+    if !shares_whole_monitor(stream.size, monitor) {
+      tracing::warn!(
+        shared = ?stream.size,
+        display = %spec.monitor,
+        "Screen portal shared part of the screen; asking again"
+      );
+      drop(stream);
+      crate::video::screencast::forget_token();
+      stream = crate::video::screencast::request(spec.cursor)?;
+      tracing::info!(node = stream.node, shared = ?stream.size, "Screen portal shared a stream");
+      if !shares_whole_monitor(stream.size, monitor) {
+        crate::video::screencast::forget_token();
+        return Err(EngineError::new(
+          flinch_video_engine::ErrorKind::Capability,
+          "screen portal",
+          format!(
+            "The desktop shared {:?} of the {} screen, not the whole screen",
+            stream.size, spec.monitor
+          ),
+        ));
+      }
+    }
     let executable =
       std::env::current_exe().map_err(|e| EngineError::io("video worker executable", e))?;
     let node = stream.node.to_string();
@@ -127,7 +161,52 @@ impl Host for PortalHost {
       ],
       &stream.remote,
     )?;
-    let host = &self.session.get_or_init(|| (host, stream)).0;
+    Ok((host, stream))
+  }
+}
+
+/// A macOS recording's worker, launched at Prepare for the display the recording is on: it
+/// captures that display itself, at its size in Flinch's desktop space.
+#[cfg(target_os = "macos")]
+struct Display;
+#[cfg(target_os = "macos")]
+impl Launch for Display {
+  fn launch(spec: &SessionSpec) -> std::result::Result<(HostSession, Self), EngineError> {
+    let (id, monitor) = crate::monitors::display_with_id(&spec.monitor).ok_or_else(|| {
+      EngineError::new(
+        flinch_video_engine::ErrorKind::Capability,
+        "display",
+        format!("The display {} is no longer connected", spec.monitor),
+      )
+    })?;
+    let executable =
+      std::env::current_exe().map_err(|e| EngineError::io("video worker executable", e))?;
+    let host = HostSession::launch(
+      &executable,
+      &[
+        crate::video::native::WORKER_SWITCH,
+        flinch_video_engine::macos::DISPLAY_ARGUMENT,
+        &id,
+        &monitor.width.to_string(),
+        &monitor.height.to_string(),
+      ],
+    )?;
+    Ok((host, Display))
+  }
+}
+
+#[cfg(not(windows))]
+impl<K: Launch> Host for PreparedHost<K> {
+  fn prepare(&self, spec: SessionSpec) -> std::result::Result<PathBuf, EngineError> {
+    if self.session.get().is_some() {
+      return Err(EngineError::new(
+        flinch_video_engine::ErrorKind::InvalidState,
+        "video worker",
+        "This worker already recorded",
+      ));
+    }
+    let (host, kept) = K::launch(&spec)?;
+    let host = &self.session.get_or_init(|| (host, kept)).0;
     host.prepare(spec)
   }
   fn start(&self) -> std::result::Result<(), EngineError> {
@@ -162,10 +241,41 @@ impl Host for PortalHost {
   }
 }
 
+/// The monitor's size from a spec's monitor identity, `x,y,WxH` (`video::native`).
+#[cfg(target_os = "linux")]
+fn monitor_size(identity: &str) -> Option<(u32, u32)> {
+  let (width, height) = identity.rsplit(',').next()?.split_once('x')?;
+  Some((width.parse().ok()?, height.parse().ok()?))
+}
+
+/// Whether a shared stream is a whole monitor: the monitor's shape at any scale. A stream or a
+/// monitor of unknown size is taken as whole.
+#[cfg(target_os = "linux")]
+fn shares_whole_monitor(shared: Option<(i32, i32)>, monitor: Option<(u32, u32)>) -> bool {
+  let (Some((width, height)), Some((monitor_width, monitor_height))) = (shared, monitor) else {
+    return true;
+  };
+  if width <= 0 || height <= 0 || monitor_width == 0 || monitor_height == 0 {
+    return true;
+  }
+  // Cross products compare the two aspect ratios; 1% absorbs rounding of a scaled stream.
+  let stream = i64::from(width) * i64::from(monitor_height);
+  let screen = i64::from(height) * i64::from(monitor_width);
+  (stream - screen).abs() * 100 <= screen
+}
+
 /// A Linux worker is launched per recording, once the portal has shared the screen.
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
 pub(super) fn launch_worker() -> std::result::Result<Box<dyn Host>, EngineError> {
-  Ok(Box::new(PortalHost::default()))
+  Ok(Box::new(PreparedHost::<
+    crate::video::screencast::ScreenStream,
+  >::default()))
+}
+
+/// A macOS worker is launched per recording, for the recording's display.
+#[cfg(target_os = "macos")]
+pub(super) fn launch_worker() -> std::result::Result<Box<dyn Host>, EngineError> {
+  Ok(Box::new(PreparedHost::<Display>::default()))
 }
 
 /// Launch a worker from this executable with the engine's worker switch.
@@ -1139,4 +1249,31 @@ pub(super) fn move_no_replace(from: &Path, to: &Path) -> std::io::Result<()> {
       std::io::Error::other(error)
     }
   })
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod portal_share_tests {
+  use super::{monitor_size, shares_whole_monitor};
+
+  #[test]
+  fn monitor_size_reads_the_spec_identity() {
+    assert_eq!(monitor_size("0,0,2560x1440"), Some((2560, 1440)));
+    assert_eq!(monitor_size("-1920,0,1920x1080"), Some((1920, 1080)));
+    assert_eq!(monitor_size("synthetic"), None);
+  }
+
+  #[test]
+  fn a_region_or_window_share_is_not_the_whole_monitor() {
+    let monitor = Some((2560, 1440));
+    assert!(shares_whole_monitor(Some((2560, 1440)), monitor));
+    // A scaled monitor stream keeps the monitor's shape.
+    assert!(shares_whole_monitor(Some((2048, 1152)), monitor));
+    assert!(shares_whole_monitor(Some((1707, 960)), monitor));
+    // KDE's region share from the report.
+    assert!(!shares_whole_monitor(Some((1403, 1090)), monitor));
+    assert!(!shares_whole_monitor(Some((2560, 1400)), monitor));
+    // Unknown sizes are taken as whole.
+    assert!(shares_whole_monitor(None, monitor));
+    assert!(shares_whole_monitor(Some((1403, 1090)), None));
+  }
 }

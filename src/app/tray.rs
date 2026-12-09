@@ -463,7 +463,7 @@ pub fn update_tray_recording_state(app: &AppHandle) {
     super::tray_menu::refresh();
     crate::settings::recent_window::refresh();
     // Linux shows the recording's controls in a notification; Wayland allows no toolbar above.
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
     crate::overlay::notification::update_recording_notice(&app, session.map(|s| s.paused));
     TRAY.with(|slot| {
       if let Some(tray) = slot.borrow_mut().as_mut() {

@@ -61,8 +61,15 @@ fn double_click_ms() -> u128 {
 }
 
 /// The longest gap between two clicks that still makes a double click, in milliseconds: the
+/// Double-Click Speed set in System Settings.
+#[cfg(target_os = "macos")]
+fn double_click_ms() -> u128 {
+  (objc2_app_kit::NSEvent::doubleClickInterval() * 1000.0).round() as u128
+}
+
+/// The longest gap between two clicks that still makes a double click, in milliseconds: the
 /// desktop's setting where GNOME exposes one, otherwise GTK's 400 ms default.
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
 fn double_click_ms() -> u128 {
   static INTERVAL: std::sync::OnceLock<u128> = std::sync::OnceLock::new();
   *INTERVAL.get_or_init(|| {
@@ -77,7 +84,7 @@ fn double_click_ms() -> u128 {
 }
 
 /// Reads gsettings' `int32 400` or `400` reply.
-#[cfg(any(not(windows), test))]
+#[cfg(any(target_os = "linux", test))]
 fn parse_interval(reply: &str) -> Option<u128> {
   let value = reply.trim();
   let value = value.strip_prefix("int32 ").unwrap_or(value);

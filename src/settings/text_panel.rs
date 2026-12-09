@@ -143,13 +143,21 @@ fn show(app: &AppHandle, job: u64, cancel: Arc<AtomicBool>) -> Result<(), String
   }
   window.window().set_minimized(false);
   window.show().map_err(|error| error.to_string())?;
+  #[cfg(target_os = "macos")]
+  crate::app::platform::place_window_buttons(window.as_weak());
   bring_to_front(&window);
   Ok(())
 }
 
 /// Wayland lets the compositor decide which window comes forward; there is nothing to raise.
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
 fn bring_to_front(_window: &TextPanelWindow) {}
+
+/// A menu bar app is never frontmost on its own, so the panel brings Flinch forward with it.
+#[cfg(target_os = "macos")]
+fn bring_to_front(window: &TextPanelWindow) {
+  crate::app::platform::bring_forward(window.as_weak());
+}
 
 /// The overlay that had the foreground is gone by now, so Windows may refuse a
 /// plain activation. The native window can also still be pending on first show;

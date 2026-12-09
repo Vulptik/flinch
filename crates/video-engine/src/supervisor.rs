@@ -1,9 +1,12 @@
 //! The worker process as its host sees it: pipes for requests, events and diagnostics, each
 //! drained by its own thread, and the platform's guarantee that the worker ends with the host
-//! (Windows: a kill-on-close job; Linux: a parent-death signal).
+//! (Windows: a kill-on-close job; Linux: a parent-death signal; macOS: none yet, so it refuses to
+//! launch).
 //! Only the child we create is supervised. No PID or process-name discovery.
 #[cfg(target_os = "linux")]
 use crate::linux::supervisor as platform;
+#[cfg(target_os = "macos")]
+use crate::macos::supervisor as platform;
 #[cfg(windows)]
 use crate::windows::supervisor as platform;
 use crate::{

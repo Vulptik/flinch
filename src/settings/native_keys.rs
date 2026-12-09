@@ -75,6 +75,9 @@ impl CustomApplicationHandler for Handler {
             if key == "Escape" {
               self.pending = None;
               super::native_host::cancel_current_capture();
+            } else if key == "Backspace" && clears(self.modifiers) {
+              // Backspace alone empties the field, as a right-click does; with a modifier it binds.
+              self.pending = Some((event.physical_key, String::new()));
             } else if let Some(key) = shortcut(
               &key,
               self.modifiers.control_key(),
@@ -101,6 +104,10 @@ impl CustomApplicationHandler for Handler {
       .chrome
       .window_event(event_loop, id, window, slint_window, event)
   }
+}
+/// Whether a Backspace press clears the shortcut: no modifier is held.
+fn clears(modifiers: ModifiersState) -> bool {
+  modifiers.is_empty()
 }
 fn shortcut(code: &str, ctrl: bool, alt: bool, shift: bool, super_key: bool) -> Option<String> {
   let key = if let Some(letter) = code.strip_prefix("Key") {
@@ -145,7 +152,23 @@ fn shortcut(code: &str, ctrl: bool, alt: bool, shift: bool, super_key: bool) -> 
 }
 #[cfg(test)]
 mod tests {
-  use super::shortcut;
+  use super::{ModifiersState, clears, shortcut};
+  #[test]
+  fn backspace_alone_clears_and_with_a_modifier_binds() {
+    assert!(clears(ModifiersState::empty()));
+    for modifier in [
+      ModifiersState::CONTROL,
+      ModifiersState::ALT,
+      ModifiersState::SHIFT,
+      ModifiersState::SUPER,
+    ] {
+      assert!(!clears(modifier));
+    }
+    assert_eq!(
+      shortcut("Backspace", true, false, false, false).as_deref(),
+      Some("Ctrl+Backspace")
+    );
+  }
   #[test]
   fn mapping_preserves_modifiers_and_keeps_delete_as_a_bindable_key() {
     assert_eq!(

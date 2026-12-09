@@ -2,7 +2,10 @@
 //! screen and hands the worker the portal's PipeWire connection and the stream's node; this
 //! source connects to it and keeps the newest frame. Frames are BGRx or BGRA in shared memory
 //! (no DMA-BUF), copied into the session's desktop picture when a slot samples them.
-use super::media::Frames;
+use crate::software::{
+  frames::Frames,
+  latest::{Reader, Shared},
+};
 use crate::{
   EngineError, ErrorKind, Result,
   recorder::{Acquisition, CaptureSource, PointerShape},
@@ -11,7 +14,7 @@ use pipewire as pw;
 use pw::spa;
 use std::{
   os::fd::OwnedFd,
-  sync::{Arc, Mutex, MutexGuard},
+  sync::Arc,
   thread::JoinHandle,
   time::{Duration, Instant},
 };
@@ -21,74 +24,24 @@ const NEGOTIATION_TIMEOUT: Duration = Duration::from_secs(5);
 /// Larger frames are refused rather than copied (8K BGRA is 127 MiB).
 const MAX_FRAME_BYTES: usize = 160 * 1024 * 1024;
 
-/// The newest frame and the stream's state, shared with the PipeWire thread.
-#[derive(Default)]
-struct Latest {
-  /// Negotiated width and height.
-  size: Option<(u32, u32)>,
-  pixels: Vec<u8>,
-  stride: usize,
-  width: u32,
-  height: u32,
-  /// Presentation time on CLOCK_MONOTONIC (100 ns), when the compositor gave one.
-  pts: Option<u64>,
-  /// Frames received; zero until the first.
-  sequence: u64,
-  error: Option<EngineError>,
-  /// The desktop ended the stream after frames arrived (the user stopped sharing): the
-  /// last picture is held until the host stops the recording, which then saves.
-  ended: bool,
-}
-
-struct Shared(Mutex<Latest>);
-impl Shared {
-  /// The PipeWire callbacks never panic while holding the lock.
-  fn lock(&self) -> MutexGuard<'_, Latest> {
-    self
-      .0
-      .lock()
-      .unwrap_or_else(std::sync::PoisonError::into_inner)
-  }
-  /// The stream ended: before any frame it is a failure, after one the recording keeps its last
-  /// picture.
-  fn end(&self, cause: EngineError) {
-    let mut latest = self.lock();
-    if latest.sequence == 0 {
-      if latest.error.is_none() {
-        latest.error = Some(cause);
-      }
-    } else if !latest.ended {
-      latest.ended = true;
-      eprintln!("Screen stream ended; holding the last picture: {cause}");
-    }
-  }
-  fn fail(&self, error: EngineError) {
-    let mut latest = self.lock();
-    if latest.error.is_none() {
-      latest.error = Some(error);
-    }
-  }
-}
+/// The stage PipeWire capture errors name.
+const STAGE: &str = "PipeWire capture";
 
 fn stream_error(reason: impl Into<String>) -> EngineError {
-  EngineError::new(ErrorKind::DeviceLost, "PipeWire capture", reason)
+  EngineError::new(ErrorKind::DeviceLost, STAGE, reason)
 }
 
 pub(crate) struct ScreenCast {
-  shared: Arc<Shared>,
+  reader: Reader,
   quit: Option<pw::channel::Sender<()>>,
   thread: Option<JoinHandle<()>>,
-  seen: u64,
-  presents: u32,
-  valid: bool,
-  pointer: PointerShape,
 }
 
 impl ScreenCast {
   /// Connects to `node` over the portal's PipeWire connection and waits for the compositor to
   /// agree on a format. Returns the source and the stream's picture size.
   pub(crate) fn connect(remote: OwnedFd, node: u32) -> Result<(Self, (u32, u32))> {
-    let shared = Arc::new(Shared(Mutex::new(Latest::default())));
+    let shared = Arc::new(Shared::new(STAGE));
     let (quit, quits) = pw::channel::channel::<()>();
     let owner = shared.clone();
     let thread = std::thread::Builder::new()
@@ -100,18 +53,14 @@ impl ScreenCast {
       })
       .map_err(|e| EngineError::io("PipeWire thread", e))?;
     let mut source = Self {
-      shared,
+      reader: Reader::new(shared),
       quit: Some(quit),
       thread: Some(thread),
-      seen: 0,
-      presents: 0,
-      valid: false,
-      pointer: PointerShape::default(),
     };
     let deadline = Instant::now() + NEGOTIATION_TIMEOUT;
     let size = loop {
       {
-        let latest = source.shared.lock();
+        let latest = source.reader.shared.lock();
         if let Some(error) = &latest.error {
           let error = error.clone();
           drop(latest);
@@ -138,7 +87,7 @@ impl ScreenCast {
   /// Ends the PipeWire loop and waits for its thread.
   fn close(&mut self) {
     // Our own disconnect is not the desktop ending the stream.
-    self.shared.lock().ended = true;
+    self.reader.shared.lock().ended = true;
     if let Some(quit) = self.quit.take() {
       // The loop may have ended already; then there is nothing to stop.
       let _ = quit.send(());
@@ -147,6 +96,7 @@ impl ScreenCast {
       && thread.join().is_err()
     {
       self
+        .reader
         .shared
         .fail(stream_error("The PipeWire thread panicked"));
     }
@@ -472,60 +422,25 @@ impl CaptureSource<Frames> for ScreenCast {
   }
   fn stop(&mut self) -> Result<()> {
     self.close();
-    self.valid = false;
+    self.reader.invalidate();
     Ok(())
   }
   fn acquire(&mut self, gpu: &Frames) -> Result<Acquisition> {
-    let latest = self.shared.lock();
-    if let Some(error) = &latest.error {
-      return Err(error.clone());
-    }
-    if self.thread.is_none() {
-      return Err(EngineError::protocol("Capture source has been stopped"));
-    }
-    if latest.sequence == self.seen {
-      return Ok(Acquisition::Unchanged);
-    }
-    if (latest.width, latest.height) != gpu.display() {
-      return Err(stream_error(format!(
-        "The screen changed size to {}x{}",
-        latest.width, latest.height
-      )));
-    }
-    let row = latest.width as usize * 4;
-    let mut desktop = gpu.desktop_lock();
-    for (target, source) in desktop
-      .chunks_exact_mut(row)
-      .zip(latest.pixels.chunks(latest.stride))
-    {
-      target.copy_from_slice(
-        source
-          .get(..row)
-          .ok_or_else(|| stream_error("A frame row is shorter than the picture"))?,
-      );
-    }
-    let fresh = latest.sequence - self.seen;
-    self.presents = self
-      .presents
-      .saturating_add(u32::try_from(fresh).unwrap_or(u32::MAX));
-    self.seen = latest.sequence;
-    self.valid = true;
-    Ok(Acquisition::New {
-      source_qpc_100ns: latest.pts,
-    })
+    let running = self.thread.is_some();
+    self.reader.acquire(gpu, running)
   }
   fn valid(&self) -> bool {
-    self.valid
+    self.reader.valid()
   }
   fn pointer(&self) -> &PointerShape {
-    &self.pointer
+    self.reader.pointer()
   }
   fn pointer_mut(&mut self) -> &mut PointerShape {
-    &mut self.pointer
+    self.reader.pointer_mut()
   }
   fn synthetic_index(&mut self, _: u64) {}
   fn take_presents(&mut self) -> u32 {
-    std::mem::take(&mut self.presents)
+    self.reader.take_presents()
   }
   fn take_pointer_failures(&mut self) -> Vec<EngineError> {
     Vec::new()

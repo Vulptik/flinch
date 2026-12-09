@@ -210,7 +210,7 @@ fn source(folder: &Path, marker: &Marker) -> Result<Option<PathBuf>, String> {
 /// Linux has no sharing modes, so another writer is found as `fuser` finds it: any process with
 /// the file open among its `/proc/<pid>/fd` links. Processes of other users cannot be read and do
 /// not write a user's recordings, so they are skipped.
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
 fn in_use(path: &Path) -> Result<bool, String> {
   let path = std::fs::canonicalize(path).map_err(|e| format!("Open {}: {e}", path.display()))?;
   let processes = std::fs::read_dir("/proc").map_err(|e| format!("List processes: {e}"))?;
@@ -235,6 +235,142 @@ fn in_use(path: &Path) -> Result<bool, String> {
     }
   }
   Ok(false)
+}
+
+/// macOS has no `/proc` either, so another writer is found as `lsof` finds it: libproc lists each
+/// process's open files with their paths. Processes of other users cannot be read and do not
+/// write a user's recordings, so they are skipped.
+#[cfg(target_os = "macos")]
+fn in_use(path: &Path) -> Result<bool, String> {
+  let path = std::fs::canonicalize(path).map_err(|e| format!("Open {}: {e}", path.display()))?;
+  Ok(
+    libproc::process_ids()?
+      .into_iter()
+      .any(|pid| libproc::holds(pid, &path)),
+  )
+}
+
+/// The parts of `<libproc.h>` the in-use check reads; `libc` binds the calls but not these.
+#[cfg(target_os = "macos")]
+mod libproc {
+  use std::{
+    ffi::{CStr, OsStr, c_int},
+    mem::size_of,
+    os::unix::ffi::OsStrExt,
+    path::Path,
+  };
+
+  /// `proc_pidfdinfo` flavor: a vnode's info with its path.
+  const PROC_PIDFDVNODEPATHINFO: c_int = 2;
+
+  /// `struct proc_fileinfo` from `<sys/proc_info.h>`.
+  #[repr(C)]
+  struct FileInfo {
+    open_flags: u32,
+    status: u32,
+    offset: libc::off_t,
+    kind: i32,
+    guard_flags: u32,
+  }
+
+  /// `struct vnode_fdinfowithpath` from `<sys/proc_info.h>`.
+  #[repr(C)]
+  struct VnodeWithPath {
+    file: FileInfo,
+    vnode: libc::vnode_info_path,
+  }
+
+  /// Every process id, with room for processes started between counting and listing.
+  pub(super) fn process_ids() -> Result<Vec<libc::pid_t>, String> {
+    let failed = || format!("List processes: {}", std::io::Error::last_os_error());
+    // SAFETY: a null buffer of size zero asks only for the number of processes.
+    let count = unsafe { libc::proc_listallpids(std::ptr::null_mut(), 0) };
+    let count = usize::try_from(count)
+      .ok()
+      .filter(|count| *count > 0)
+      .ok_or_else(failed)?;
+    let mut pids: Vec<libc::pid_t> = vec![0; count + 64];
+    let bytes = c_int::try_from(pids.len() * size_of::<libc::pid_t>())
+      .map_err(|e| format!("List processes: {e}"))?;
+    // SAFETY: the buffer is writable for `bytes` bytes and outlives the call.
+    let listed = unsafe { libc::proc_listallpids(pids.as_mut_ptr().cast(), bytes) };
+    let listed = usize::try_from(listed)
+      .ok()
+      .filter(|listed| *listed > 0)
+      .ok_or_else(failed)?;
+    pids.truncate(listed);
+    Ok(pids)
+  }
+
+  /// Whether `pid` has `path` open. A process that ended or belongs to another user cannot be
+  /// read and counts as not holding it.
+  pub(super) fn holds(pid: libc::pid_t, path: &Path) -> bool {
+    // SAFETY: a null buffer of size zero asks only for the size of the descriptor list.
+    let size =
+      unsafe { libc::proc_pidinfo(pid, libc::PROC_PIDLISTFDS, 0, std::ptr::null_mut(), 0) };
+    let Ok(size) = usize::try_from(size) else {
+      return false;
+    };
+    let mut descriptors: Vec<libc::proc_fdinfo> = (0..size / size_of::<libc::proc_fdinfo>())
+      .map(|_| libc::proc_fdinfo {
+        proc_fd: 0,
+        proc_fdtype: 0,
+      })
+      .collect();
+    let Ok(bytes) = c_int::try_from(descriptors.len() * size_of::<libc::proc_fdinfo>()) else {
+      return false;
+    };
+    // SAFETY: the buffer is writable for `bytes` bytes and outlives the call.
+    let filled = unsafe {
+      libc::proc_pidinfo(
+        pid,
+        libc::PROC_PIDLISTFDS,
+        0,
+        descriptors.as_mut_ptr().cast(),
+        bytes,
+      )
+    };
+    let Ok(filled) = usize::try_from(filled) else {
+      return false;
+    };
+    descriptors.truncate(filled / size_of::<libc::proc_fdinfo>());
+    descriptors
+      .iter()
+      .filter(|descriptor| {
+        u32::try_from(libc::PROX_FDTYPE_VNODE).is_ok_and(|vnode| descriptor.proc_fdtype == vnode)
+      })
+      .any(|descriptor| open_path(pid, descriptor.proc_fd).is_some_and(|open| open == path))
+  }
+
+  /// The path of `pid`'s file descriptor `fd`, if it is a file still there.
+  fn open_path(pid: libc::pid_t, fd: i32) -> Option<std::path::PathBuf> {
+    let size = c_int::try_from(size_of::<VnodeWithPath>()).ok()?;
+    // SAFETY: the struct is plain old data, for which all zero bytes are a valid value.
+    let mut info: VnodeWithPath = unsafe { std::mem::zeroed() };
+    // SAFETY: `info` is writable for `size` bytes and outlives the call.
+    let read = unsafe {
+      libc::proc_pidfdinfo(
+        pid,
+        fd,
+        PROC_PIDFDVNODEPATHINFO,
+        (&raw mut info).cast(),
+        size,
+      )
+    };
+    if read != size {
+      return None;
+    }
+    // SAFETY: `vip_path` is `MAXPATHLEN` contiguous bytes, which libc splits into rows only to
+    // derive traits on old compilers.
+    let bytes: &[u8] = unsafe {
+      std::slice::from_raw_parts(
+        info.vnode.vip_path.as_ptr().cast::<u8>(),
+        size_of_val(&info.vnode.vip_path),
+      )
+    };
+    let path = CStr::from_bytes_until_nul(bytes).ok()?;
+    Some(Path::new(OsStr::from_bytes(path.to_bytes())).to_path_buf())
+  }
 }
 
 /// Opening with no sharing fails while any other handle (a worker still writing) is open.

@@ -48,24 +48,28 @@ fn render_text_panel(window: &TextPanelWindow, name: &str) {
   }
 }
 
+// The settings window's production size.
+const RENDER_WIDTH: u32 = 656;
+const RENDER_HEIGHT: u32 = 690;
+
 fn render_errors(window: &SettingsWindow, name: &str) {
   use slint::Rgb8Pixel;
   window.window().request_redraw();
-  let mut pixels = vec![Rgb8Pixel::default(); 640 * 640];
+  let mut pixels = vec![Rgb8Pixel::default(); (RENDER_WIDTH * RENDER_HEIGHT) as usize];
   SOFTWARE_WINDOW.with(|current| {
     current
       .borrow()
       .as_ref()
       .expect("headless renderer")
       .draw_if_needed(|renderer| {
-        renderer.render(&mut pixels, 640);
+        renderer.render(&mut pixels, RENDER_WIDTH as usize);
       });
   });
   if let Some(directory) = std::env::var_os("FLINCH_SETTINGS_ERROR_PREVIEW_OUTPUT") {
     let directory = std::path::PathBuf::from(directory);
     std::fs::create_dir_all(&directory).expect("preview directory");
     let file = std::fs::File::create(directory.join(format!("{name}.png"))).expect("preview file");
-    let mut encoder = png::Encoder::new(file, 640, 640);
+    let mut encoder = png::Encoder::new(file, RENDER_WIDTH, RENDER_HEIGHT);
     encoder.set_color(png::ColorType::Rgb);
     let bytes = pixels
       .iter()
@@ -176,9 +180,10 @@ mod tray;
 
 fn about_actions() {
   let window = SettingsWindow::new().expect("headless component");
-  window
-    .window()
-    .set_size(slint::LogicalSize::new(640., 640.));
+  window.window().set_size(slint::LogicalSize::new(
+    RENDER_WIDTH as f32,
+    RENDER_HEIGHT as f32,
+  ));
   window.show().expect("offscreen component");
   window.global::<Interaction>().set_motion_enabled(false);
   let actions = Rc::new(RefCell::new(Vec::new()));
@@ -192,13 +197,22 @@ fn about_actions() {
     apply_snapshot(&window, &defaults(), &presentation(locale, "msix")).expect("snapshot");
     render_errors(&window, &format!("{locale}-about"));
     for (action, x, y) in crate::interaction_check::ABOUT_ACTIONS {
-      crate::interaction_check::click(window.window(), x, y);
+      crate::interaction_check::click_content(window.window(), x, y);
       assert_eq!(*actions.borrow(), [action], "{locale}: {action} at {x},{y}");
+      actions.borrow_mut().clear();
+    }
+    for (action, x, y) in crate::interaction_check::FOOTER_ACTIONS {
+      crate::interaction_check::click(window.window(), x, y);
+      assert_eq!(
+        *actions.borrow(),
+        [action],
+        "{locale}: footer {action} at {x},{y}"
+      );
       actions.borrow_mut().clear();
     }
     apply_snapshot(&window, &defaults(), &presentation(locale, "installer")).expect("snapshot");
     render_errors(&window, &format!("{locale}-about-installer"));
-    crate::interaction_check::click(window.window(), 400.0, 492.0);
+    crate::interaction_check::click_content(window.window(), 400.0, 523.0);
     assert!(
       actions.borrow().is_empty(),
       "{locale}: installer builds have no Store rating"
@@ -209,7 +223,7 @@ fn about_actions() {
       .set_update_version("1.2.0".into());
     window.set_page(0);
     render_errors(&window, &format!("{locale}-update"));
-    crate::interaction_check::click(window.window(), 280.0, 252.0);
+    crate::interaction_check::click_content(window.window(), 260.0, 288.0);
     assert_eq!(
       *actions.borrow(),
       ["download-update"],
@@ -321,10 +335,7 @@ fn snapshot_and_edits() {
   let state = window.global::<SettingsState>();
   assert_eq!(
     state.get_shortcut_area().iter().collect::<Vec<_>>(),
-    snapshot
-      .screenshot_area_shortcut
-      .split('+')
-      .filter(|s| !s.is_empty())
+    shortcut_keycaps(&snapshot.screenshot_area_shortcut)
       .map(SharedString::from)
       .collect::<Vec<_>>()
   );
@@ -372,9 +383,10 @@ fn error_notice() {
   window.global::<Interaction>().set_motion_enabled(false);
   window.global::<Interaction>().set_editable(true);
   connect_search(&window).expect("template presentation callbacks");
-  window
-    .window()
-    .set_size(slint::LogicalSize::new(640., 640.));
+  window.window().set_size(slint::LogicalSize::new(
+    RENDER_WIDTH as f32,
+    RENDER_HEIGHT as f32,
+  ));
   window.show().expect("offscreen component");
   let actions = Rc::new(RefCell::new(Vec::new()));
   let received = actions.clone();
@@ -417,6 +429,25 @@ fn error_notice() {
       "{locale}: an action error does not follow you to other pages"
     );
     window.set_page(0);
+    // A finished write shows "Saved" in the footer; the next write clears it.
+    state.set_saving(true);
+    slint::platform::update_timers_and_animations();
+    assert!(!window.get_saved_visible(), "{locale}: saving is not saved");
+    state.set_saving(false);
+    slint::platform::update_timers_and_animations();
+    assert!(
+      window.get_saved_visible(),
+      "{locale}: a finished write shows Saved"
+    );
+    render_errors(&window, &format!("{locale}-saved"));
+    state.set_saving(true);
+    slint::platform::update_timers_and_animations();
+    assert!(
+      !window.get_saved_visible(),
+      "{locale}: a new write hides Saved"
+    );
+    state.set_saving(false);
+    slint::platform::update_timers_and_animations();
     let mut errors = vec![SharedString::default(); crate::edit::SLOT_COUNT];
     errors[14] = "video cursor failed".into();
     errors[26] = "GIF cursor failed".into();
@@ -476,9 +507,10 @@ fn error_notice() {
 fn screenshot_toggles() {
   use PreferenceEdit::*;
   let window = SettingsWindow::new().expect("headless component");
-  window
-    .window()
-    .set_size(slint::LogicalSize::new(640., 640.));
+  window.window().set_size(slint::LogicalSize::new(
+    RENDER_WIDTH as f32,
+    RENDER_HEIGHT as f32,
+  ));
   window.show().expect("offscreen component");
   window.global::<Interaction>().set_motion_enabled(false);
   window.global::<Interaction>().set_editable(true);
@@ -492,31 +524,31 @@ fn screenshot_toggles() {
       (
         3,
         "screenshots",
-        219.0,
+        235.0,
         LargePngAsJpg(!snapshot.screenshot_large_png_as_jpg),
       ),
       (
         3,
         "screenshots",
-        424.0,
+        452.0,
         GifShowCursor(!snapshot.gif_show_cursor),
       ),
       (
         7,
         "tools",
-        109.0,
+        125.0,
         SelectionMagnifier(!snapshot.selection_magnifier),
       ),
       (
         7,
         "tools",
-        158.0,
+        188.0,
         CopyTextDirect(!snapshot.copy_text_direct),
       ),
     ] {
       window.set_page(page);
       render_errors(&window, &format!("{locale}-{name}"));
-      crate::interaction_check::click(window.window(), 575.0, y);
+      crate::interaction_check::click_content(window.window(), 594.0, y);
       assert_eq!(
         edits.borrow_mut().pop(),
         Some(Ok(expected)),
@@ -534,9 +566,10 @@ fn screenshot_toggles() {
 
 fn hotkey_rows() {
   let window = SettingsWindow::new().expect("headless component");
-  window
-    .window()
-    .set_size(slint::LogicalSize::new(640., 640.));
+  window.window().set_size(slint::LogicalSize::new(
+    RENDER_WIDTH as f32,
+    RENDER_HEIGHT as f32,
+  ));
   window.show().expect("offscreen component");
   window.global::<Interaction>().set_motion_enabled(false);
   let captures = Rc::new(RefCell::new(Vec::new()));

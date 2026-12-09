@@ -65,12 +65,13 @@ pub(super) async fn show(
   start_time: Instant,
   controls: Arc<crate::state::RecordingControls>,
   lang: String,
+  style: TimerTextStyle,
 ) -> Result<()> {
   let (sender, receiver) = tokio::sync::oneshot::channel();
   std::thread::Builder::new()
     .name("flinch-recording-hud".into())
     .spawn(
-      move || match Hud::open(selection, start_time, controls, lang) {
+      move || match Hud::open(selection, start_time, controls, lang, style) {
         Ok(hud) => {
           if sender.send(Ok(())).is_ok() {
             hud.run();
@@ -348,6 +349,8 @@ struct Hud {
   enter_serial: u32,
   drag: Option<Drag>,
   controls: Arc<crate::state::RecordingControls>,
+  /// The timer's text: elapsed time, or a GIF's time toward its limit.
+  style: TimerTextStyle,
 }
 
 impl Hud {
@@ -356,6 +359,7 @@ impl Hud {
     start_time: Instant,
     controls: Arc<crate::state::RecordingControls>,
     lang: String,
+    style: TimerTextStyle,
   ) -> Result<Self> {
     let connection = Connection::connect_to_env().context("No Wayland session")?;
     let (globals, mut queue) =
@@ -409,7 +413,7 @@ impl Hud {
 
     let mut kit = canvas::Kit::new()?;
     let mut model = ToolbarModel::new(start_time, lang);
-    if let Some(metrics) = model.refit(&mut kit, TimerTextStyle::Hms)? {
+    if let Some(metrics) = model.refit(&mut kit, style)? {
       model.metrics = metrics;
     }
     let mut hud = Self {
@@ -438,6 +442,7 @@ impl Hud {
       enter_serial: 0,
       drag: None,
       controls,
+      style,
     };
     hud.sync_pointer();
     let border = hud.open_layer(shown, true);
@@ -559,7 +564,7 @@ impl Hud {
 
   /// Paints the toolbar when it looks different, into a buffer the compositor is not reading.
   fn paint_toolbar(&mut self) -> Result<()> {
-    if let Some(metrics) = self.model.refit(&mut self.kit, TimerTextStyle::Hms)? {
+    if let Some(metrics) = self.model.refit(&mut self.kit, self.style)? {
       self.resize_toolbar(metrics.width, metrics.height);
       self.model.metrics = metrics;
     }
@@ -638,7 +643,7 @@ impl Hud {
         self.model.hover,
         self.model.is_paused(),
         self.model.elapsed(now),
-        TimerTextStyle::Hms,
+        self.style,
         &self.model.lang,
         self.model.phase,
         self.model.pulse_alpha(now),

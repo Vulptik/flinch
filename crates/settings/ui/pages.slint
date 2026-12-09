@@ -1,5 +1,5 @@
 import { Copy } from "copy.slint";
-import { LevelRow, Typography, Interaction, Reveal, Icon, ClickSurface, SelectionSurface, SectionHeader, InlineError, FieldLabel, Card, Divider, ToggleRow, SelectRow, ActionRow, SmallButton, TextField, ShortcutRow } from "widgets.slint";
+import { LevelRow, Typography, Interaction, Reveal, Icon, ClickSurface, SelectionSurface, SectionHeader, InlineError, FieldLabel, Card, Divider, ToggleRow, SelectRow, ButtonRow, WideButton, GroupCard, SmallButton, TextField, ShortcutRow } from "widgets.slint";
 
 export struct GraphicsAdapter { name: string, driver: string }
 export struct DisplayDetails { summary: string, hdr: string }
@@ -67,6 +67,22 @@ component DiagnosticRow inherits HorizontalLayout {
     min-height: 28px; spacing: 16px;
     Text { text: root.label; width: 164px; color: #a1a1ab; font-size: 13px; vertical-alignment: top; }
     Text { text: root.value; color: #f1f1f2; font-size: 13px; wrap: word-wrap; min-width: 0px; horizontal-stretch: 1; }
+}
+
+/// A diagnostic value with a quieter second line (a driver, HDR state), each wrapping on its own.
+component DiagnosticDetail inherits VerticalLayout {
+    in property <string> label;
+    in property <string> value;
+    in property <string> detail;
+    spacing: 3px;
+    HorizontalLayout { spacing: 16px;
+        Text { text: root.label; width: 164px; color: #a1a1ab; font-size: 13px; vertical-alignment: top; }
+        Text { text: root.value; color: #f1f1f2; font-size: 13px; wrap: word-wrap; min-width: 0px; horizontal-stretch: 1; }
+    }
+    if root.detail != "": HorizontalLayout { spacing: 16px;
+        Rectangle { width: 164px; }
+        Text { text: root.detail; color: #a1a1ab; font-size: 12px; wrap: word-wrap; min-width: 0px; horizontal-stretch: 1; }
+    }
 }
 
 component OutputFolderRow inherits ClickSurface {
@@ -205,6 +221,23 @@ export global SettingsState {
     callback edit-request(string);
     in-out property <string> capture-target;
     callback capture-request(string);
+    callback clear-request(string);
+}
+
+// The footer's links: they belong to the app rather than to a page.
+export component AppFooter inherits HorizontalLayout {
+    github-link := ClickSurface {
+        width: github-row.preferred-width + 16px; height: 24px; border-radius: 6px;
+        enabled: Interaction.editable;
+        accessible-label: "GitHub";
+        background: self.pressed ? #ffffff17 : self.hovered ? #ffffff0f : transparent;
+        activated => { SettingsState.action("github"); }
+        github-row := HorizontalLayout {
+            x: 8px; height: parent.height; spacing: 6px;
+            VerticalLayout { alignment: center; Icon { width: 14px; height: 14px; source: @image-url("assets/github.svg"); colorize: github-link.hovered ? #f1f1f2 : #888892; } }
+            Text { text: "GitHub"; color: github-link.hovered ? #f1f1f2 : #888892; font-size: 12px; vertical-alignment: center; }
+        }
+    }
 }
 
 export component Pages inherits VerticalLayout {
@@ -217,46 +250,62 @@ export component Pages inherits VerticalLayout {
     alignment: start; spacing: 0px;
     if SettingsState.page == 0: VerticalLayout {
         alignment: start; spacing: 0px;
-        SectionHeader { label: Copy.sidebar_general_upper; }
+        SectionHeader { label: Copy.system_preferences_upper; search-label: Copy.system_preferences; }
         Card {
             SelectRow { error: SettingsState.field-errors[0]; label: Copy.system_language; options: ["English", "Français", "Deutsch", "Español", "Italiano"]; current-index <=> Copy.language; edited => { SettingsState.edit-request("language"); } }
             Divider {}
-            ToggleRow { enabled: !SettingsState.startup-unavailable; error: SettingsState.field-errors[1]; label: Copy.system_start_at_boot; checked <=> SettingsState.boot; edited => { SettingsState.edit-request("boot"); } }
-            // Native Linux packages check for updates as the Windows installer does.
+            ToggleRow { enabled: !SettingsState.startup-unavailable; error: SettingsState.field-errors[1]; label: Interaction.macos ? Copy.system_open_at_login : Copy.system_start_at_boot; description: Interaction.macos ? Copy.system_open_at_login_description : Copy.system_start_at_boot_description; checked <=> SettingsState.boot; edited => { SettingsState.edit-request("boot"); } }
+            // Native Linux packages and the macOS app check for updates as the Windows installer does.
             if SettingsState.channel == "installer" || SettingsState.channel == "package": VerticalLayout { spacing: 0px;
                 Divider {}
-                ToggleRow { error: SettingsState.field-errors[25]; label: Copy.system_check_for_updates; checked <=> SettingsState.updates; edited => { SettingsState.edit-request("updates"); } }
+                ToggleRow { error: SettingsState.field-errors[25]; label: Copy.system_check_for_updates; description: Copy.system_check_for_updates_description; checked <=> SettingsState.updates; edited => { SettingsState.edit-request("updates"); } }
                 if SettingsState.updates && SettingsState.update-version != "": HorizontalLayout {
-                    padding-left: 16px; padding-bottom: 10px; alignment: start;
+                    padding-bottom: 10px; alignment: start;
                     InlineAction { label: Copy.native_update_available; external: true; show-icon: false; activated => { SettingsState.action("download-update"); } }
                 }
             }
         }
-        SectionHeader { label: Copy.system_configuration_upper; height: 35px; }
+        SectionHeader { label: Copy.system_configuration_upper; search-label: Copy.system_configuration; }
+        // Backup: what it is, then its two actions side by side.
+        GroupCard {
+            inset: 16px; gap: 14px;
+                HorizontalLayout {
+                    spacing: 14px;
+                    VerticalLayout { alignment: center; Icon { width: 28px; height: 28px; source: @image-url("assets/file-json.svg"); colorize: #a1a1ab; } }
+                    VerticalLayout {
+                        alignment: center; spacing: 2px;
+                        FieldLabel { label: Copy.system_backup; weight: 500; height: 20px; }
+                        Text { height: 17px; text: Copy.system_backup_description; color: #92929c; font-size: 12px; vertical-alignment: center; overflow: elide; }
+                    }
+                }
+                Divider {}
+                HorizontalLayout {
+                    spacing: 10px;
+                    WideButton { horizontal-stretch: 1; label: Copy.system_import; icon: @image-url("assets/download.svg"); activated => { SettingsState.action("import"); } }
+                    WideButton { horizontal-stretch: 1; label: Copy.system_export; icon: @image-url("assets/upload.svg"); activated => { SettingsState.action("export"); } }
+                }
+                if SettingsState.error-action == "import" && SettingsState.action-error != "": ActionError { horizontal-inset: 0px; action: "import"; }
+                if SettingsState.error-action == "export" && SettingsState.action-error != "": ActionError { horizontal-inset: 0px; action: "export"; }
+        }
+        Rectangle { height: 12px; }
         Card {
-            vertical-padding: 8px; row-spacing: 8px;
-            ActionRow { label: Copy.system_import; icon: @image-url("assets/download.svg"); suffix: "JSON"; activated => { SettingsState.action("import"); } }
-            if SettingsState.error-action == "import" && SettingsState.action-error != "": ActionError { action: "import"; }
-            ActionRow { label: Copy.system_export; icon: @image-url("assets/file-up.svg"); suffix: "JSON"; activated => { SettingsState.action("export"); } }
-            if SettingsState.error-action == "export" && SettingsState.action-error != "": ActionError { action: "export"; }
-            ActionRow { label: Copy.system_reset; icon: @image-url("assets/rotate-ccw.svg"); enabled: Interaction.editable && !SettingsState.confirming-reset; activated => { SettingsState.reset-request(); } }
-            if SettingsState.error-action == "reset" && SettingsState.action-error != "": ActionError { action: "reset"; }
-
+            ButtonRow { label: Copy.system_restore_defaults; description: Copy.system_restore_defaults_description; button-label: Copy.system_reset_button; danger: true; enabled: !SettingsState.confirming-reset; activated => { SettingsState.reset-request(); } }
+            if SettingsState.error-action == "reset" && SettingsState.action-error != "": ActionError { horizontal-inset: 0px; action: "reset"; }
         }
     }
     if SettingsState.page == 1: VerticalLayout {
         alignment: start; spacing: 0px;
-        SectionHeader { label: Copy.sidebar_notifications_upper; }
+        SectionHeader { label: Copy.notifications_behavior_upper; search-label: Copy.notifications_behavior; }
         Card {
-            ToggleRow { error: SettingsState.field-errors[2]; label: Copy.notifications_enabled; checked <=> SettingsState.notifications; edited => { SettingsState.edit-request("notifications"); } }
+            ToggleRow { error: SettingsState.field-errors[2]; label: Copy.notifications_enabled; description: Copy.notifications_enabled_description; checked <=> SettingsState.notifications; edited => { SettingsState.edit-request("notifications"); } }
             if SettingsState.notifications: VerticalLayout { spacing: 0px;
                 Divider {}
-                ToggleRow { error: SettingsState.field-errors[3]; label: Copy.notifications_sound; checked <=> SettingsState.sound; edited => { SettingsState.edit-request("sound"); } }
+                ToggleRow { error: SettingsState.field-errors[3]; label: Copy.notifications_sound; description: Copy.notifications_sound_description; checked <=> SettingsState.sound; edited => { SettingsState.edit-request("sound"); } }
                 Divider {}
-                SelectRow { enabled: !SettingsState.notification-duration-managed; note: SettingsState.notification-duration-managed ? Copy.notifications_duration_managed : ""; error: SettingsState.field-errors[4]; label: Copy.notifications_duration; options: SettingsState.notification-durations; control-width: 92px; current-index <=> SettingsState.notification-duration-index; edited => { SettingsState.edit-request("notification-duration-index"); } }
+                SelectRow { enabled: !SettingsState.notification-duration-managed; note: SettingsState.notification-duration-managed ? Copy.notifications_duration_managed : ""; error: SettingsState.field-errors[4]; label: Copy.notifications_duration; description: Copy.notifications_duration_description; options: SettingsState.notification-durations; control-width: 92px; current-index <=> SettingsState.notification-duration-index; edited => { SettingsState.edit-request("notification-duration-index"); } }
                 Divider {}
                 VerticalLayout {
-                    padding: 16px; spacing: 10px;
+                    padding-top: 16px; padding-bottom: 16px; spacing: 10px;
                     HorizontalLayout {
                         height: 28px; spacing: 8px;
                         FieldLabel { label: SettingsState.notification-position-supported ? Copy.notifications_position : Copy.notifications_test; }
@@ -313,46 +362,46 @@ export component Pages inherits VerticalLayout {
         alignment: start; spacing: 0px;
         SectionHeader { label: Copy.hotkeys_screenshots_upper; }
         Card {
-            ShortcutRow { error: SettingsState.field-errors[18]; conflicted: SettingsState.shortcut-conflicts[0]; unconfirmed: SettingsState.shortcut-unconfirmed[0]; label: Copy.hotkeys_area; keycaps: SettingsState.shortcut-area; capturing: SettingsState.capture-target == "screenshot-area"; capture-request => { SettingsState.capture-request("screenshot-area"); } }
+            ShortcutRow { error: SettingsState.field-errors[18]; conflicted: SettingsState.shortcut-conflicts[0]; unconfirmed: SettingsState.shortcut-unconfirmed[0]; label: Copy.hotkeys_area; keycaps: SettingsState.shortcut-area; capturing: SettingsState.capture-target == "screenshot-area"; capture-request => { SettingsState.capture-request("screenshot-area"); } clear-request => { SettingsState.clear-request("screenshot-area"); } }
             Divider {}
-            ShortcutRow { error: SettingsState.field-errors[19]; conflicted: SettingsState.shortcut-conflicts[1]; unconfirmed: SettingsState.shortcut-unconfirmed[1]; label: Copy.hotkeys_fullscreen; keycaps: SettingsState.shortcut-fullscreen; capturing: SettingsState.capture-target == "screenshot-fullscreen"; capture-request => { SettingsState.capture-request("screenshot-fullscreen"); } }
+            ShortcutRow { error: SettingsState.field-errors[19]; conflicted: SettingsState.shortcut-conflicts[1]; unconfirmed: SettingsState.shortcut-unconfirmed[1]; label: Copy.hotkeys_fullscreen; keycaps: SettingsState.shortcut-fullscreen; capturing: SettingsState.capture-target == "screenshot-fullscreen"; capture-request => { SettingsState.capture-request("screenshot-fullscreen"); } clear-request => { SettingsState.clear-request("screenshot-fullscreen"); } }
             Divider {}
-            ShortcutRow { error: SettingsState.field-errors[20]; conflicted: SettingsState.shortcut-conflicts[2]; unconfirmed: SettingsState.shortcut-unconfirmed[2]; label: Copy.hotkeys_active_window; keycaps: SettingsState.shortcut-window; capturing: SettingsState.capture-target == "screenshot-window"; capture-request => { SettingsState.capture-request("screenshot-window"); } }
+            ShortcutRow { error: SettingsState.field-errors[20]; conflicted: SettingsState.shortcut-conflicts[2]; unconfirmed: SettingsState.shortcut-unconfirmed[2]; label: Copy.hotkeys_active_window; keycaps: SettingsState.shortcut-window; capturing: SettingsState.capture-target == "screenshot-window"; capture-request => { SettingsState.capture-request("screenshot-window"); } clear-request => { SettingsState.clear-request("screenshot-window"); } }
             Divider {}
-            ShortcutRow { error: SettingsState.field-errors[30]; conflicted: SettingsState.shortcut-conflicts[7]; unconfirmed: SettingsState.shortcut-unconfirmed[7]; label: Copy.hotkeys_capture_edit; keycaps: SettingsState.shortcut-edit; capturing: SettingsState.capture-target == "screenshot-edit"; capture-request => { SettingsState.capture-request("screenshot-edit"); } }
+            ShortcutRow { error: SettingsState.field-errors[30]; conflicted: SettingsState.shortcut-conflicts[7]; unconfirmed: SettingsState.shortcut-unconfirmed[7]; label: Copy.hotkeys_capture_edit; description: Copy.hotkeys_capture_edit_description; keycaps: SettingsState.shortcut-edit; capturing: SettingsState.capture-target == "screenshot-edit"; capture-request => { SettingsState.capture-request("screenshot-edit"); } clear-request => { SettingsState.clear-request("screenshot-edit"); } }
             Divider {}
-            ShortcutRow { error: SettingsState.field-errors[37]; conflicted: SettingsState.shortcut-conflicts[10]; unconfirmed: SettingsState.shortcut-unconfirmed[10]; label: Copy.hotkeys_last_region; keycaps: SettingsState.shortcut-last-region; capturing: SettingsState.capture-target == "last-region"; capture-request => { SettingsState.capture-request("last-region"); } }
+            ShortcutRow { error: SettingsState.field-errors[37]; conflicted: SettingsState.shortcut-conflicts[10]; unconfirmed: SettingsState.shortcut-unconfirmed[10]; label: Copy.hotkeys_last_region; description: Copy.hotkeys_last_region_description; keycaps: SettingsState.shortcut-last-region; capturing: SettingsState.capture-target == "last-region"; capture-request => { SettingsState.capture-request("last-region"); } clear-request => { SettingsState.clear-request("last-region"); } }
         }
         SectionHeader { label: Copy.screenshots_gif_recording_upper; }
-        Card { ShortcutRow { error: SettingsState.field-errors[21]; conflicted: SettingsState.shortcut-conflicts[3]; unconfirmed: SettingsState.shortcut-unconfirmed[3]; label: Copy.hotkeys_record_gif; keycaps: SettingsState.shortcut-gif; capturing: SettingsState.capture-target == "gif"; capture-request => { SettingsState.capture-request("gif"); } } }
+        Card { ShortcutRow { error: SettingsState.field-errors[21]; conflicted: SettingsState.shortcut-conflicts[3]; unconfirmed: SettingsState.shortcut-unconfirmed[3]; label: Copy.hotkeys_record_gif; keycaps: SettingsState.shortcut-gif; capturing: SettingsState.capture-target == "gif"; capture-request => { SettingsState.capture-request("gif"); } clear-request => { SettingsState.clear-request("gif"); } } }
         SectionHeader { label: Copy.hotkeys_videos_upper; }
         Card {
-            ShortcutRow { error: SettingsState.field-errors[22]; conflicted: SettingsState.shortcut-conflicts[4]; unconfirmed: SettingsState.shortcut-unconfirmed[4]; label: Copy.hotkeys_area; keycaps: SettingsState.shortcut-video-area; capturing: SettingsState.capture-target == "video-area"; capture-request => { SettingsState.capture-request("video-area"); } }
+            ShortcutRow { error: SettingsState.field-errors[22]; conflicted: SettingsState.shortcut-conflicts[4]; unconfirmed: SettingsState.shortcut-unconfirmed[4]; label: Copy.hotkeys_area; keycaps: SettingsState.shortcut-video-area; capturing: SettingsState.capture-target == "video-area"; capture-request => { SettingsState.capture-request("video-area"); } clear-request => { SettingsState.clear-request("video-area"); } }
             Divider {}
-            ShortcutRow { error: SettingsState.field-errors[23]; conflicted: SettingsState.shortcut-conflicts[5]; unconfirmed: SettingsState.shortcut-unconfirmed[5]; label: Copy.hotkeys_fullscreen; keycaps: SettingsState.shortcut-video-fullscreen; capturing: SettingsState.capture-target == "video-fullscreen"; capture-request => { SettingsState.capture-request("video-fullscreen"); } }
+            ShortcutRow { error: SettingsState.field-errors[23]; conflicted: SettingsState.shortcut-conflicts[5]; unconfirmed: SettingsState.shortcut-unconfirmed[5]; label: Copy.hotkeys_fullscreen; keycaps: SettingsState.shortcut-video-fullscreen; capturing: SettingsState.capture-target == "video-fullscreen"; capture-request => { SettingsState.capture-request("video-fullscreen"); } clear-request => { SettingsState.clear-request("video-fullscreen"); } }
             Divider {}
-            ShortcutRow { error: SettingsState.field-errors[24]; conflicted: SettingsState.shortcut-conflicts[6]; unconfirmed: SettingsState.shortcut-unconfirmed[6]; label: Copy.hotkeys_active_window; keycaps: SettingsState.shortcut-video-window; capturing: SettingsState.capture-target == "video-window"; capture-request => { SettingsState.capture-request("video-window"); } }
+            ShortcutRow { error: SettingsState.field-errors[24]; conflicted: SettingsState.shortcut-conflicts[6]; unconfirmed: SettingsState.shortcut-unconfirmed[6]; label: Copy.hotkeys_active_window; keycaps: SettingsState.shortcut-video-window; capturing: SettingsState.capture-target == "video-window"; capture-request => { SettingsState.capture-request("video-window"); } clear-request => { SettingsState.clear-request("video-window"); } }
         }
         SectionHeader { label: Copy.sidebar_tools_upper; }
         Card {
-            ShortcutRow { error: SettingsState.field-errors[32]; conflicted: SettingsState.shortcut-conflicts[8]; unconfirmed: SettingsState.shortcut-unconfirmed[8]; label: Copy.hotkeys_copy_text; keycaps: SettingsState.shortcut-copy-text; capturing: SettingsState.capture-target == "copy-text"; capture-request => { SettingsState.capture-request("copy-text"); } }
+            ShortcutRow { error: SettingsState.field-errors[32]; conflicted: SettingsState.shortcut-conflicts[8]; unconfirmed: SettingsState.shortcut-unconfirmed[8]; label: Copy.hotkeys_copy_text; description: Copy.hotkeys_copy_text_description; keycaps: SettingsState.shortcut-copy-text; capturing: SettingsState.capture-target == "copy-text"; capture-request => { SettingsState.capture-request("copy-text"); } clear-request => { SettingsState.clear-request("copy-text"); } }
             Divider {}
-            ShortcutRow { error: SettingsState.field-errors[34]; conflicted: SettingsState.shortcut-conflicts[9]; unconfirmed: SettingsState.shortcut-unconfirmed[9]; label: Copy.hotkeys_color_picker; keycaps: SettingsState.shortcut-pick-color; capturing: SettingsState.capture-target == "pick-color"; capture-request => { SettingsState.capture-request("pick-color"); } }
+            ShortcutRow { error: SettingsState.field-errors[34]; conflicted: SettingsState.shortcut-conflicts[9]; unconfirmed: SettingsState.shortcut-unconfirmed[9]; label: Copy.hotkeys_color_picker; keycaps: SettingsState.shortcut-pick-color; capturing: SettingsState.capture-target == "pick-color"; capture-request => { SettingsState.capture-request("pick-color"); } clear-request => { SettingsState.clear-request("pick-color"); } }
         }
     }
     if SettingsState.page == 3: VerticalLayout {
         alignment: start; spacing: 0px;
-        SectionHeader { label: Copy.sidebar_screenshots_upper; }
+        SectionHeader { label: Copy.screenshots_image_upper; search-label: Copy.screenshots_image; }
         Card {
             SelectRow { error: SettingsState.field-errors[6]; label: Copy.screenshots_format; options: ["PNG", "JPG", "WebP"]; control-width: 120px; current-index <=> SettingsState.format-index; edited => { SettingsState.edit-request("format-index"); } }
             Divider {}
             SelectRow { error: SettingsState.field-errors[7]; label: Copy.screenshots_quality; options: [Copy.common_low, Copy.common_medium, Copy.common_high]; control-width: 120px; current-index <=> SettingsState.screenshot-quality-index; edited => { SettingsState.edit-request("screenshot-quality-index"); } }
             Divider {}
-            ToggleRow { error: SettingsState.field-errors[35]; enabled: SettingsState.format-index == 0; label: Copy.screenshots_large_png_as_jpg; checked <=> SettingsState.large-png-as-jpg; edited => { SettingsState.edit-request("large-png-as-jpg"); } }
+            ToggleRow { error: SettingsState.field-errors[35]; enabled: SettingsState.format-index == 0; label: Copy.screenshots_large_png_as_jpg; description: Copy.screenshots_large_png_as_jpg_description; checked <=> SettingsState.large-png-as-jpg; edited => { SettingsState.edit-request("large-png-as-jpg"); } }
         }
         SectionHeader { label: Copy.screenshots_gif_recording_upper; }
         Card {
-            SelectRow { error: SettingsState.field-errors[9]; label: Copy.screenshots_gif_max_duration; options: [Copy.screenshots_duration_10, Copy.screenshots_duration_20, Copy.screenshots_duration_30]; control-width: 120px; current-index <=> SettingsState.gif-duration-index; edited => { SettingsState.edit-request("gif-duration-index"); } }
+            SelectRow { error: SettingsState.field-errors[9]; label: Copy.screenshots_gif_max_duration; description: Copy.screenshots_gif_max_duration_description; options: [Copy.screenshots_duration_10, Copy.screenshots_duration_20, Copy.screenshots_duration_30]; control-width: 120px; current-index <=> SettingsState.gif-duration-index; edited => { SettingsState.edit-request("gif-duration-index"); } }
             Divider {}
             SelectRow { error: SettingsState.field-errors[8]; label: Copy.screenshots_frame_rate; options: [Copy.screenshots_fps_15, Copy.screenshots_fps_30]; control-width: 120px; current-index <=> SettingsState.gif-fps-index; edited => { SettingsState.edit-request("gif-fps-index"); } }
             Divider {}
@@ -363,15 +412,15 @@ export component Pages inherits VerticalLayout {
     }
     if SettingsState.page == 4: VerticalLayout {
         alignment: start; spacing: 0px;
-        SectionHeader { label: Copy.sidebar_videos_upper; }
+        SectionHeader { label: Copy.videos_recording_upper; search-label: Copy.videos_recording; }
         Card {
             SelectRow { error: SettingsState.field-errors[11]; label: Copy.videos_quality; options: [Copy.common_low, Copy.common_medium, Copy.common_high]; control-width: 120px; current-index <=> SettingsState.video-quality-index; edited => { SettingsState.edit-request("video-quality-index"); } }
             Divider {}
             SelectRow { error: SettingsState.field-errors[10]; label: Copy.videos_frame_rate; options: [Copy.videos_fps_30, Copy.videos_fps_60]; control-width: 120px; current-index <=> SettingsState.video-fps-index; edited => { SettingsState.edit-request("video-fps-index"); } }
             Divider {}
-            ToggleRow { error: SettingsState.field-errors[12]; label: Copy.videos_hardware_encoding; checked <=> SettingsState.hardware; edited => { SettingsState.edit-request("hardware"); } }
+            ToggleRow { error: SettingsState.field-errors[12]; label: Copy.videos_hardware_encoding; description: Copy.videos_hardware_encoding_description; checked <=> SettingsState.hardware; edited => { SettingsState.edit-request("hardware"); } }
             Divider {}
-            ToggleRow { error: SettingsState.field-errors[13]; label: Copy.videos_record_audio; checked <=> SettingsState.audio; edited => { SettingsState.edit-request("audio"); } }
+            ToggleRow { error: SettingsState.field-errors[13]; label: Copy.videos_record_audio; description: Copy.videos_record_audio_description; checked <=> SettingsState.audio; edited => { SettingsState.edit-request("audio"); } }
             Divider {}
             ToggleRow { error: SettingsState.field-errors[14]; label: Copy.videos_show_cursor; checked <=> SettingsState.cursor; edited => { SettingsState.edit-request("cursor"); } }
             Divider {}
@@ -379,7 +428,7 @@ export component Pages inherits VerticalLayout {
         }
         SectionHeader { label: Copy.videos_microphone_upper; }
         Card {
-            ToggleRow { error: SettingsState.field-errors[40]; label: Copy.videos_record_microphone; checked <=> SettingsState.microphone; edited => { SettingsState.edit-request("microphone"); } }
+            ToggleRow { error: SettingsState.field-errors[40]; label: Copy.videos_record_microphone; description: Copy.videos_record_microphone_description; checked <=> SettingsState.microphone; edited => { SettingsState.edit-request("microphone"); } }
             if SettingsState.microphone: Divider {}
             if SettingsState.microphone: SelectRow { error: SettingsState.field-errors[41]; label: Copy.videos_microphone; options: SettingsState.microphone-options; control-width: 240px; current-index <=> SettingsState.microphone-index; edited => { SettingsState.edit-request("microphone-index"); } }
             if SettingsState.microphone: LevelRow { label: Copy.videos_microphone_level; level: SettingsState.microphone-level; problem: SettingsState.microphone-problem; }
@@ -387,8 +436,9 @@ export component Pages inherits VerticalLayout {
     }
     if SettingsState.page == 5: VerticalLayout {
         alignment: start; spacing: 0px;
-        SectionHeader { label: Copy.system_save_location_upper; }
-        Card {
+        SectionHeader { label: Copy.system_save_location_upper; search-label: Copy.system_save_location; }
+        GroupCard {
+            inset: 8px;
             VerticalLayout { spacing: 8px; padding-bottom: 8px;
                 for mode in [0, 1]: SelectionSurface {
                     search-label: Copy.system_save_location;
@@ -409,7 +459,7 @@ export component Pages inherits VerticalLayout {
                         }
                     }
                     Text { x: 42px; y: 9px; width: parent.width - 60px; height: 24px; text: mode == 0 ? Copy.system_save_location_system_folders : Copy.system_save_location_single_folder; color: #f1f1f2; font-size: 14px; font-weight: 500; vertical-alignment: center; }
-                    Text { x: 42px; y: 33px; width: parent.width - 60px; height: 18px; text: mode == 0 ? Copy.files_separate_summary : Copy.files_together_summary; color: #a1a1ab; font-size: 12px; wrap: word-wrap; }
+                    Text { x: 42px; y: 33px; width: parent.width - 60px; height: 18px; text: mode == 0 ? Copy.files_separate_summary : Copy.files_together_summary; color: #a1a1ab; font-size: 12px; overflow: elide; }
                 }
             }
             Divider {}
@@ -453,17 +503,17 @@ export component Pages inherits VerticalLayout {
             }
         }
         Rectangle {
-            height: 38px;
-            filename-heading := Text { accessible-label: Copy.files_naming; x: 8px; y: 12px; height: 18px; width: parent.width - 160px; text: Copy.files_naming_upper; color: #a1a1ab; font-size: 12px; font-weight: 600; letter-spacing: 1.6px; vertical-alignment: center; }
+            height: 44px;
+            filename-heading := Text { accessible-label: Copy.files_naming; x: 8px; y: 18px; height: 18px; width: parent.width - 160px; text: Copy.files_naming_upper; color: #92929c; font-size: 12px; font-weight: 600; letter-spacing: 1.6px; vertical-alignment: center; }
             HorizontalLayout {
-                x: parent.width - self.width - 16px; y: 7px; height: 28px;
+                x: parent.width - self.width - 8px; y: 13px; height: 28px;
                 alignment: end; spacing: 4px;
                 InlineAction { show-icon: false; disclosure: true; expanded: SettingsState.filename-customization-expanded || SettingsState.filename-error != "" || SettingsState.field-errors[16] != ""; label: Copy.files_customize; activated => { SettingsState.filename-customization-expanded = !SettingsState.filename-customization-expanded; } }
                 ResetAction { label: Copy.system_filename_template_reset; active: SettingsState.filename != SettingsState.filename-default; activated => { SettingsState.action("reset-filename"); } }
             }
         }
-        Card {
-            VerticalLayout { padding-left: 16px; padding-right: 16px; padding-top: 7px; padding-bottom: 7px; spacing: 6px;
+        GroupCard {
+            VerticalLayout { padding-left: 16px; padding-right: 16px; padding-top: 10px; padding-bottom: 10px; spacing: 6px;
                 Text { accessible-label: Copy.native_filename_preview_label; text: SettingsState.filename-preview == "" ? "" : SettingsState.filename-preview + (SettingsState.format-index == 1 ? ".jpg" : SettingsState.format-index == 2 ? ".webp" : ".png"); color: #b8b8c2; font-size: 13px; wrap: no-wrap; overflow: elide; min-width: 0px; }
             }
             Reveal { expanded: SettingsState.filename-customization-expanded || SettingsState.filename-error != "" || SettingsState.field-errors[16] != "";
@@ -487,28 +537,19 @@ export component Pages inherits VerticalLayout {
     }
     if SettingsState.page == 7: VerticalLayout {
         alignment: start; spacing: 0px;
-        SectionHeader { label: Copy.sidebar_tools_upper; }
+        SectionHeader { label: Copy.tools_options_upper; search-label: Copy.tools_options; }
         Card {
-            ToggleRow { error: SettingsState.field-errors[31]; label: Copy.selection_magnifier; checked <=> SettingsState.magnifier; edited => { SettingsState.edit-request("magnifier"); } }
+            ToggleRow { error: SettingsState.field-errors[31]; label: Copy.selection_magnifier; description: Copy.selection_magnifier_description; checked <=> SettingsState.magnifier; edited => { SettingsState.edit-request("magnifier"); } }
             Divider {}
-            ToggleRow { error: SettingsState.field-errors[33]; label: Copy.tools_copy_text_direct; checked <=> SettingsState.copy-text-direct; edited => { SettingsState.edit-request("copy-text-direct"); } }
+            ToggleRow { error: SettingsState.field-errors[33]; label: Copy.tools_copy_text_direct; description: Copy.tools_copy_text_direct_description; checked <=> SettingsState.copy-text-direct; edited => { SettingsState.edit-request("copy-text-direct"); } }
             Divider {}
-            SelectRow { error: SettingsState.field-errors[36]; label: Copy.tools_capture_delay; options: [Copy.capture_delay_off, Copy.capture_delay_3, Copy.capture_delay_5, Copy.screenshots_duration_10]; control-width: 120px; current-index <=> SettingsState.capture-delay-index; edited => { SettingsState.edit-request("capture-delay-index"); } }
+            SelectRow { error: SettingsState.field-errors[36]; label: Copy.tools_capture_delay; description: Copy.tools_capture_delay_description; options: [Copy.capture_delay_off, Copy.capture_delay_3, Copy.capture_delay_5, Copy.screenshots_duration_10]; control-width: 120px; current-index <=> SettingsState.capture-delay-index; edited => { SettingsState.edit-request("capture-delay-index"); } }
         }
     }
     if SettingsState.page == 6: VerticalLayout {
         alignment: start; spacing: 0px;
-        SectionHeader {
-            label: Copy.about_support_upper; search-label: Copy.about_support;
-            ClickSurface {
-                x: parent.width - self.width - 8px; y: 10px; height: 22px; width: publisher.preferred-width;
-                enabled: Interaction.editable;
-                accessible-label: Copy.about_publisher;
-                activated => { SettingsState.action("developer-blog"); }
-                publisher := Text { text: Copy.about_publisher; color: parent.hovered ? #f1f1f2 : #888892; font-size: 12px; vertical-alignment: center; }
-            }
-        }
-        Card { vertical-padding: 4px;
+        SectionHeader { label: Copy.about_support_upper; search-label: Copy.about_support; }
+        GroupCard { inset: 4px;
             AboutLink { label: Copy.about_feedback; icon: @image-url("assets/message-square.svg"); activated => { SettingsState.action("feedback"); } }
             AboutLink { label: Copy.about_bug; icon: @image-url("assets/bug.svg"); activated => { SettingsState.action("bug"); } }
             AboutLink { label: Copy.about_privacy; icon: @image-url("assets/shield-check.svg"); activated => { SettingsState.action("privacy"); } }
@@ -516,7 +557,7 @@ export component Pages inherits VerticalLayout {
         SectionHeader {
             label: Copy.about_diagnostics_upper; search-label: Copy.about_diagnostics;
             HorizontalLayout {
-                x: parent.width - self.width - 8px; y: 5px; width: 64px; height: 28px; spacing: 8px;
+                x: parent.width - self.width - 4px; y: 13px; width: 64px; height: 28px; spacing: 8px;
                 ClickSurface {
                     width: 28px; height: 28px; border-radius: 6px;
                     enabled: Interaction.editable; accessible-label: Copy.about_copy;
@@ -534,7 +575,7 @@ export component Pages inherits VerticalLayout {
             }
         }
         if (SettingsState.error-action == "copy-diagnostics" || SettingsState.error-action == "logs") && SettingsState.action-error != "": ActionError { horizontal-inset: 8px; action: SettingsState.error-action; }
-        Card { vertical-padding: 12px;
+        GroupCard { inset: 12px;
             VerticalLayout { padding-left: 4px; padding-right: 4px; spacing: 4px;
                 DiagnosticRow { label: Copy.about_version; value: Copy.version; }
                 DiagnosticRow { label: Copy.about_system; value: SettingsState.system == "" ? Copy.about_unavailable : SettingsState.system; }
@@ -543,32 +584,20 @@ export component Pages inherits VerticalLayout {
                 Rectangle { height: 4px; }
                 Divider {}
                 Rectangle { height: 8px; }
-                HorizontalLayout { spacing: 16px;
-                    Text { text: Copy.about_gpu; width: 164px; color: #a1a1ab; font-size: 13px; vertical-alignment: top; }
-                    VerticalLayout { alignment: start; spacing: 8px; min-width: 0px;
-                        if SettingsState.graphics-adapters.length == 0: Text { text: SettingsState.graphics == "" ? Copy.about_unavailable : SettingsState.graphics; color: #f1f1f2; font-size: 13px; wrap: word-wrap; }
-                        for adapter in SettingsState.graphics-adapters: VerticalLayout { alignment: start; spacing: 3px;
-                            Text { text: adapter.name; color: #f1f1f2; font-size: 13px; wrap: word-wrap; }
-                            Text { text: Copy.about_driver + " " + adapter.driver; color: #a1a1ab; font-size: 12px; wrap: word-wrap; }
-                        }
-                    }
-                }
-                HorizontalLayout { spacing: 16px;
-                    Text { text: Copy.about_displays; width: 164px; color: #a1a1ab; font-size: 13px; vertical-alignment: top; }
-                    VerticalLayout { alignment: start; spacing: 8px; min-width: 0px;
-                        if SettingsState.display-details.length == 0: Text { text: SettingsState.displays == "" ? Copy.about_unavailable : SettingsState.displays; color: #f1f1f2; font-size: 13px; wrap: word-wrap; }
-                        for display in SettingsState.display-details: VerticalLayout { alignment: start; spacing: 3px;
-                            Text { text: display.summary; color: #f1f1f2; font-size: 13px; wrap: word-wrap; }
-                            if display.hdr != "": Text { text: "HDR · " + display.hdr; color: #a1a1ab; font-size: 12px; wrap: word-wrap; }
-                        }
-                    }
+                // Each wrapped value sits straight in a row beside its label column, as in
+                // DiagnosticRow: there its height follows the wrap and the next row moves down.
+                VerticalLayout { spacing: 8px;
+                    if SettingsState.graphics-adapters.length == 0: DiagnosticDetail { label: Copy.about_gpu; value: SettingsState.graphics == "" ? Copy.about_unavailable : SettingsState.graphics; }
+                    for adapter[index] in SettingsState.graphics-adapters: DiagnosticDetail { label: index == 0 ? Copy.about_gpu : ""; value: adapter.name; detail: Interaction.macos ? adapter.driver : Copy.about_driver + " " + adapter.driver; }
+                    if SettingsState.display-details.length == 0: DiagnosticDetail { label: Copy.about_displays; value: SettingsState.displays == "" ? Copy.about_unavailable : SettingsState.displays; }
+                    for display[index] in SettingsState.display-details: DiagnosticDetail { label: index == 0 ? Copy.about_displays : ""; value: display.summary; detail: display.hdr == "" ? "" : "HDR · " + display.hdr; }
                 }
             }
         }
         if SettingsState.channel == "msix": VerticalLayout {
             spacing: 0px;
             SectionHeader { label: Copy.about_more_upper; }
-            Card { vertical-padding: 4px;
+            GroupCard { inset: 4px;
                 AboutLink { label: Copy.about_rate; search-label: Copy.about_rate; icon: @image-url("assets/star.svg"); activated => { SettingsState.action("rate"); } }
             }
         }

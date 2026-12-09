@@ -43,7 +43,7 @@ pub fn activate(app: &AppHandle) -> anyhow::Result<Option<Instance>> {
   crate::probe_profile::seed_last_region(app);
   super::hotkeys::initialize().map_err(anyhow::Error::msg)?;
   super::setup_tray_icon(app).map_err(|error| anyhow::anyhow!(error.to_string()))?;
-  #[cfg(not(windows))]
+  #[cfg(target_os = "linux")]
   {
     let dispatch = {
       let app = app.clone();

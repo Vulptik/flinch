@@ -461,13 +461,18 @@ pub(super) fn delay_row_states() {
   window.hide().expect("hide");
 }
 
-/// Recent Captures: moving from a tile onto its buttons keeps them lit, so each one clicks.
+/// History: moving from a tile onto its buttons keeps them lit, so each one clicks; a click
+/// chooses a tile and a double-click opens it; Ctrl+F searches and Space opens quick look.
 pub(super) fn recent_captures_window() {
   let window = RecentCapturesWindow::new().expect("headless component");
+  window
+    .global::<crate::ui::Interaction>()
+    .set_motion_enabled(false);
   let tile = |name: &str, kind: &str, x: f32| RecentTile {
     name: name.into(),
     time: "14:32".into(),
     kind: kind.into(),
+    details: format!("{name} · 412 KB").into(),
     preview: slint::Image::default(),
     has_preview: false,
     x,
@@ -475,9 +480,37 @@ pub(super) fn recent_captures_window() {
   };
   window.set_tiles(ModelRc::new(VecModel::from(vec![
     tile("a.png", "image", 0.0),
-    tile("b.mp4", "video", 175.0),
+    tile("b.mp4", "video", 156.0),
   ])));
-  window.set_rows_height(28.0 + 132.0 + 12.0);
+  window.set_rows_height(28.0 + 136.0 + 12.0);
+  window.set_headings(ModelRc::new(VecModel::from(vec![RecentHeading {
+    label: "TODAY".into(),
+    y: 0.0,
+  }])));
+  window.set_filters(ModelRc::new(VecModel::from(
+    [
+      ("All", "2"),
+      ("Screenshots", "1"),
+      ("Videos", "1"),
+      ("GIFs", "0"),
+    ]
+    .map(|(label, count)| RecentFilter {
+      label: label.into(),
+      count: count.into(),
+    })
+    .to_vec(),
+  )));
+  window.set_window_title("History".into());
+  window.set_count_label("2 captures".into());
+  window.set_folder_name("Flinch".into());
+  window.set_open_label("Open".into());
+  window.set_copy_label("Copy".into());
+  window.set_show_label("Show in Folder".into());
+  window.set_pin_label("Pin to Screen".into());
+  window.set_remove_label("Remove from List".into());
+  window.set_delete_label("Delete".into());
+  window.set_peek_hint("← → Browse · Enter Open · Esc Close".into());
+  window.set_search_placeholder("Search captures".into());
   let (width, height) = (window.get_panel_width(), window.get_panel_height());
   window
     .window()
@@ -486,31 +519,120 @@ pub(super) fn recent_captures_window() {
   let acts = Rc::new(RefCell::new(Vec::new()));
   let received = acts.clone();
   window.on_act(move |index, action| received.borrow_mut().push((index, action.to_string())));
-  // The grid starts below the 8 px padding, the 34 px title row and 8 px of spacing; tiles sit
-  // 8 px into it. The buttons are 28 px wide in a pill 6 px from the tile's top right corner.
-  let (left, top) = (16.0, 50.0 + 28.0);
-  let pill = |tile_x: f32, buttons: f32| left + tile_x + 163.0 - 6.0 - (buttons * 28.0 + 4.0);
-  let button_y = top + 6.0 + 2.0 + 14.0;
-  // The screenshot's pill: pin, copy, show, remove.
-  hover(window.window(), left + 80.0, top + 40.0);
+  let searches = Rc::new(RefCell::new(Vec::new()));
+  let received = searches.clone();
+  window.on_search_changed(move |query| received.borrow_mut().push(query.to_string()));
+  let peeks = Rc::new(RefCell::new(Vec::new()));
+  let received = peeks.clone();
+  window.on_peek_requested(move |index| received.borrow_mut().push(index));
+  // The panel starts after the 8 px padding, the 170 px sidebar and 8 px of spacing, below the
+  // 34 px header and 8 px of spacing; tiles sit 16 px in and 8 px down. The picture is inset 6 px,
+  // and the buttons are 28 px wide in a pill 5 px from the picture's top right corner.
+  let (left, top) = (8.0 + 170.0 + 8.0 + 16.0, 8.0 + 34.0 + 8.0 + 8.0 + 28.0);
+  let pill = |tile_x: f32, buttons: f32| left + tile_x + 146.0 - 6.0 - 5.0 - (buttons * 28.0 + 4.0);
+  let button_y = top + 6.0 + 5.0 + 2.0 + 14.0;
+  // The screenshot's pill: pin, copy, show, delete.
+  hover(window.window(), left + 70.0, top + 40.0);
   let copy = pill(0.0, 4.0) + 2.0 + 28.0 + 14.0;
   hover(window.window(), copy, button_y);
   crate::interaction_check::click(window.window(), copy, button_y);
-  // The recording's pill has no pin: copy, show, remove.
-  let remove = pill(175.0, 3.0) + 2.0 + 2.0 * 28.0 + 14.0;
-  hover(window.window(), left + 175.0 + 80.0, top + 40.0);
-  hover(window.window(), remove, button_y);
-  crate::interaction_check::click(window.window(), remove, button_y);
-  hover(window.window(), left + 80.0, top + 110.0);
-  crate::interaction_check::click(window.window(), left + 80.0, top + 110.0);
+  // The recording's pill has no pin: copy, show, delete.
+  let delete = pill(156.0, 3.0) + 2.0 + 2.0 * 28.0 + 14.0;
+  hover(window.window(), left + 156.0 + 70.0, top + 40.0);
+  hover(window.window(), delete, button_y);
+  crate::interaction_check::click(window.window(), delete, button_y);
   assert_eq!(
     acts.borrow_mut().drain(..).collect::<Vec<_>>(),
-    [
-      (0, "copy".to_string()),
-      (1, "remove".into()),
-      (0, "open".into())
-    ],
+    [(0, "copy".to_string()), (1, "delete".into())],
     "buttons stay clickable once the pointer reaches them"
   );
+  render(window.window(), width, height, "history");
+  // One click chooses; the footer then describes the tile.
+  hover(window.window(), left + 70.0, top + 110.0);
+  crate::interaction_check::click(window.window(), left + 70.0, top + 110.0);
+  assert_eq!(window.get_selected(), 0);
+  render(window.window(), width, height, "history-chosen");
+  assert!(acts.borrow().is_empty(), "a single click only chooses");
+  crate::interaction_check::click(window.window(), left + 70.0, top + 110.0);
+  assert_eq!(
+    acts.borrow_mut().drain(..).collect::<Vec<_>>(),
+    [(0, "open".to_string())],
+    "a double-click opens"
+  );
+  let key = |text: slint::SharedString| {
+    window
+      .window()
+      .dispatch_event(slint::platform::WindowEvent::KeyPressed { text: text.clone() });
+    window
+      .window()
+      .dispatch_event(slint::platform::WindowEvent::KeyReleased { text });
+  };
+  // Delete moves the chosen capture to the trash.
+  key(slint::platform::Key::Delete.into());
+  assert_eq!(acts.borrow_mut().pop(), Some((0, "delete".to_string())));
+  // Space opens quick look on the chosen tile, the arrows move it, Esc closes it.
+  key(" ".into());
+  assert!(window.get_peeking());
+  render(window.window(), width, height, "history-quick-look");
+  key(slint::platform::Key::RightArrow.into());
+  assert_eq!(window.get_selected(), 1);
+  key(slint::platform::Key::Escape.into());
+  assert!(!window.get_peeking());
+  assert!(
+    window.window().is_visible(),
+    "Esc in quick look closes only quick look"
+  );
+  slint::platform::update_timers_and_animations();
+  assert_eq!(*peeks.borrow(), [0, 1, -1]);
+  // Ctrl+F puts the cursor in the header's search field.
+  window
+    .window()
+    .dispatch_event(slint::platform::WindowEvent::KeyPressed {
+      text: slint::platform::Key::Control.into(),
+    });
+  key("f".into());
+  window
+    .window()
+    .dispatch_event(slint::platform::WindowEvent::KeyReleased {
+      text: slint::platform::Key::Control.into(),
+    });
+  // Typing goes straight into the header's field.
+  for letter in ["a", ".", "p"] {
+    key(letter.into());
+  }
+  slint::platform::update_timers_and_animations();
+  assert_eq!(window.get_query(), "a.p");
+  assert_eq!(searches.borrow().last().map(String::as_str), Some("a.p"));
+  render(window.window(), width, height, "history-search");
+  // Esc clears the text, a second Esc leaves the field, a third closes nothing but the window.
+  key(slint::platform::Key::Escape.into());
+  assert_eq!(window.get_query(), "");
+  key(slint::platform::Key::Escape.into());
+  assert!(
+    window.window().is_visible(),
+    "leaving the field keeps the window"
+  );
+  // The wheel scrolls a long list, no further than its end.
+  window.set_query("".into());
+  window.set_rows_height(2000.0);
+  render(window.window(), width, height, "history-long");
+  let position = slint::LogicalPosition::new(left + 300.0, top + 200.0);
+  window
+    .window()
+    .dispatch_event(slint::platform::WindowEvent::PointerScrolled {
+      position,
+      delta_x: 0.0,
+      delta_y: -120.0,
+    });
+  assert_eq!(window.get_content_scroll_y(), 120.0);
+  window
+    .window()
+    .dispatch_event(slint::platform::WindowEvent::PointerScrolled {
+      position,
+      delta_x: 0.0,
+      delta_y: -100_000.0,
+    });
+  let end = window.get_content_scroll_y();
+  assert!(end > 120.0 && end < 2000.0, "stops at the end, got {end}");
   window.hide().expect("hide");
 }

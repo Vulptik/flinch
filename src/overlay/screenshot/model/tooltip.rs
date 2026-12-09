@@ -35,6 +35,22 @@ pub(in crate::overlay::screenshot) fn tooltip_key(button: i32) -> Option<&'stati
   })
 }
 
+/// The copy for this platform: macOS names its shortcuts with ⌘ and ⇧.
+#[cfg(target_os = "macos")]
+fn platform_key(key: &'static str) -> &'static str {
+  match key {
+    "annotation_tool_undo" => "annotation_tool_undo_macos",
+    "annotation_tool_redo" => "annotation_tool_redo_macos",
+    "annotation_tool_redact_text" => "annotation_tool_redact_text_macos",
+    _ => key,
+  }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn platform_key(key: &'static str) -> &'static str {
+  key
+}
+
 pub(in crate::overlay::screenshot) struct ButtonTip {
   /// The hovered button and when the hover began.
   hovered: Option<(i32, Instant)>,
@@ -148,9 +164,9 @@ impl EditorModel {
   /// The catalog copy a button's tooltip shows; with Blur chosen, the size button redacts text.
   pub(in crate::overlay::screenshot) fn tip_key(&self, button: i32) -> Option<&'static str> {
     if button == 11 && self.blur_mode() {
-      Some("annotation_tool_redact_text")
+      Some(platform_key("annotation_tool_redact_text"))
     } else {
-      tooltip_key(button)
+      tooltip_key(button).map(platform_key)
     }
   }
 

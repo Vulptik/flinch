@@ -1,10 +1,9 @@
-//! The shared recording toolbar and the pins on Linux, painted with Skia: Inter as on the settings
-//! windows, and the same Fluent icon outlines the Windows toolbar draws.
+//! The shared recording toolbar, on Linux and macOS, and the pins on Linux, painted with Skia:
+//! Inter as on the settings windows, and the same Fluent icon outlines the Windows toolbar draws.
 
 use anyhow::{Context, Result, anyhow};
 use skia_safe::{
-  AlphaType, Canvas, ColorType, Font, FontArguments, FontMgr, FourByteTag, ImageInfo, Paint, Path,
-  RRect, Rect, Typeface,
+  Canvas, Font, FontArguments, FontMgr, FourByteTag, Paint, Path, RRect, Rect, Typeface,
   font_arguments::{VariationPosition, variation_position::Coordinate},
 };
 
@@ -227,11 +226,12 @@ fn fit(font: &Font, label: &str, width: f32) -> String {
 }
 
 /// Premultiplied BGRA rows, as `wl_shm`'s ARGB8888 lays them out in memory.
-pub(crate) fn image_info(width: i32, height: i32) -> ImageInfo {
-  ImageInfo::new(
+#[cfg(target_os = "linux")]
+pub(crate) fn image_info(width: i32, height: i32) -> skia_safe::ImageInfo {
+  skia_safe::ImageInfo::new(
     (width, height),
-    ColorType::BGRA8888,
-    AlphaType::Premul,
+    skia_safe::ColorType::BGRA8888,
+    skia_safe::AlphaType::Premul,
     None,
   )
 }

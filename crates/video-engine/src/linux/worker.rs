@@ -1,6 +1,6 @@
 //! The Linux worker process: the shared request loop serving sessions from the screen stream its
 //! host handed over, or from the synthetic source.
-use super::session::{PreparedSession, Source};
+use super::session::{Portal, PreparedSession, Source};
 use super::supervisor::INHERITED_FD;
 use crate::{EngineError, ErrorKind, Result};
 use std::os::fd::{FromRawFd, OwnedFd};
@@ -37,10 +37,10 @@ fn source(arguments: &[String]) -> Result<Source> {
       let node = node
         .parse()
         .map_err(|_| EngineError::protocol("Invalid PipeWire node"))?;
-      Ok(Source::ScreenCast {
+      Ok(Source::Stream(Portal {
         remote: inherited()?,
         node,
-      })
+      }))
     },
     _ => Err(EngineError::protocol(
       "The Linux worker needs a screen stream or the synthetic source",

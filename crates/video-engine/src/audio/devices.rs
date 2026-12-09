@@ -1,6 +1,8 @@
 //! The microphones the settings picker offers: Windows' capture endpoints or PipeWire's inputs.
 #[cfg(target_os = "linux")]
 pub use crate::linux::audio::microphones;
+#[cfg(target_os = "macos")]
+pub use crate::macos::audio::microphones;
 #[cfg(windows)]
 pub use crate::windows::audio::devices::microphones;
 

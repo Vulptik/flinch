@@ -2,9 +2,10 @@
 //! its position and size in the desktop's logical space from `xdg-output`. Without a Wayland
 //! session (X11 is not ported) every query answers "unknown", the same answer Windows gives when
 //! its own query fails, and the first failure logs why. Wayland gives applications no global
-//! pointer position, so the cursor position stays unknown.
+//! pointer position, so the cursor position stays unknown. The desktop space built from the outputs
+//! is `super::desktop`'s.
 
-use super::MonitorInfo;
+use super::desktop::Measured;
 use wayland_client::{
   Connection, Dispatch, QueueHandle,
   globals::{GlobalListContents, registry_queue_init},
@@ -12,7 +13,7 @@ use wayland_client::{
 };
 use wayland_protocols::xdg::xdg_output::zv1::client::{zxdg_output_manager_v1, zxdg_output_v1};
 
-fn report(error: impl std::fmt::Display) {
+pub(super) fn report(error: impl std::fmt::Display) {
   static REPORTED: std::sync::Once = std::sync::Once::new();
   REPORTED.call_once(|| tracing::warn!(%error, "Monitor detection is not available"));
 }
@@ -165,18 +166,6 @@ fn query() -> Result<Vec<Output>, String> {
   Ok(layout.outputs)
 }
 
-/// An output's own pixels and its place in the compositor's logical desktop space.
-struct Measured {
-  name: Option<String>,
-  description: Option<String>,
-  /// The current mode, upright.
-  native: (u32, u32),
-  logical_position: (i32, i32),
-  logical_size: (i32, i32),
-  /// Native pixels per logical pixel.
-  scale: f64,
-}
-
 /// An output's size from its mode, and its logical position and size from `xdg-output`.
 fn measure(output: Output) -> Option<Measured> {
   let (mode_width, mode_height) = output.mode?;
@@ -205,193 +194,33 @@ fn measure(output: Output) -> Option<Measured> {
   })
 }
 
-/// The scale of Flinch's desktop space: the highest output's, so no output loses detail, as grim,
-/// KWin and GNOME lay out whole-desktop screenshots. Every output sits at its logical place times
-/// this scale, so outputs at different scales meet without gaps.
-fn desktop_scale(scales: impl IntoIterator<Item = f64>) -> f64 {
-  scales
-    .into_iter()
-    .filter(|scale| scale.is_finite() && *scale > 0.0)
-    .fold(None, |highest: Option<f64>, scale| {
-      Some(highest.map_or(scale, |highest| highest.max(scale)))
-    })
-    .unwrap_or(1.0)
-}
-
-/// Whether an output is drawn at its own pixels in the desktop space.
-fn at_desktop_scale(output: &Measured, scale: f64) -> bool {
-  (output.scale - scale).abs() <= scale * 1e-6
-}
-
-/// An output as a monitor in the desktop space (`desktop_scale`). Edges are rounded rather than
-/// sizes, so neighbours meet exactly; an output at the desktop scale keeps its own size.
-fn monitor(output: &Measured, index: usize, scale: f64) -> Option<MonitorInfo> {
-  let (logical_x, logical_y) = output.logical_position;
-  let (logical_width, logical_height) = output.logical_size;
-  let edge = |value: i32| (f64::from(value) * scale).round() as i32;
-  let (x, y) = (edge(logical_x), edge(logical_y));
-  let (width, height) = if at_desktop_scale(output, scale) {
-    output.native
-  } else {
-    (
-      u32::try_from(edge(logical_x + logical_width) - x).ok()?,
-      u32::try_from(edge(logical_y + logical_height) - y).ok()?,
-    )
-  };
-  Some(MonitorInfo {
-    id: format!("{x},{y},{width}x{height}"),
-    name: output
-      .description
-      .clone()
-      .or_else(|| output.name.clone())
-      .unwrap_or_else(|| format!("Display {}", index + 1)),
-    x,
-    y,
-    width,
-    height,
-    is_primary: (logical_x, logical_y) == (0, 0),
-    dpi_scale: scale,
-    logical_x,
-    logical_y,
-    logical_width: u32::try_from(logical_width).ok()?,
-    logical_height: u32::try_from(logical_height).ok()?,
-  })
-}
-
-/// Every output with its connector name, as a monitor in the desktop space, and its own size.
-fn layout(outputs: Vec<Output>) -> Vec<(Option<String>, MonitorInfo, (u32, u32))> {
-  let measured: Vec<(usize, Measured)> = outputs
+/// Every output that has a mode, with its index among all outputs.
+fn measure_all(outputs: Vec<Output>) -> Vec<(usize, Measured)> {
+  outputs
     .into_iter()
     .enumerate()
     .filter_map(|(index, output)| measure(output).map(|measured| (index, measured)))
-    .collect();
-  let scale = desktop_scale(measured.iter().map(|(_, output)| output.scale));
-  measured
-    .iter()
-    .filter_map(|(index, output)| {
-      monitor(output, *index, scale).map(|monitor| (output.name.clone(), monitor, output.native))
-    })
     .collect()
 }
 
-pub fn list_monitors() -> Vec<MonitorInfo> {
-  match query() {
-    Ok(outputs) => layout(outputs)
-      .into_iter()
-      .map(|(_, monitor, _)| monitor)
-      .collect(),
-    Err(error) => {
-      report(error);
-      Vec::new()
-    },
-  }
-}
-
-/// Each output's connector name (`wl_output`'s, such as `DP-1`) with the monitor it is, for
-/// placing per-output screenshots on the desktop.
-pub(crate) fn named_monitors() -> Result<Vec<(Option<String>, MonitorInfo)>, String> {
-  Ok(
-    layout(query()?)
-      .into_iter()
-      .map(|(name, monitor, _)| (name, monitor))
-      .collect(),
-  )
-}
-
-/// A recording reads one output's own pixels: `capture`'s area moves from the desktop space onto
-/// the native pixels of the monitor holding its top-left corner, and the monitors come back at
-/// their native sizes (each keeps its desktop origin). Outputs at the desktop scale are unchanged.
-pub(crate) fn native_recording_area(
-  capture: &mut crate::video::capture::CaptureConfig,
-) -> Vec<MonitorInfo> {
-  match query() {
-    Ok(outputs) => {
-      let (area, monitors) = native_area(
-        &layout(outputs),
-        (capture.x, capture.y, capture.width, capture.height),
-      );
-      (capture.x, capture.y, capture.width, capture.height) = area;
-      monitors
-    },
-    Err(error) => {
-      report(error);
-      Vec::new()
-    },
-  }
-}
-
-/// An area `(x, y, width, height)` and the monitors, as `native_recording_area` gives them.
-type Area = (i32, i32, u32, u32);
-
-fn native_area(
-  layout: &[(Option<String>, MonitorInfo, (u32, u32))],
-  (x, y, width, height): Area,
-) -> (Area, Vec<MonitorInfo>) {
-  let mut area = (x, y, width, height);
-  if let Some((_, monitor, (native_width, native_height))) = layout
-    .iter()
-    .find(|(_, monitor, _)| monitor.contains_point(x, y))
-    && (monitor.width, monitor.height) != (*native_width, *native_height)
-  {
-    let along = |offset: i64, desktop: u32, native: u32, round: fn(f64) -> f64| {
-      let scaled = round(offset as f64 * f64::from(native) / f64::from(desktop.max(1)));
-      (scaled.max(0.0) as i64).min(i64::from(native))
-    };
-    let left = along(
-      i64::from(x - monitor.x),
-      monitor.width,
-      *native_width,
-      f64::floor,
-    );
-    let top = along(
-      i64::from(y - monitor.y),
-      monitor.height,
-      *native_height,
-      f64::floor,
-    );
-    let right = along(
-      i64::from(x - monitor.x) + i64::from(width),
-      monitor.width,
-      *native_width,
-      f64::ceil,
-    );
-    let bottom = along(
-      i64::from(y - monitor.y) + i64::from(height),
-      monitor.height,
-      *native_height,
-      f64::ceil,
-    );
-    area = (
-      monitor.x + left as i32,
-      monitor.y + top as i32,
-      (right - left) as u32,
-      (bottom - top) as u32,
-    );
-  }
-  let monitors = layout
-    .iter()
-    .map(|(_, monitor, (width, height))| MonitorInfo {
-      width: *width,
-      height: *height,
-      ..monitor.clone()
-    })
-    .collect();
-  (area, monitors)
+/// The compositor's outputs, measured for the desktop space (`super::desktop`).
+pub(super) fn measured() -> Result<Vec<(usize, Measured)>, String> {
+  query().map(measure_all)
 }
 
 pub fn get_cursor_position() -> Option<(i32, i32)> {
   None
 }
 
-pub fn monitor_at_point_impl(x: i32, y: i32) -> Option<MonitorInfo> {
-  list_monitors()
-    .into_iter()
-    .find(|monitor| monitor.contains_point(x, y))
-}
-
 #[cfg(test)]
 mod tests {
   use super::*;
+  use crate::monitors::MonitorInfo;
+  use crate::monitors::desktop::{Layout, arrange, desktop_scale, monitor, native_area};
+
+  fn layout(outputs: Vec<Output>) -> Layout {
+    arrange(&measure_all(outputs))
+  }
 
   #[test]
   fn an_output_becomes_a_monitor_in_physical_and_logical_pixels() {

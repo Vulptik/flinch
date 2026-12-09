@@ -18,9 +18,15 @@ pub fn can_guarantee_capture_exclusion() -> bool {
 }
 
 /// Linux desktops offer no way to keep Flinch's own windows out of a screen capture.
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
 pub fn can_guarantee_capture_exclusion() -> bool {
   false
+}
+
+/// The macOS video worker's ScreenCaptureKit filter leaves Flinch's windows out of recordings.
+#[cfg(target_os = "macos")]
+pub fn can_guarantee_capture_exclusion() -> bool {
+  true
 }
 
 pub fn resolve_presentation_mode() -> RecordingPresentationMode {

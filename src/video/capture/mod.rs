@@ -6,7 +6,7 @@ pub mod windows;
 #[cfg(windows)]
 pub use windows as platform;
 
-#[cfg(not(windows))]
+#[cfg(not(windows))] // Also macOS: neither is ported there yet.
 pub mod linux;
 #[cfg(not(windows))]
 pub use linux as platform;

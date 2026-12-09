@@ -32,7 +32,7 @@ pub(crate) mod thumbnails;
 #[cfg(not(windows))]
 pub(crate) mod unsupported;
 pub mod video;
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
 pub(crate) mod wayland_shm;
 
 // Re-export internal modules needed for testing
@@ -46,7 +46,7 @@ mod test_tracing;
 pub fn run() -> anyhow::Result<()> {
   // A desktop shortcut or desktop action launches Flinch again; the running instance takes the
   // request before this launch opens logs or connects to the display.
-  #[cfg(not(windows))]
+  #[cfg(target_os = "linux")]
   if app::instance::forward(probe_profile::identity_suffix()) {
     return Ok(());
   }

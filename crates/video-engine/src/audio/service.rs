@@ -749,6 +749,8 @@ mod tests {
   type AudioService = super::AudioService<crate::windows::audio_service::WindowsAudio>;
   #[cfg(target_os = "linux")]
   type AudioService = super::AudioService<crate::linux::audio::LinuxAudio>;
+  #[cfg(target_os = "macos")]
+  type AudioService = super::AudioService<crate::macos::audio::MacAudio>;
   fn controlled_audio(
     completed: bool,
   ) -> (

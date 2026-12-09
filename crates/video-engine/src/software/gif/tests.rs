@@ -1,7 +1,7 @@
 #![allow(clippy::expect_used)] // Test fixtures only; production remains deny.
 use super::*;
 use crate::gif::Dither;
-use crate::linux::mp4::Mp4Writer;
+use crate::software::mp4::Mp4Writer;
 use std::path::PathBuf;
 
 const FPS: u32 = 30;
@@ -9,12 +9,13 @@ const FRAMES: u64 = 75;
 const SIZE: (u32, u32) = (160, 90);
 /// FNV-1a of every decoded NV12 picture of the golden recording, in order. Matches FFmpeg's
 /// decode of the same stream byte for byte; a decoder update that changes it fails here.
+#[cfg(target_os = "linux")]
 const GOLDEN: u64 = 0xb1d7_a940_7cc3_a938;
 
 /// A recording from the engine's own x264 and MP4 writer: a moving gradient over 2.5 s, with a
 /// keyframe every second.
 fn recording(path: &Path) {
-  let (headers, packets) = crate::linux::mp4::tests::encode(SIZE.0, SIZE.1, FPS, FRAMES);
+  let (headers, packets) = crate::software::mp4::tests::encode(SIZE.0, SIZE.1, FPS, FRAMES);
   let count = packets.len() as u64;
   let mut writer = Mp4Writer::create(path, SIZE.0, SIZE.1, &headers, None).expect("create");
   for packet in packets {
@@ -49,7 +50,9 @@ fn fnv(frames: &[(i64, Vec<u8>)]) -> u64 {
     })
 }
 
+/// The golden checksum is x264's output; other encoders make other pictures.
 #[test]
+#[cfg(target_os = "linux")]
 fn the_golden_recording_decodes_to_its_known_pictures_and_times() {
   let directory = tempfile::tempdir().expect("temp dir");
   let path = directory.path().join("golden.mp4");

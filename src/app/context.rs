@@ -29,7 +29,7 @@ pub struct Services {
   pub config: ConfigState,
   pub clipboard: Option<ClipboardState>,
   /// Arboard found no clipboard at startup, so `wl-copy` stands in (Flatpak on GNOME).
-  #[cfg(not(windows))]
+  #[cfg(target_os = "linux")]
   wl_copy_fallback: bool,
   pub recorder: VideoRecorderState,
   pub language: LanguageState,
@@ -93,7 +93,7 @@ impl AppHandle {
       language: LanguageState(Mutex::new(config.language.clone())),
       config: ConfigState::new(config),
       clipboard: None,
-      #[cfg(not(windows))]
+      #[cfg(target_os = "linux")]
       wl_copy_fallback: false,
       recorder: VideoRecorderState::new(crate::video::controller::VideoRecorder::new(video_config)),
       shortcuts: crate::shortcuts::ShortcutStateHolder::new(),
@@ -147,7 +147,7 @@ impl AppHandle {
       },
     };
     // Inside Flatpak on GNOME arboard has no clipboard; `wl-copy` stands in.
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
     let wl_copy_fallback = clipboard.is_none();
     Self(Arc::new(Services {
       #[cfg(test)]
@@ -157,7 +157,7 @@ impl AppHandle {
       language: LanguageState(Mutex::new(config.language.clone())),
       config: ConfigState::new(config),
       clipboard,
-      #[cfg(not(windows))]
+      #[cfg(target_os = "linux")]
       wl_copy_fallback,
       recorder: VideoRecorderState::new(crate::video::controller::VideoRecorder::new(video_config)),
       shortcuts: crate::shortcuts::ShortcutStateHolder::new(),
@@ -178,7 +178,7 @@ impl AppHandle {
   pub fn resources(&self) -> &std::path::Path {
     &self.0.resources
   }
-  #[cfg(not(windows))]
+  #[cfg(target_os = "linux")]
   pub(crate) fn wl_copy_fallback(&self) -> bool {
     self.0.wl_copy_fallback
   }

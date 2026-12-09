@@ -622,14 +622,44 @@ impl Mp4Writer {
 #[allow(clippy::expect_used)] // Test fixtures only; production remains deny.
 pub(crate) mod tests {
   use super::*;
-  use crate::{linux::x264::X264, types::Track};
 
+  /// The fixture's picture `index`: a gradient over grey chroma that moves 4 pixels a frame.
+  pub(crate) fn picture(width: usize, height: usize, index: u64) -> Vec<u8> {
+    let mut nv12 = vec![128u8; width * height * 3 / 2];
+    for y in 0..height {
+      for x in 0..width {
+        nv12[y * width + x] = ((x + y + index as usize * 4) % 220 + 16) as u8;
+      }
+    }
+    nv12
+  }
+
+  /// `frames` fixture pictures encoded by the platform's encoder: its headers and packets.
+  #[cfg(target_os = "macos")]
   pub(crate) fn encode(
     width: u32,
     height: u32,
     fps: u32,
     frames: u64,
   ) -> (Vec<u8>, Vec<EncodedPacket>) {
+    let (w, h) = (width as usize, height as usize);
+    crate::macos::encoder::tests::encode(
+      width,
+      height,
+      fps,
+      (0..frames).map(|index| picture(w, h, index)),
+    )
+  }
+
+  /// `frames` fixture pictures encoded by the platform's encoder: its headers and packets.
+  #[cfg(target_os = "linux")]
+  pub(crate) fn encode(
+    width: u32,
+    height: u32,
+    fps: u32,
+    frames: u64,
+  ) -> (Vec<u8>, Vec<EncodedPacket>) {
+    use crate::{linux::x264::X264, types::Track};
     let mut encoder = X264::open(width, height, fps, 26, 26, "veryfast").expect("open");
     let headers = encoder.headers().expect("headers");
     let period = 10_000_000 / u64::from(fps);
@@ -647,12 +677,7 @@ pub(crate) mod tests {
     };
     let (w, h) = (width as usize, height as usize);
     for index in 0..frames {
-      let mut nv12 = vec![128u8; w * h * 3 / 2];
-      for y in 0..h {
-        for x in 0..w {
-          nv12[y * w + x] = ((x + y + index as usize * 4) % 220 + 16) as u8;
-        }
-      }
+      let nv12 = picture(w, h, index);
       let pts = (index * period) as i64;
       if let Some(frame) = encoder
         .encode(&nv12, w, pts, index % keyint == 0)

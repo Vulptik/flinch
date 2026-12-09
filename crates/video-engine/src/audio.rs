@@ -5,10 +5,10 @@ pub mod mix;
 pub mod normalize;
 pub(crate) mod service;
 mod source;
+use crate::watchdog::Stage;
 use crate::{
   EngineError, ErrorKind, Result,
   time::{self, SECOND},
-  watchdog::Stage,
 };
 pub use meter::LevelMeter;
 pub use source::{AudioSourceInfo, Encoding};

@@ -3,7 +3,7 @@
 
 use crate::app::context::AppHandle;
 use global_hotkey::GlobalHotKeyEvent;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 use global_hotkey::GlobalHotKeyManager;
 #[cfg(feature = "native-settings")]
 pub use global_hotkey::HotKeyState as ShortcutState;
@@ -17,13 +17,14 @@ use std::{
   },
   time::Duration,
 };
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
 #[path = "hotkeys_linux.rs"]
 mod linux;
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
 pub use linux::{
   HOTKEY_SWITCH, confirm as confirm_shortcut, describe as describe_shortcut,
-  set_language as set_shortcut_language, unconfirmed as shortcut_unconfirmed, uses_portal,
+  release_keys as release_portal_keys, set_language as set_shortcut_language,
+  unconfirmed as shortcut_unconfirmed, uses_portal,
 };
 #[cfg(test)]
 mod test_registry;
@@ -39,11 +40,11 @@ struct Entry {
 static ENTRIES: LazyLock<Mutex<HashMap<u32, Entry>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
 static OWNER: AtomicU32 = AtomicU32::new(0);
 static PENDING: AtomicUsize = AtomicUsize::new(0);
-/// The platform's hotkey owner: the `global-hotkey` manager on Windows, a session-specific backend
-/// on Linux.
-#[cfg(windows)]
+/// The platform's hotkey owner: the `global-hotkey` manager on Windows and macOS, a
+/// session-specific backend on Linux.
+#[cfg(any(windows, target_os = "macos"))]
 type Manager = GlobalHotKeyManager;
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
 type Manager = linux::Manager;
 thread_local! { static MANAGER: RefCell<Option<Manager>> = const { RefCell::new(None) }; }
 
@@ -63,12 +64,20 @@ fn current_thread_id() -> u32 {
   ID.with(|id| *id)
 }
 
+const ALREADY_INITIALIZED: &str = "Native hotkey owner already initialized";
+
 pub fn initialize() -> Result<(), String> {
+  // macOS allows one hotkey manager per process: a second fails with a bare OS error, so the
+  // owner is checked before one is made.
+  #[cfg(target_os = "macos")]
+  if OWNER.load(Ordering::Acquire) != 0 {
+    return Err(ALREADY_INITIALIZED.to_owned());
+  }
   let manager = Manager::new().map_err(|error| error.to_string())?;
   let owner = current_thread_id();
   OWNER
     .compare_exchange(0, owner, Ordering::AcqRel, Ordering::Acquire)
-    .map_err(|_| "Native hotkey owner already initialized")?;
+    .map_err(|_| ALREADY_INITIALIZED)?;
   MANAGER.with(|slot| *slot.borrow_mut() = Some(manager));
   GlobalHotKeyEvent::set_event_handler(Some(fire));
   Ok(())
@@ -91,7 +100,7 @@ fn fire(event: GlobalHotKeyEvent) {
 
 /// A hotkey press another Flinch launch forwarded: GNOME runs `flinch --hotkey <id>` for each
 /// shortcut Flinch added to its keyboard settings.
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
 pub fn forwarded(id: u32) {
   fire(GlobalHotKeyEvent {
     id,

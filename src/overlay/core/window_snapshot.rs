@@ -1,6 +1,7 @@
 //! Snap-to-window queries over a frozen window snapshot, and pointer clamping to the monitors.
 //! Platform-free: each platform fills the snapshot its own way (Windows enumerates top-level
-//! windows; Linux has none yet, so selections never snap there).
+//! windows, macOS lists them through CoreGraphics; Linux has none yet, so selections never snap
+//! there).
 
 use crate::overlay::selection::Rect;
 
@@ -47,6 +48,20 @@ pub fn detect_window_in_snapshot_at_overlay_point(
     w.bounds.y -= vd_offset_y as f64;
     w
   })
+}
+
+/// The app whose cached window holds the middle of an overlay-local selection, for naming the
+/// capture after it.
+pub fn source_app_at_selection_center(
+  windows: &[DetectedWindow],
+  selection: &crate::overlay::selection::Selection,
+  vd_offset_x: i32,
+  vd_offset_y: i32,
+) -> Option<String> {
+  let center_x = selection.x as i32 + selection.width as i32 / 2;
+  let center_y = selection.y as i32 + selection.height as i32 / 2;
+  detect_window_in_snapshot_at_overlay_point(windows, center_x, center_y, vd_offset_x, vd_offset_y)
+    .and_then(|window| window.source_app)
 }
 
 /// Clamp an overlay-local point to the nearest valid monitor area.

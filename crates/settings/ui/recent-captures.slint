@@ -1,30 +1,38 @@
-import { Typography, Interaction, Icon, ClickSurface, SmallButton } from "widgets.slint";
+import { Typography, Interaction, Icon, ClickSurface, SmallButton, NavItem, WindowHeader } from "widgets.slint";
 import { Palette } from "std-widgets.slint";
 
-// One capture in the grid, placed by the host (`recent_window::layout`).
-export struct RecentTile { name: string, time: string, kind: string, preview: image, has-preview: bool, x: length, y: length }
+// One capture in the grid, placed by the host (`recent_window::layout`). `details` is the footer's
+// line for it: the full name, size, dimensions and time.
+export struct RecentTile { name: string, time: string, kind: string, details: string, preview: image, has-preview: bool, x: length, y: length }
 // A day heading above its captures: Today, Yesterday, Earlier.
 export struct RecentHeading { label: string, y: length }
+// A type in the sidebar and how many captures it holds.
+export struct RecentFilter { label: string, count: string }
 
 component KindIcon inherits Icon {
     in property <string> kind;
     source: kind == "video" ? @image-url("assets/video.svg") : kind == "gif" ? @image-url("assets/film.svg") : @image-url("assets/image.svg");
 }
 
-// Every capture Flinch saved lately, newest first, to open, copy, pin, show in its folder or take
-// off the list. The host fills the grid; the window only draws and reports what was chosen.
+// Every capture Flinch saved, newest first: browse it by type, search it by name, look at one
+// larger, open, copy, pin, show in its folder, delete it or take it off the list. The host fills
+// the grid; the window only draws and reports what was chosen.
 export component RecentCapturesWindow inherits Window {
     init => { Palette.color-scheme = ColorScheme.dark; Interaction.editable = true; }
     icon: @image-url("assets/logo.svg");
     in property <string> window-title;
     title: root.window-title;
-    out property <length> panel-width: 720px;
-    out property <length> panel-height: 520px;
-    // Grid geometry the host lays tiles out with.
-    out property <length> grid-width: root.panel-width - 32px;
-    out property <length> tile-width: 163px;
-    out property <length> tile-height: 132px;
-    out property <length> preview-height: 92px;
+    out property <length> panel-width: 840px;
+    out property <length> panel-height: 600px;
+    // Grid geometry the host lays tiles out with: the panel beside the 170 px sidebar, less its
+    // 16 px sides.
+    out property <length> grid-width: root.panel-width - 16px - 170px - 8px - 32px;
+    out property <length> tile-width: 146px;
+    // A tile: 6 px padding around the 82 px picture, then the name and time.
+    out property <length> tile-height: 136px;
+    out property <length> preview-height: 82px;
+    // The picture's width; the host cuts previews to exactly this size so drawing them is cheap.
+    out property <length> picture-width: root.tile-width - 12px;
     out property <int> columns: 4;
     // A transparent margin for the rounded corners and shadow on Wayland, as in Settings.
     in property <length> chrome-inset: 0px;
@@ -32,53 +40,90 @@ export component RecentCapturesWindow inherits Window {
     private property <length> outer-height: root.panel-height + 2 * root.chrome-inset;
     preferred-width: root.outer-width; min-width: root.outer-width; max-width: root.outer-width;
     preferred-height: root.outer-height; min-height: root.outer-height; max-height: root.outer-height;
-    no-frame: true; resize-border-width: 0px;
-    background: root.chrome-inset > 0 ? transparent : #1c1c1f;
+    no-frame: !Interaction.native-frame; resize-border-width: 0px;
+    background: root.chrome-inset > 0 ? transparent : #161618;
     default-font-family: Typography.text-family; default-font-size: 14px;
 
     in property <string> empty-label;
+    in property <string> no-results-label;
+    in property <string> search-placeholder;
+    in property <string> search-label;
+    in property <string> open-label;
     in property <string> copy-label;
     in property <string> show-label;
     in property <string> pin-label;
     in property <string> remove-label;
+    in property <string> delete-label;
     in property <string> folder-label;
+    // The captures folder's own name, shown in the footer; its accessible label is folder-label.
+    in property <string> folder-name;
+    in property <string> minimize-label;
     in property <string> close-label;
-    // Type filter labels; empty when every capture is the same kind.
-    in property <[string]> filters;
+    in property <string> peek-hint;
+    // The footer's line when no capture is pointed at or selected: how many are listed.
+    in property <string> count-label;
+    in property <[RecentFilter]> filters;
     in-out property <int> filter: 0;
     in property <[RecentTile]> tiles;
     in property <[RecentHeading]> headings;
     in property <length> rows-height;
-    // The keyboard's tile, or -1.
+    // The chosen tile, or -1.
     in-out property <int> selected: -1;
     // The tile under the pointer, or -1.
     private property <int> hovered: -1;
+    // The header search field's text; the host lists only names that contain it.
+    in-out property <string> query;
+    // Quick look: the chosen capture large, over the grid. The host delivers the picture.
+    in-out property <bool> peeking: false;
+    in property <image> peek-image;
+    in property <bool> peek-has-image: false;
     // The host measures names with the tiles' font to shorten them in the middle.
     in-out property <string> measure-text;
     out property <length> measured-width: name-metrics.preferred-width;
-    out property <length> name-width: root.tile-width - 4px;
+    out property <length> name-width: root.tile-width - 16px;
     name-metrics := Text { visible: false; text: root.measure-text; font-size: 13px; }
 
     callback act(int, string);
     callback filter-chosen(int);
+    callback search-changed(string);
+    callback peek-requested(int);
     // The tile above or below a tile, by position: days start their own rows.
     pure callback neighbor(int, bool) -> int;
     callback folder();
     callback close-request();
     public function focus-grid() { keys.focus(); }
 
+    // The page's scroll offset eases toward scroll-target; `smooth` says whether this move eases.
+    private property <length> scroll-target: 0px;
+    private property <length> scroll-y: 0px;
+    private property <bool> smooth: true;
+    private property <length> max-scroll: Math.max(0px, root.rows-height + 16px - viewport.height);
+    animate scroll-y { duration: root.smooth && Interaction.motion-enabled ? 200ms : 0ms; easing: ease-out; }
+    out property <length> content-scroll-y: root.scroll-y;
+    function scroll-to(y: length) {
+        root.scroll-target = Math.max(0px, Math.min(root.max-scroll, y));
+        root.scroll-y = root.scroll-target;
+    }
+    function jump-to-top() { root.smooth = false; root.scroll-to(0px); }
+    changed max-scroll => { if root.scroll-target > root.max-scroll { root.smooth = false; root.scroll-to(root.max-scroll); } }
+
+    changed peeking => { if !root.peeking { root.peek-requested(-1); } }
+    changed query => { root.selected = -1; root.jump-to-top(); root.search-changed(root.query); }
+
     function select(index: int) {
         if root.tiles.length == 0 { return; }
         root.selected = Math.max(0, Math.min(root.tiles.length - 1, index));
         Interaction.keyboard-mode = true;
-        // Keep the tile in view.
-        let tile = root.tiles[root.selected];
-        if tile.y + root.tile-height > -grid.content-y + grid.height {
-            grid.content-y = -(tile.y + root.tile-height - grid.height + 8px);
+        // Keep the tile in view, with its day heading when it is the first row.
+        let top = 8px + root.tiles[root.selected].y;
+        root.smooth = true;
+        if top + root.tile-height + 8px > root.scroll-target + viewport.height {
+            root.scroll-to(top + root.tile-height + 8px - viewport.height);
         }
-        if tile.y < -grid.content-y {
-            grid.content-y = -Math.max(0px, tile.y - 32px);
+        if top - 36px < root.scroll-target {
+            root.scroll-to(top - 36px);
         }
+        if root.peeking { root.peek-requested(root.selected); }
     }
 
     function act-selected(action: string) {
@@ -88,10 +133,27 @@ export component RecentCapturesWindow inherits Window {
         }
     }
 
+    function peek() {
+        if root.selected < 0 && root.tiles.length > 0 { root.selected = 0; }
+        if root.selected >= 0 && root.selected < root.tiles.length {
+            root.peeking = true;
+            root.peek-requested(root.selected);
+        }
+    }
+
+    function open-search() {
+        root.peeking = false;
+        header.focus-search();
+    }
+
+    // The footer describes the tile under the pointer, else the chosen one, else the whole list.
+    private property <int> described: root.hovered >= 0 ? root.hovered : root.selected;
+    private property <string> footer-text: root.described >= 0 && root.described < root.tiles.length ? root.tiles[root.described].details : root.count-label;
+
     frame := Rectangle {
         x: root.chrome-inset; y: root.chrome-inset;
         width: root.panel-width; height: root.panel-height;
-        background: #1c1c1f;
+        background: #161618;
         border-radius: root.chrome-inset > 0 ? 12px : 0px;
         clip: root.chrome-inset > 0;
         drop-shadow-blur: root.chrome-inset > 0 ? 18px : 0px;
@@ -100,15 +162,25 @@ export component RecentCapturesWindow inherits Window {
 
         keys := FocusScope {
             key-pressed(event) => {
-                if event.text == Key.Escape { root.close-request(); return accept; }
+                if event.modifiers.control && (event.text == "f" || event.text == "F") { root.open-search(); return accept; }
+                if root.peeking {
+                    if event.text == Key.Escape || event.text == " " { root.peeking = false; return accept; }
+                    if event.text == Key.RightArrow || event.text == Key.DownArrow { root.select(root.selected + 1); return accept; }
+                    if event.text == Key.LeftArrow || event.text == Key.UpArrow { root.select(root.selected - 1); return accept; }
+                }
+                if event.text == Key.Escape {
+                    if root.query != "" { root.query = ""; } else { root.close-request(); }
+                    return accept;
+                }
+                if event.text == " " { root.peek(); return accept; }
                 if event.text == Key.RightArrow { root.select(root.selected + 1); return accept; }
                 if event.text == Key.LeftArrow { root.select(root.selected < 0 ? 0 : root.selected - 1); return accept; }
                 if event.text == Key.DownArrow { root.select(root.selected < 0 ? 0 : root.neighbor(root.selected, true)); return accept; }
                 if event.text == Key.UpArrow { root.select(root.selected < 0 ? 0 : root.neighbor(root.selected, false)); return accept; }
                 if event.text == Key.Home { root.select(0); return accept; }
                 if event.text == Key.End { root.select(root.tiles.length - 1); return accept; }
-                if event.text == Key.Return || event.text == " " { root.act-selected("open"); return accept; }
-                if event.text == Key.Delete { root.act-selected("remove"); return accept; }
+                if event.text == Key.Return { root.act-selected("open"); return accept; }
+                if event.text == Key.Delete { root.act-selected("delete"); return accept; }
                 if event.modifiers.control && (event.text == "c" || event.text == "C") { root.act-selected("copy"); return accept; }
                 if !event.modifiers.control && (event.text == "p" || event.text == "P") { root.act-selected("pin"); return accept; }
                 return reject;
@@ -116,153 +188,254 @@ export component RecentCapturesWindow inherits Window {
 
             VerticalLayout {
                 padding: 8px; spacing: 8px;
-                HorizontalLayout {
-                    height: 34px; spacing: 8px;
-                    WindowMoveArea {
-                        horizontal-stretch: 1;
-                        Image { source: @image-url("assets/logo.svg"); x: 4px; y: 3px; width: 28px; height: 28px; image-fit: contain; }
-                        Text { x: 40px; height: parent.height; text: root.window-title; color: #f1f1f2; font-family: Typography.display-family; font-size: 14px; font-weight: 600; vertical-alignment: center; }
-                    }
-                    close-button := ClickSurface {
-                        width: 34px; height: 34px; border-radius: 8px;
-                        accessible-label: root.close-label;
-                        background: self.hovered ? #ffffff21 : transparent;
-                        activated => { root.close-request(); }
-                        Icon { x: 10px; y: 10px; source: @image-url("assets/x.svg"); width: 14px; height: 14px; colorize: close-button.hovered ? #f1f1f2 : #a8a8ae; }
-                    }
+                header := WindowHeader {
+                    title: root.window-title;
+                    inline-search: true;
+                    search-placeholder: root.search-placeholder;
+                    query <=> root.query;
+                    search-left => { keys.focus(); }
+                    search-submitted => { keys.focus(); root.select(0); }
+                    search-label: root.search-label;
+                    minimize-label: root.minimize-label;
+                    close-label: root.close-label;
+                    search => { root.open-search(); }
+                    minimize => { root.minimized = true; }
+                    close => { root.close-request(); }
                 }
 
-                if root.filters.length > 0: HorizontalLayout {
-                    height: 30px; spacing: 6px; padding-left: 8px; alignment: start;
-                    for label[index] in root.filters: chip := ClickSurface {
-                        height: 30px; border-radius: 15px;
-                        preferred-width: chip-text.preferred-width + 24px;
-                        accessible-role: tab;
-                        accessible-label: label;
-                        background: root.filter == index ? #d92f2f33 : self.hovered ? #ffffff1c : #ffffff0d;
-                        border-width: 1px; border-color: root.filter == index ? #ef4b4b80 : #ffffff12;
-                        activated => { root.filter = index; root.selected = -1; grid.content-y = 0; root.filter-chosen(index); }
-                        chip-text := Text {
-                            x: 12px; height: parent.height; text: label; font-size: 13px;
-                            color: root.filter == index ? #f1f1f2 : #c4c4ca; vertical-alignment: center;
+                HorizontalLayout {
+                    spacing: 8px;
+                    // The types, each with how many captures it holds.
+                    VerticalLayout {
+                        width: 170px; padding: 8px; spacing: 6px; alignment: start;
+                        for item[index] in root.filters: NavItem {
+                            label: item.label; badge: item.count;
+                            icon: index == 0 ? @image-url("assets/history.svg") : index == 1 ? @image-url("assets/image.svg") : index == 2 ? @image-url("assets/video.svg") : @image-url("assets/film.svg");
+                            selected: root.filter == index;
+                            accessible-role: tab;
+                            activated => { root.filter = index; root.selected = -1; root.peeking = false; root.jump-to-top(); root.filter-chosen(index); keys.focus(); }
                         }
                     }
-                }
 
-                grid := Flickable {
-                    vertical-stretch: 1;
-                    content-width: self.width;
-                    content-height: Math.max(root.rows-height, self.height);
-                    if root.tiles.length == 0: Text {
-                        width: grid.width; height: grid.height;
-                        text: root.empty-label; color: #888892;
-                        horizontal-alignment: center; vertical-alignment: center;
-                    }
-                    for heading in root.headings: Text {
-                        x: 8px; y: heading.y; height: 28px;
-                        text: heading.label; color: #888892; font-size: 12px; font-weight: 600;
-                        vertical-alignment: center;
-                    }
-                    for tile[index] in root.tiles: item := Rectangle {
-                        x: 8px + tile.x; y: tile.y; width: root.tile-width; height: root.tile-height;
-                        border-radius: 8px;
-                        accessible-role: button;
-                        accessible-label: tile.name + ", " + tile.time;
-                        accessible-action-default => { root.act(index, "open"); }
-                        private property <bool> lit: root.hovered == index || (Interaction.keyboard-mode && root.selected == index);
-                        private property <bool> pinnable: tile.kind == "image";
-                        background: open-hit.pressed ? #ffffff18 : self.lit ? #ffffff10 : transparent;
-                        animate background { duration: Interaction.motion-enabled ? 90ms : 0ms; easing: ease-out; }
-                        // Everything on the tile sits inside its hover area, so reaching a button
-                        // keeps the tile lit instead of leaving it.
-                        open-hit := TouchArea {
-                            mouse-cursor: pointer;
-                            changed has-hover => {
-                                if self.has-hover { Interaction.keyboard-mode = false; root.hovered = index; }
-                                else if root.hovered == index { root.hovered = -1; }
-                            }
-                            clicked => { root.selected = index; keys.focus(); root.act(index, "open"); }
-                            picture := Rectangle {
-                                x: 0px; y: 0px; width: parent.width; height: root.preview-height;
-                                border-radius: 6px; background: #111113; clip: true;
-                                // Previews arrive after the window opens; they fade in over the type icon.
-                                KindIcon {
-                                    x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
-                                    width: 22px; height: 22px; kind: tile.kind; colorize: #666670;
-                                    opacity: tile.has-preview ? 0 : 1;
-                                    animate opacity { duration: Interaction.motion-enabled ? 180ms : 0ms; easing: ease-out; }
+                    Rectangle {
+                        background: #222225; border-radius: 12px; clip: true;
+                        VerticalLayout {
+                            spacing: 0px;
+                            // The wheel moves a target and the page eases to it, so scrolling glides
+                            // instead of jumping; a touchpad's small steps follow at once.
+                            viewport := TouchArea {
+                                vertical-stretch: 1;
+                                scroll-event(event) => {
+                                    root.smooth = Math.abs(event.delta-y) >= 40px;
+                                    root.scroll-to(root.scroll-target - event.delta-y);
+                                    return accept;
                                 }
-                                Image {
-                                    width: parent.width; height: parent.height;
-                                    source: tile.preview; image-fit: cover;
-                                    opacity: tile.has-preview ? 1 : 0;
-                                    animate opacity { duration: Interaction.motion-enabled ? 180ms : 0ms; easing: ease-out; }
+                                if root.tiles.length == 0: Text {
+                                    width: viewport.width; height: viewport.height;
+                                    text: root.query != "" ? root.no-results-label : root.empty-label; color: #888892;
+                                    horizontal-alignment: center; vertical-alignment: center;
                                 }
-                                // Recordings and GIFs carry their kind in the corner.
-                                if tile.kind != "image": Rectangle {
-                                    x: 6px; y: parent.height - self.height - 6px; width: 24px; height: 20px;
-                                    border-radius: 4px; background: #000000a0;
-                                    KindIcon { width: 14px; height: 14px; kind: tile.kind; colorize: #f1f1f2; }
+                                Rectangle {
+                                    clip: true;
+                                    content := Rectangle {
+                                        y: -root.scroll-y; width: parent.width; height: root.rows-height + 16px;
+                                        for heading in root.headings: Text {
+                                            x: 18px; y: 8px + heading.y; height: 28px;
+                                            text: heading.label; color: #92929c; font-size: 12px; font-weight: 600; letter-spacing: 1.2px;
+                                            vertical-alignment: center;
+                                        }
+                                        for tile[index] in root.tiles: item := Rectangle {
+                                            x: 16px + tile.x; y: 8px + tile.y + (1 - self.entrance) * 8px; width: root.tile-width; height: root.tile-height;
+                                            accessible-role: button;
+                                            accessible-label: tile.name + ", " + tile.time;
+                                            accessible-action-default => { root.act(index, "open"); }
+                                            private property <bool> chosen: root.selected == index;
+                                    private property <float> entrance: 0;
+                                    init => { self.entrance = 1; }
+                                    opacity: self.entrance;
+                                    animate entrance { duration: Interaction.motion-enabled ? (root.query == "" ? 240ms : 120ms) : 0ms; delay: Interaction.motion-enabled && root.query == "" ? Math.min(index, 12) * 16ms : 0ms; easing: ease-out; }
+                                            private property <bool> lit: root.hovered == index || (Interaction.keyboard-mode && self.chosen);
+                                            private property <bool> pinnable: tile.kind == "image";
+                                            // Chosen reads as the sidebar's chosen row: a red tint and a quiet red edge.
+                                            border-radius: 10px;
+                                            background: open-hit.pressed ? (self.chosen ? #d92f2f40 : #ffffff18) : self.chosen ? (self.lit ? #d92f2f30 : #d92f2f24) : self.lit ? #ffffff0c : transparent;
+                                            border-width: self.chosen ? 1px : 0px; border-color: #ef4b4b59;
+                                            animate background { duration: Interaction.motion-enabled ? 90ms : 0ms; easing: ease-out; }
+                                            // Everything on the tile sits inside its hover area, so reaching a
+                                            // button keeps the tile lit instead of leaving it.
+                                            open-hit := TouchArea {
+                                                mouse-cursor: pointer;
+                                                changed has-hover => {
+                                                    if self.has-hover { Interaction.keyboard-mode = false; root.hovered = index; }
+                                                    else if root.hovered == index { root.hovered = -1; }
+                                                }
+                                                clicked => { root.selected = index; keys.focus(); }
+                                                double-clicked => { root.selected = index; keys.focus(); root.act(index, "open"); }
+                                                picture := Rectangle {
+                                                    x: 6px; y: 6px; width: parent.width - 12px; height: root.preview-height;
+                                                    border-radius: 6px; background: #111113; clip: true;
+                                                    // Previews arrive after the window opens; they fade in over the type icon.
+                                                    // Hidden things are not drawn at all: anything only transparent still
+                                                    // costs a layer on every frame of a scroll.
+                                                    KindIcon {
+                                                        visible: preview-image.opacity < 1;
+                                                        x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
+                                                        width: 22px; height: 22px; kind: tile.kind; colorize: #666670;
+                                                    }
+                                                    preview-image := Image {
+                                                        visible: tile.has-preview;
+                                                        width: parent.width; height: parent.height;
+                                                        source: tile.preview; image-fit: cover;
+                                                        opacity: tile.has-preview ? 1 : 0;
+                                                        animate opacity { duration: Interaction.motion-enabled ? 180ms : 0ms; easing: ease-out; }
+                                                    }
+                                                    // Recordings and GIFs carry their kind in the corner.
+                                                    if tile.kind != "image": Rectangle {
+                                                        x: 6px; y: parent.height - self.height - 6px; width: 24px; height: 20px;
+                                                        border-radius: 4px; background: #000000a0;
+                                                        KindIcon { width: 14px; height: 14px; kind: tile.kind; colorize: #f1f1f2; }
+                                                    }
+                                                }
+                                                Rectangle {
+                                                    x: picture.x; y: picture.y; width: picture.width; height: picture.height;
+                                                    border-radius: 6px; border-width: 1px; border-color: item.lit ? #ffffff2e : #ffffff12;
+                                                animate border-color { duration: Interaction.motion-enabled ? 120ms : 0ms; easing: ease-out; }
+                                                }
+                                                Text {
+                                                    x: 8px; y: 6px + root.preview-height + 7px; width: parent.width - 16px; height: 18px;
+                                                    text: tile.name; color: #f1f1f2; font-size: 13px; overflow: elide; vertical-alignment: center;
+                                                }
+                                                Text {
+                                                    x: 8px; y: 6px + root.preview-height + 25px; width: parent.width - 16px; height: 16px;
+                                                    text: tile.time; color: #888892; font-size: 12px; vertical-alignment: center;
+                                                }
+                                                // Pin (screenshots), Copy, Show in Folder and Delete, over the picture's corner.
+                                                actions := Rectangle {
+                                                    private property <int> count: item.pinnable ? 4 : 3;
+                                                    x: picture.x + picture.width - self.width - 5px; y: picture.y + 5px;
+                                                    width: self.count * 28px + 4px; height: 32px;
+                                                    border-radius: 6px; background: #000000b0;
+                                                    visible: self.opacity > 0;
+                                                    opacity: item.lit ? 1 : 0;
+                                                    animate opacity { duration: Interaction.motion-enabled ? 100ms : 0ms; easing: ease-out; }
+                                                    for action[slot] in ["pin", "copy", "show", "delete"]: action-button := Rectangle {
+                                                        private property <int> place: item.pinnable ? slot : slot - 1;
+                                                        visible: slot != 0 || item.pinnable;
+                                                        x: 2px + self.place * 28px; y: 2px; width: 28px; height: 28px; border-radius: 5px;
+                                                        accessible-role: button;
+                                                        accessible-label: slot == 0 ? root.pin-label : slot == 1 ? root.copy-label : slot == 2 ? root.show-label : root.delete-label;
+                                                        accessible-action-default => { root.act(index, action); }
+                                                        background: button-hit.pressed ? #ffffff30 : button-hit.has-hover ? #ffffff24 : transparent;
+                                                        button-hit := TouchArea {
+                                                            enabled: item.lit && action-button.visible;
+                                                            mouse-cursor: pointer;
+                                                            clicked => { root.selected = index; keys.focus(); root.act(index, action); }
+                                                        }
+                                                        Icon {
+                                                            x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
+                                                            width: 15px; height: 15px;
+                                                            source: slot == 0 ? @image-url("assets/pin.svg") : slot == 1 ? @image-url("assets/copy.svg") : slot == 2 ? @image-url("assets/folder-open.svg") : @image-url("assets/trash.svg");
+                                                            colorize: button-hit.has-hover ? (slot == 3 ? #ff6b6b : #f1f1f2) : #c4c4ca;
+                                                        }
+                                                    }
+                                                }
+                                                // The keyboard's ring takes the place of the chosen edge.
+                                                Rectangle {
+                                                    border-radius: 10px;
+                                                    border-width: Interaction.keyboard-mode && item.chosen ? 2px : 0px;
+                                                    border-color: #ff6060;
+                                                }
+                                            }
+                                        }
+                                    }
                                 }
-                            }
-                            Rectangle {
-                                x: picture.x; y: picture.y; width: picture.width; height: picture.height;
-                                border-radius: 6px; border-width: 1px; border-color: #ffffff12;
-                            }
-                            Text {
-                                x: 2px; y: root.preview-height + 6px; width: parent.width - 4px; height: 18px;
-                                text: tile.name; color: #f1f1f2; font-size: 13px; overflow: elide; vertical-alignment: center;
-                            }
-                            Text {
-                                x: 2px; y: root.preview-height + 24px; width: parent.width - 4px; height: 16px;
-                                text: tile.time; color: #888892; font-size: 12px; vertical-alignment: center;
-                            }
-                            // Pin (screenshots), Copy, Show in Folder and Remove, over the picture's corner.
-                            actions := Rectangle {
-                                private property <int> count: item.pinnable ? 4 : 3;
-                                x: parent.width - self.width - 6px; y: 6px;
-                                width: self.count * 28px + 4px; height: 32px;
-                                border-radius: 6px; background: #000000b0;
-                                opacity: item.lit ? 1 : 0;
-                                animate opacity { duration: Interaction.motion-enabled ? 100ms : 0ms; easing: ease-out; }
-                                for action[slot] in ["pin", "copy", "show", "remove"]: action-button := Rectangle {
-                                    private property <int> place: item.pinnable ? slot : slot - 1;
-                                    visible: slot != 0 || item.pinnable;
-                                    x: 2px + self.place * 28px; y: 2px; width: 28px; height: 28px; border-radius: 5px;
-                                    accessible-role: button;
-                                    accessible-label: slot == 0 ? root.pin-label : slot == 1 ? root.copy-label : slot == 2 ? root.show-label : root.remove-label;
-                                    accessible-action-default => { root.act(index, action); }
-                                    background: button-hit.pressed ? #ffffff30 : button-hit.has-hover ? #ffffff24 : transparent;
-                                    button-hit := TouchArea {
-                                        enabled: item.lit && action-button.visible;
+                                // The same scrollbar as Settings: drawn over the page's right edge, dragged
+                                // to scroll.
+                                scroll-thumb := Rectangle {
+                                    private property <length> drag-origin;
+                                    private property <length> scroll-origin;
+                                    x: parent.width - 5px;
+                                    y: root.max-scroll <= 0 ? 0px : root.scroll-y * (parent.height - self.height) / root.max-scroll;
+                                    width: 4px; height: Math.max(24px, parent.height * parent.height / Math.max(1px, root.rows-height + 16px));
+                                    border-radius: 2px; background: thumb.pressed ? #ffffff80 : thumb.has-hover ? #ffffff60 : #ffffff30;
+                                    visible: root.max-scroll > 0;
+                                    thumb := TouchArea {
                                         mouse-cursor: pointer;
-                                        clicked => { root.selected = index; keys.focus(); root.act(index, action); }
-                                    }
-                                    Icon {
-                                        x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
-                                        width: 15px; height: 15px;
-                                        source: slot == 0 ? @image-url("assets/pin.svg") : slot == 1 ? @image-url("assets/copy.svg") : slot == 2 ? @image-url("assets/folder-open.svg") : @image-url("assets/x.svg");
-                                        colorize: button-hit.has-hover ? #f1f1f2 : #c4c4ca;
+                                        changed pressed => { if self.pressed { parent.drag-origin = self.mouse-y + parent.y; parent.scroll-origin = root.scroll-target; } }
+                                        moved => { if self.pressed { root.smooth = false; root.scroll-to(parent.scroll-origin + (self.mouse-y + parent.y - parent.drag-origin) * root.max-scroll / Math.max(1px, viewport.height - parent.height)); } }
                                     }
                                 }
-                            }
-                            Rectangle {
-                                border-radius: 8px;
-                                border-width: Interaction.keyboard-mode && root.selected == index ? 2px : 0px;
-                                border-color: #ff6060;
                             }
                         }
                     }
                 }
 
+                // Footer: what is pointed at or chosen, and the captures folder.
                 HorizontalLayout {
-                    height: 34px; padding-left: 8px; alignment: start;
-                    SmallButton {
-                        label: root.folder-label; show-icon: true; icon: @image-url("assets/folder-open.svg");
+                    height: 24px; padding-left: 18px; padding-right: 4px; spacing: 8px;
+                    Text { text: root.footer-text; color: #92929c; font-size: 12px; vertical-alignment: center; overflow: elide; min-width: 0px; horizontal-stretch: 1; }
+                    folder-link := ClickSurface {
+                        width: folder-row.preferred-width + 16px; height: 24px; border-radius: 6px;
+                        accessible-label: root.folder-label;
+                        background: self.pressed ? #ffffff17 : self.hovered ? #ffffff0f : transparent;
                         activated => { root.folder(); }
+                        folder-row := HorizontalLayout {
+                            x: 8px; width: self.preferred-width; height: parent.height; spacing: 6px;
+                            VerticalLayout { alignment: center; Icon { width: 14px; height: 14px; source: @image-url("assets/folder-open.svg"); colorize: folder-link.hovered ? #f1f1f2 : #888892; } }
+                            Text { text: root.folder-name != "" ? root.folder-name : root.folder-label; color: folder-link.hovered ? #f1f1f2 : #888892; font-size: 12px; vertical-alignment: center; }
+                            VerticalLayout { alignment: center; Icon { width: 12px; height: 12px; source: @image-url("assets/arrow-up-right.svg"); colorize: folder-link.hovered ? #c8c8d0 : #74747e; } }
+                        }
                     }
                 }
             }
+        }
+
+        // Quick look: the chosen capture large over the window. Space or Esc closes it, the arrows
+        // move through the list.
+        if root.peeking && root.selected >= 0 && root.selected < root.tiles.length: peek-layer := Rectangle {
+            private property <RecentTile> tile: root.tiles[root.selected];
+            private property <float> entrance: 0;
+            init => { self.entrance = 1; }
+            opacity: self.entrance;
+            animate entrance { duration: Interaction.motion-enabled ? 160ms : 0ms; easing: ease-out; }
+            background: #0e0e10f2;
+            border-radius: root.chrome-inset > 0 ? 12px : 0px;
+            TouchArea { clicked => { root.peeking = false; keys.focus(); } }
+            // macOS: the system's buttons sit on this line too (see `WindowHeader`), so the
+            // details start where the header's logo does.
+            Text { x: Interaction.native-frame ? 86px : 20px; y: 14px; width: parent.width - self.x - 60px; height: 22px; text: peek-layer.tile.details; color: #f1f1f2; font-size: 14px; font-weight: 500; vertical-alignment: center; overflow: elide; }
+            peek-close := ClickSurface {
+                x: parent.width - self.width - 12px; y: 8px; width: 34px; height: 34px; border-radius: 8px;
+                background: self.hovered ? #ffffff21 : transparent;
+                accessible-label: root.close-label;
+                activated => { root.peeking = false; keys.focus(); }
+                Icon { x: 10px; y: 10px; source: @image-url("assets/x.svg"); width: 14px; height: 14px; colorize: peek-close.hovered ? #f1f1f2 : #a8a8ae; }
+            }
+            // The large picture; until it arrives, the tile's own preview stands in.
+            Image {
+                x: 20px; y: 52px + (1 - peek-layer.entrance) * 12px; width: parent.width - 40px; height: parent.height - 52px - 72px;
+                source: root.peek-has-image ? root.peek-image : peek-layer.tile.preview; image-fit: contain;
+            }
+            if peek-layer.tile.kind == "video": play := ClickSurface {
+                x: (parent.width - self.width) / 2; y: 52px + (parent.height - 52px - 72px - self.height) / 2;
+                width: 64px; height: 64px; border-radius: 32px;
+                background: self.hovered ? #000000d0 : #000000a0;
+                accessible-label: root.open-label;
+                activated => { root.act(root.selected, "open"); }
+                Icon { x: 22px; y: 20px; width: 24px; height: 24px; source: @image-url("assets/play.svg"); colorize: #f1f1f2; }
+            }
+            HorizontalLayout {
+                x: 20px; y: parent.height - 56px; width: parent.width - 40px; height: 34px;
+                spacing: 8px; alignment: center;
+                // Open by name; the rest as the tiles' icons, named for assistive technology.
+                SmallButton { label: root.open-label; activated => { root.act(root.selected, "open"); } }
+                SmallButton { show-icon: true; icon: @image-url("assets/copy.svg"); accessible-label: root.copy-label; activated => { root.act(root.selected, "copy"); } }
+                SmallButton { show-icon: true; icon: @image-url("assets/folder-open.svg"); accessible-label: root.show-label; activated => { root.act(root.selected, "show"); } }
+                if peek-layer.tile.kind == "image": SmallButton { show-icon: true; icon: @image-url("assets/pin.svg"); accessible-label: root.pin-label; activated => { root.act(root.selected, "pin"); } }
+                SmallButton { show-icon: true; icon: @image-url("assets/minus.svg"); accessible-label: root.remove-label; activated => { root.act(root.selected, "remove"); } }
+                SmallButton { show-icon: true; danger: true; icon: @image-url("assets/trash.svg"); accessible-label: root.delete-label; activated => { root.act(root.selected, "delete"); } }
+            }
+            Text { x: 20px; y: parent.height - 20px; width: parent.width - 40px; height: 16px; text: root.peek-hint; color: #74747e; font-size: 11px; horizontal-alignment: center; vertical-alignment: center; }
         }
     }
 }

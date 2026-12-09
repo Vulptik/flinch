@@ -221,7 +221,7 @@ fn support_diagnostics(_app: AppHandle) -> Result<serde_json::Value, String> {
   }))
 }
 
-/// The distribution, kernel, graphics cards and how Flinch was installed.
+/// The system version, graphics cards and how Flinch was installed.
 #[cfg(not(windows))]
 fn support_diagnostics(_app: AppHandle) -> Result<serde_json::Value, String> {
   Ok(serde_json::json!({
@@ -339,8 +339,10 @@ mod shortcut_timing_tests {
       assert_eq!(parts.len(), 3, "{build}");
       assert!(parts[0] >= 10 && parts[2] > 0, "{build}");
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
     assert!(system.contains("Linux "), "{system}");
+    #[cfg(target_os = "macos")]
+    assert!(system.starts_with("macOS "), "{system}");
     let graphics = &details["graphics"];
     assert!(graphics["gpus"].is_array() && graphics["outputs"].is_array());
   }

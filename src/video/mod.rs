@@ -5,7 +5,7 @@ pub mod config;
 pub mod controller;
 pub mod native;
 pub mod recovery;
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
 #[path = "screencast_linux.rs"]
 pub(crate) mod screencast;
 

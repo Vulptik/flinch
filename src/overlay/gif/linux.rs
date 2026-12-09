@@ -1,7 +1,8 @@
-//! GIF recording on Linux: the area picker over the frozen screen, then the shared recorder with
-//! GIF output. GNOME on Wayland lets no app keep a toolbar above other windows, so the tray, the
-//! recording notice and the GIF shortcut stop, pause and resume it, as for video. It also stops
-//! at the duration limit.
+//! GIF recording on Linux and macOS: the area picker over the frozen screen, then the shared
+//! recorder with GIF output. The tray, the recording notice and the GIF shortcut stop, pause and
+//! resume it, as for video, and it stops at the duration limit. macOS also shows the recording
+//! border and toolbar, its timer counting toward the limit, as Windows does; GNOME on Wayland lets
+//! no app keep a toolbar above other windows.
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -144,7 +145,16 @@ pub async fn show_gif_selection(
     SharedCapturePlanOptions::GIF,
     &crate::monitors::list_monitors(),
   );
-  // Wayland names no window under the selection.
+  // Wayland names no window under the selection; macOS names the app there.
+  #[cfg(target_os = "linux")]
+  let source_app = None;
+  #[cfg(target_os = "macos")]
+  let source_app = crate::commands::video::startup::detect_source_app_at_region(
+    capture_plan.capture_x,
+    capture_plan.capture_y,
+    capture_plan.capture_width,
+    capture_plan.capture_height,
+  );
   let prepared = crate::commands::video::startup::prepare_gif_capture_plan(
     &app,
     capture_plan.capture_x,
@@ -152,7 +162,7 @@ pub async fn show_gif_selection(
     capture_plan.capture_width,
     capture_plan.capture_height,
     config.fps,
-    None,
+    source_app,
   )
   .map_err(anyhow::Error::msg)?;
 
@@ -175,6 +185,18 @@ pub async fn show_gif_selection(
     },
   };
   update_gif_session_state(&app, Some(false), false, config.presentation_mode);
+  let area = (
+    f64::from(vd_offset_x) + selection_rect.x,
+    f64::from(vd_offset_y) + selection_rect.y,
+    f64::from(vd_offset_x) + selection_rect.x + selection_rect.w,
+    f64::from(vd_offset_y) + selection_rect.y + selection_rect.h,
+  );
+  let mut toolbar = Toolbar::show(&app, &config, area, elapsed).await;
+  // The recorded time, for the toolbar's timer: what was recorded until the last resume, and
+  // since when it runs again (`None` while paused).
+  let mut recorded = elapsed;
+  let mut resumed = Some(Instant::now());
+  let mut timer = tokio::time::interval(TOOLBAR_TICK);
 
   let limit = config.max_duration_secs;
   let deadline_after = |elapsed: Duration| {
@@ -185,7 +207,13 @@ pub async fn show_gif_selection(
   loop {
     let control = tokio::select! {
       control = controls.0.recv() => control.unwrap_or(Control::Stop),
+      control = toolbar.next() => control,
       () = sleep_until(deadline) => Control::Stop,
+      _ = timer.tick(), if toolbar.is_shown() => {
+        let now = resumed.map_or(recorded, |since| recorded + since.elapsed());
+        toolbar.sync(now, resumed.is_none());
+        continue;
+      },
     };
     let pause = match control {
       Control::Stop => break,
@@ -204,15 +232,20 @@ pub async fn show_gif_selection(
       Ok(elapsed) => {
         update_gif_session_state(&app, Some(pause), false, config.presentation_mode);
         deadline = (!pause).then(|| deadline_after(elapsed));
+        recorded = elapsed;
+        resumed = (!pause).then(Instant::now);
+        toolbar.sync(elapsed, pause);
       },
       Err(error) => {
         tracing::error!(%error, "GIF pause/resume failed");
+        toolbar.close();
         discard(&app, config.presentation_mode, true).await;
         return Ok(None);
       },
     }
   }
   drop(controls);
+  toolbar.close();
 
   let duration_seconds = shared_recording_elapsed(&app).unwrap_or_default().as_secs();
   update_gif_session_state(&app, None, true, config.presentation_mode);
@@ -239,6 +272,93 @@ pub async fn show_gif_selection(
     crate::overlay::channel::send_overlay_result("GIF encode", Some(fallback_tx), None);
   }
   crate::overlay::channel::recv_overlay_result("GIF encode", rx)
+}
+
+/// How often the toolbar's timer follows the recording.
+const TOOLBAR_TICK: Duration = Duration::from_millis(100);
+
+/// The recording border and toolbar around the GIF's area.
+struct Toolbar {
+  shown: Option<(
+    Arc<crate::state::RecordingControls>,
+    tokio::sync::watch::Receiver<Option<crate::state::RecordingControlEvent>>,
+  )>,
+}
+
+impl Toolbar {
+  /// Shows the toolbar around `area` (desktop pixels), `elapsed` already recorded. On macOS a
+  /// recording that keeps Flinch out of sight has none; on Linux the border and toolbar sit
+  /// outside the recorded area, so they show anyway, as for an area video.
+  async fn show(
+    app: &AppHandle,
+    config: &GifRecordingConfig,
+    area: (f64, f64, f64, f64),
+    elapsed: Duration,
+  ) -> Self {
+    #[cfg(target_os = "macos")]
+    if config.presentation_mode.is_silent() {
+      return Self { shown: None };
+    }
+    let controls = Arc::new(crate::state::RecordingControls::new());
+    controls.sync_recording(elapsed.as_millis() as u64, false);
+    let events = controls.subscribe();
+    let started = std::time::Instant::now()
+      .checked_sub(elapsed)
+      .unwrap_or_else(std::time::Instant::now);
+    let shown = crate::overlay::show_gif_hud(
+      area,
+      started,
+      controls.clone(),
+      crate::i18n::get_lang(app),
+      config.max_duration_secs,
+    )
+    .await;
+    match shown {
+      Ok(()) => Self {
+        shown: Some((controls, events)),
+      },
+      Err(error) => {
+        tracing::warn!(error = %format!("{error:#}"), "GIF recording toolbar unavailable");
+        Self { shown: None }
+      },
+    }
+  }
+
+  fn is_shown(&self) -> bool {
+    self.shown.is_some()
+  }
+
+  /// The next control the toolbar asks for; never, without one.
+  async fn next(&mut self) -> Control {
+    if let Some((_, events)) = &mut self.shown {
+      while events.changed().await.is_ok() {
+        match *events.borrow_and_update() {
+          Some(crate::state::RecordingControlEvent::StopRequested) => return Control::Stop,
+          Some(crate::state::RecordingControlEvent::PauseRequested(true)) => return Control::Pause,
+          Some(crate::state::RecordingControlEvent::PauseRequested(false)) => {
+            return Control::Resume;
+          },
+          None => {},
+        }
+      }
+    }
+    std::future::pending().await
+  }
+
+  /// Shows the recorded time and whether it is paused, which also ends a pending pause request.
+  fn sync(&self, elapsed: Duration, paused: bool) {
+    if let Some((controls, _)) = &self.shown {
+      controls.sync_recording(elapsed.as_millis() as u64, paused);
+      controls.sync_paused(paused);
+    }
+  }
+
+  /// Takes the toolbar down: it closes once it sees the recording stop.
+  fn close(&self) {
+    if let Some((controls, _)) = &self.shown {
+      controls.sync_stopped();
+    }
+  }
 }
 
 async fn sleep_until(deadline: Option<Instant>) {

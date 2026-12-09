@@ -22,6 +22,9 @@ pub(crate) mod constants;
 pub mod core;
 #[cfg(windows)]
 pub(crate) mod countdown;
+#[cfg(target_os = "macos")]
+#[path = "countdown_macos.rs"]
+pub(crate) mod countdown;
 pub(crate) mod edit_hint;
 #[cfg(windows)]
 pub mod gdi;
@@ -32,12 +35,17 @@ pub(crate) mod magnifier;
 pub(crate) mod motion;
 pub mod notification;
 pub(crate) mod palette;
+#[cfg(target_os = "macos")]
+pub(crate) mod panel_macos;
 #[cfg(windows)]
 pub(crate) mod performance;
 #[cfg(windows)]
 pub(crate) mod pin;
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
 #[path = "pin/linux.rs"]
+pub(crate) mod pin;
+#[cfg(target_os = "macos")]
+#[path = "pin/macos.rs"]
 pub(crate) mod pin;
 mod recording;
 pub(crate) mod recording_bar;
@@ -72,6 +80,8 @@ use std::future::Future;
 pub use gif::GifResult;
 pub use recording::AreaRecordingResult;
 pub use recording::events::RecordingStatus;
+#[cfg(not(windows))]
+pub use recording::show_gif_hud;
 pub use selection::{RenderParams, Selection};
 pub use selection_options::SelectionOptions;
 

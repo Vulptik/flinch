@@ -1,5 +1,6 @@
-//! Linux window setup: the settings typography uses Inter, embedded at build time (see
-//! `build.rs` and `ui/fonts/`), and motion follows the desktop's animation preference.
+//! Window setup outside Windows (Linux and macOS): the settings typography uses Inter, embedded at
+//! build time (see `build.rs` and `ui/fonts/`), and motion follows the desktop's animation
+//! preference.
 
 use crate::ui::{
   RecentCapturesWindow, SettingsWindow, TextPanelWindow, TrayChoiceWindow, TrayMenuWindow,
@@ -13,7 +14,8 @@ const FAMILY: &str = "Inter";
 pub fn configure_fonts(window: &SettingsWindow) -> Result<(), Box<dyn std::error::Error>> {
   window
     .global::<crate::ui::Interaction>()
-    .set_motion_enabled(motion_enabled());
+    .set_motion_enabled(crate::motion_enabled());
+  set_platform(&window.global::<crate::ui::Interaction>());
   set_families(&window.global::<Typography>());
   Ok(())
 }
@@ -22,7 +24,8 @@ pub fn configure_fonts(window: &SettingsWindow) -> Result<(), Box<dyn std::error
 pub fn configure_text_panel(window: &TextPanelWindow) -> Result<(), Box<dyn std::error::Error>> {
   window
     .global::<crate::ui::Interaction>()
-    .set_motion_enabled(motion_enabled());
+    .set_motion_enabled(crate::motion_enabled());
+  set_platform(&window.global::<crate::ui::Interaction>());
   set_families(&window.global::<Typography>());
   Ok(())
 }
@@ -32,7 +35,8 @@ pub fn configure_recent_captures(
 ) -> Result<(), Box<dyn std::error::Error>> {
   window
     .global::<crate::ui::Interaction>()
-    .set_motion_enabled(motion_enabled());
+    .set_motion_enabled(crate::motion_enabled());
+  set_platform(&window.global::<crate::ui::Interaction>());
   set_families(&window.global::<Typography>());
   Ok(())
 }
@@ -49,14 +53,23 @@ pub fn configure_tray_menu(
   Ok(())
 }
 
+/// macOS keeps the system frame on the windows with a header (its buttons, corners and shadow)
+/// and uses its own wording: ⌘ shortcuts and names such as Open at Login.
+fn set_platform(interaction: &crate::ui::Interaction<'_>) {
+  interaction.set_native_frame(cfg!(target_os = "macos"));
+  interaction.set_macos(cfg!(target_os = "macos"));
+}
+
 fn set_families(families: &Typography<'_>) {
   families.set_text_family(FAMILY.into());
   families.set_small_family(FAMILY.into());
   families.set_display_family(FAMILY.into());
+  families.set_title_family(FAMILY.into());
 }
 
 /// GNOME's animation switch, which the app's own overlays follow too. Without an answer
 /// transitions stay off, as on Windows.
+#[cfg(target_os = "linux")]
 pub fn motion_enabled() -> bool {
   let output = std::process::Command::new("gsettings")
     .args(["get", "org.gnome.desktop.interface", "enable-animations"])
@@ -78,11 +91,12 @@ pub fn motion_enabled() -> bool {
   }
 }
 
+#[cfg(target_os = "linux")]
 fn parse_enabled(stdout: &[u8]) -> bool {
   String::from_utf8_lossy(stdout).trim() == "true"
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 mod tests {
   #[test]
   fn only_an_explicit_true_enables_motion() {

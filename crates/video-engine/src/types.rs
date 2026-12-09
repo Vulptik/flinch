@@ -130,6 +130,10 @@ pub enum EncoderKind {
   Qsv,
   /// Prepare selects the highest tier that initializes, once, and reports every rejection.
   Auto,
+  /// Apple's VideoToolbox H.264 encoder on macOS: the media engine where the Mac has one,
+  /// Apple's own software encoder otherwise.
+  #[cfg(target_os = "macos")]
+  VideoToolbox,
 }
 /// One encoder tier that Prepare tried and rejected, with its original cause.
 #[derive(Clone, Debug, Serialize, Deserialize)]

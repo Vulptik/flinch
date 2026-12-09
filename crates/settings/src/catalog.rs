@@ -48,7 +48,7 @@ const SETTINGS: &[(Section, &str, &str, &str)] = &[
   (
     Section::General,
     "system-reset-config",
-    "system_reset",
+    "system_restore_defaults",
     "reset defaults",
   ),
   (
@@ -332,7 +332,7 @@ impl Catalog {
     }
     let mut results = Vec::new();
     for &(section, id, label_key, keywords) in SETTINGS {
-      let label = self.text(label_key)?;
+      let label = self.text(platform_key(label_key))?;
       let section_key = match section {
         Section::General => "sidebar_general",
         Section::Notifications => "sidebar_notifications",
@@ -361,6 +361,15 @@ impl Catalog {
   }
 }
 
+/// The label a setting goes by on this platform: macOS names some after the system's own, as
+/// the settings page shows them.
+fn platform_key(key: &'static str) -> &'static str {
+  match key {
+    "system_start_at_boot" if cfg!(target_os = "macos") => "system_open_at_login",
+    key => key,
+  }
+}
+
 pub fn locale_index(locale: &str) -> Result<i32, String> {
   LOCALES
     .iter()
@@ -379,6 +388,27 @@ mod tests {
       let catalog = Catalog::load(locale).expect("catalog");
       for &(_, _, key, _) in SETTINGS {
         assert!(!catalog.text(key).expect("setting label").is_empty());
+        assert!(
+          !catalog
+            .text(platform_key(key))
+            .expect("platform label")
+            .is_empty()
+        );
+      }
+      // The macOS names exist in every language, whichever platform runs the test.
+      for key in [
+        "system_open_at_login",
+        "system_open_at_login_description",
+        "search_aria_label_macos",
+        "pin_click_through_macos",
+        "annotation_tool_undo_macos",
+        "annotation_tool_redo_macos",
+        "annotation_tool_redact_text_macos",
+      ] {
+        assert!(
+          !catalog.text(key).expect("macOS label").is_empty(),
+          "{locale}: {key}"
+        );
       }
       assert!(catalog.search(" ").expect("search").is_empty());
     }

@@ -38,7 +38,7 @@ pub async fn set_enabled(app: &crate::app::context::AppHandle, enable: bool) -> 
   #[cfg(not(feature = "msix"))]
   {
     let blocked = crate::i18n::autostart_blocked(&crate::i18n::get_lang(app));
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
     if crate::app::desktop_entry::sandboxed() {
       return request_background(enable, blocked).await;
     }
@@ -135,7 +135,7 @@ fn set_unpacked_startup(enable: bool, blocked: &str) -> anyhow::Result<()> {
 /// Inside Flatpak the app cannot write the host's autostart folder: the Background portal
 /// writes the entry, which runs the sandboxed app with `--background`. The desktop may ask the
 /// user first, so the wait is bounded generously.
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
 async fn request_background(enable: bool, blocked: &str) -> anyhow::Result<()> {
   use ashpd::desktop::background::Background;
   let request = Background::request()
@@ -156,7 +156,7 @@ async fn request_background(enable: bool, blocked: &str) -> anyhow::Result<()> {
 
 /// Linux: an XDG autostart entry in the user's config directory. Removing a missing entry is
 /// already the requested state.
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
 fn set_unpacked_startup(enable: bool, _blocked: &str) -> anyhow::Result<()> {
   use anyhow::Context;
   let directory = dirs::config_dir()
@@ -185,9 +185,97 @@ fn set_unpacked_startup(enable: bool, _blocked: &str) -> anyhow::Result<()> {
   .with_context(|| format!("Write {}", entry.display()))
 }
 
+/// macOS: a LaunchAgent in the user's `~/Library/LaunchAgents`, which launchd runs at login.
+/// Removing a missing agent is already the requested state.
+#[cfg(target_os = "macos")]
+fn set_unpacked_startup(enable: bool, _blocked: &str) -> anyhow::Result<()> {
+  use anyhow::Context;
+  const LABEL: &str = "dev.vulptik.Flinch";
+  let directory = dirs::home_dir()
+    .context("No home directory for the login agent")?
+    .join("Library")
+    .join("LaunchAgents");
+  let agent = directory.join(format!("{LABEL}.plist"));
+  if !enable {
+    return match std::fs::remove_file(&agent) {
+      Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+        Err(error).with_context(|| format!("Remove {}", agent.display()))
+      },
+      _ => Ok(()),
+    };
+  }
+  let executable = std::env::current_exe().context("Locate the Flinch executable")?;
+  std::fs::create_dir_all(&directory).with_context(|| format!("Create {}", directory.display()))?;
+  std::fs::write(&agent, launch_agent(LABEL, &executable)?)
+    .with_context(|| format!("Write {}", agent.display()))
+}
+
+/// A LaunchAgent property list that starts `executable` at login as an interactive app.
+#[cfg(target_os = "macos")]
+fn launch_agent(label: &str, executable: &std::path::Path) -> anyhow::Result<String> {
+  let path = executable
+    .to_str()
+    .ok_or_else(|| anyhow::anyhow!("Startup executable path is not valid Unicode"))?;
+  anyhow::ensure!(
+    executable.is_absolute() && !path.contains('\0'),
+    "Startup executable path is invalid"
+  );
+  Ok(format!(
+    "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
+     <!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n\
+     <plist version=\"1.0\">\n<dict>\n\
+     \t<key>Label</key>\n\t<string>{}</string>\n\
+     \t<key>ProgramArguments</key>\n\t<array>\n\t\t<string>{}</string>\n\t</array>\n\
+     \t<key>RunAtLoad</key>\n\t<true/>\n\
+     \t<key>ProcessType</key>\n\t<string>Interactive</string>\n\
+     </dict>\n</plist>\n",
+    xml_text(label),
+    xml_text(path)
+  ))
+}
+
+/// `text` with the characters XML reserves escaped.
+#[cfg(target_os = "macos")]
+fn xml_text(text: &str) -> String {
+  let mut escaped = String::with_capacity(text.len());
+  for character in text.chars() {
+    match character {
+      '&' => escaped.push_str("&amp;"),
+      '<' => escaped.push_str("&lt;"),
+      '>' => escaped.push_str("&gt;"),
+      '"' => escaped.push_str("&quot;"),
+      '\'' => escaped.push_str("&apos;"),
+      other => escaped.push(other),
+    }
+  }
+  escaped
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod macos_tests {
+  use super::*;
+  #[test]
+  fn launch_agent_escapes_the_path_and_rejects_bad_ones() {
+    let agent = launch_agent(
+      "dev.vulptik.Flinch",
+      std::path::Path::new("/Applications/A & <B>/flinch"),
+    )
+    .expect("absolute path");
+    assert!(agent.contains("<string>/Applications/A &amp; &lt;B&gt;/flinch</string>"));
+    assert!(agent.contains("<key>RunAtLoad</key>\n\t<true/>"));
+    assert!(
+      launch_agent(
+        "dev.vulptik.Flinch",
+        std::path::Path::new("relative/flinch")
+      )
+      .is_err()
+    );
+  }
+}
+
 /// Quote an absolute path for a desktop entry's `Exec` key, escaping the characters the
 /// Desktop Entry specification reserves inside quotes.
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
 pub(crate) fn desktop_exec(executable: &std::path::Path) -> anyhow::Result<String> {
   let path = executable
     .to_str()
@@ -208,7 +296,7 @@ pub(crate) fn desktop_exec(executable: &std::path::Path) -> anyhow::Result<Strin
   Ok(quoted)
 }
 
-#[cfg(all(test, not(windows)))]
+#[cfg(all(test, target_os = "linux"))]
 mod linux_tests {
   use super::*;
   #[test]

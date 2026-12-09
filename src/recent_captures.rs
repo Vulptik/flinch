@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 pub(crate) mod previews;
+mod trash;
 
 /// How many captures the list keeps, for the Recent Captures window.
 pub const KEEP: usize = 100;
@@ -236,6 +237,8 @@ pub enum Action {
   Show,
   /// Screenshots only: shows it in a pin window.
   Pin,
+  /// Moves the file to the Recycle Bin or trash and takes it off the list.
+  Delete,
 }
 
 /// Runs a tray action on a listed capture. Each failure is reported to the user, and a capture
@@ -265,9 +268,17 @@ pub async fn act(app: AppHandle, capture: RecentCapture, action: Action) {
     ),
     Action::Copy => (copy(&app, &capture).await, "recent_error_copy"),
     Action::Pin => (pin(&app, &capture).await, "notification_error_pin"),
+    Action::Delete => (
+      trash::move_to_trash(capture.path.clone()).await,
+      "recent_error_delete",
+    ),
   };
   match result {
     Ok(()) if action == Action::Copy => notify_copied(&app, labels, &capture.path).await,
+    Ok(()) if action == Action::Delete => {
+      forget(&app, &capture.path);
+      crate::app::tray::update_tray_recording_state(&app);
+    },
     Ok(()) => {},
     Err(error) => {
       tracing::error!(%error, ?action, path = %capture.path.display(), "Recent capture action failed");
@@ -324,8 +335,8 @@ async fn copy(app: &AppHandle, capture: &RecentCapture) -> Result<(), String> {
 /// Largest screenshot a pin decodes: about four 4K screens.
 const PIN_PIXELS: u64 = 64_000_000;
 
-/// Pins a saved screenshot, decoded off the UI thread; on Windows it opens centered on the
-/// pointer's monitor, on Linux where the desktop places it.
+/// Pins a saved screenshot, decoded off the UI thread; on Windows and macOS it opens centered on
+/// the pointer's monitor, on Linux where the desktop places it.
 async fn pin(app: &AppHandle, capture: &RecentCapture) -> Result<(), String> {
   if capture.kind != CaptureKind::Screenshot {
     return Err("Only screenshots can be pinned".into());
@@ -349,9 +360,9 @@ async fn pin(app: &AppHandle, capture: &RecentCapture) -> Result<(), String> {
     width,
     height,
   };
-  #[cfg(windows)]
+  #[cfg(any(windows, target_os = "macos"))]
   crate::overlay::pin::open(app, image, crate::overlay::pin::Placement::Centered);
-  #[cfg(not(windows))]
+  #[cfg(target_os = "linux")]
   crate::overlay::pin::open(app, image);
   Ok(())
 }
@@ -525,9 +536,27 @@ fn time_label(saved_at: i64, with_date: impl FnOnce(chrono::NaiveDate) -> bool) 
   format!("{date} {clock}")
 }
 
+/// The time, with the date first when `with_date` says so, both in the user's macOS formats
+/// (Language & Region, 12- or 24-hour time).
+#[cfg(target_os = "macos")]
+fn time_label(saved_at: i64, with_date: impl FnOnce(chrono::NaiveDate) -> bool) -> String {
+  use chrono::{Local, TimeZone};
+  use objc2_foundation::{NSDate, NSDateFormatter, NSDateFormatterStyle};
+  let Some(saved) = Local.timestamp_opt(saved_at, 0).single() else {
+    return String::new();
+  };
+  let formatter = NSDateFormatter::new();
+  formatter.setTimeStyle(NSDateFormatterStyle::ShortStyle);
+  if with_date(saved.date_naive()) {
+    formatter.setDateStyle(NSDateFormatterStyle::ShortStyle);
+  }
+  let date = NSDate::dateWithTimeIntervalSince1970(saved_at as f64);
+  formatter.stringFromDate(&date).to_string()
+}
+
 /// The time, with the date first when `with_date` says so. Linux has no system short-date format
 /// to read here, so these are the same formats Windows falls back to.
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
 fn time_label(saved_at: i64, with_date: impl FnOnce(chrono::NaiveDate) -> bool) -> String {
   use chrono::{Local, TimeZone, Timelike};
   let Some(saved) = Local.timestamp_opt(saved_at, 0).single() else {

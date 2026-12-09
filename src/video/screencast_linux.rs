@@ -64,6 +64,18 @@ fn write_token(token: &str) {
   }
 }
 
+/// Forgets the saved share, so the portal shows its picker at the next request.
+pub(crate) fn forget_token() {
+  let Some(path) = token_path() else {
+    return;
+  };
+  match std::fs::remove_file(&path) {
+    Ok(()) => {},
+    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {},
+    Err(error) => tracing::warn!(%error, path = %path.display(), "Screen portal token not removed"),
+  }
+}
+
 /// Asks the portal for one monitor's stream with the cursor drawn in or hidden. Blocks until the
 /// user answers the picker, when it shows.
 pub(crate) fn request(cursor: bool) -> Result<ScreenStream, EngineError> {

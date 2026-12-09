@@ -61,10 +61,11 @@ pub(super) fn should_show_recording_hud(
   presentation_mode: RecordingPresentationMode,
 ) -> bool {
   // Nothing hides Flinch's windows from a Linux screen share, but an area recording's border
-  // and toolbar sit outside the recorded area there, so they show anyway.
-  #[cfg(not(windows))]
+  // and toolbar sit outside the recorded area there, so they show anyway. Windows and macOS
+  // keep them out of the recording.
+  #[cfg(target_os = "linux")]
   let visible = !presentation_mode.is_silent() || mode == RecordingMode::Area;
-  #[cfg(windows)]
+  #[cfg(not(target_os = "linux"))]
   let visible = !presentation_mode.is_silent();
   visible
     && matches!(
@@ -669,7 +670,7 @@ pub(super) async fn cleanup_failed_video_start(app: &AppHandle, hud: &RecordingH
 
 /// Wayland gives applications no way to see which window sits under a region, and the X11 route
 /// is not ported yet, so the source app stays unknown.
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
 pub(super) fn detect_source_app_at_region(
   _x: i32,
   _y: i32,
@@ -677,6 +678,20 @@ pub(super) fn detect_source_app_at_region(
   _height: u32,
 ) -> Option<String> {
   None
+}
+
+/// The app of the window under the area's center, Flinch's own left out.
+#[cfg(target_os = "macos")]
+pub(crate) fn detect_source_app_at_region(
+  x: i32,
+  y: i32,
+  width: u32,
+  height: u32,
+) -> Option<String> {
+  let center = (x + width as i32 / 2, y + height as i32 / 2);
+  let app = crate::screenshot::platform::window_app_at(center.0, center.1);
+  tracing::debug!(?center, ?app, "App under the recording area");
+  app
 }
 
 #[cfg(windows)]
@@ -1115,7 +1130,7 @@ mod tests {
     // Linux shows the area recording's border and toolbar outside what is recorded.
     assert_eq!(
       should_show_recording_hud(RecordingMode::Area, RecordingPresentationMode::Silent),
-      cfg!(not(windows))
+      cfg!(target_os = "linux")
     );
     assert!(!should_show_recording_hud(
       RecordingMode::Fullscreen,

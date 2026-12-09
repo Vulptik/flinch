@@ -16,6 +16,7 @@ impl TextStyle {
     semibold: false,
     leading: false,
   };
+  #[cfg(any(windows, target_os = "linux"))]
   pub const DIMENSIONS: Self = Self {
     size: 18.0,
     semibold: true,

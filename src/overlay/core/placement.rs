@@ -13,8 +13,6 @@ pub fn place_toolbar_near_selection(
   margin: i32,
   overlay_size: (i32, i32),
 ) -> (i32, i32) {
-  let (_, sel_t, sel_r, _) = selection;
-  let (toolbar_w, toolbar_h) = toolbar_size;
   let (overlay_w, overlay_h) = overlay_size;
 
   let monitor = pick_monitor_for_selection(monitors, vd_offset_x, vd_offset_y, selection)
@@ -28,12 +26,27 @@ pub fn place_toolbar_near_selection(
     })
     .unwrap_or((0, 0, overlay_w, overlay_h));
 
-  toolbar_spot_outside(monitor, selection, toolbar_size, gap).unwrap_or_else(|| {
-    let max_left = (monitor.2 - toolbar_w).max(monitor.0);
-    let max_top = (monitor.3 - toolbar_h).max(monitor.1);
+  toolbar_spot(monitor, selection, toolbar_size, gap, margin)
+}
+
+/// Where the toolbar goes for `selection` inside `bounds` (left, top, right, bottom): outside it
+/// where it fits (`toolbar_spot_outside`), otherwise inside its top-right corner, `margin` in,
+/// as a full-screen recording's toolbar sits; always within `bounds`.
+pub fn toolbar_spot(
+  bounds: (i32, i32, i32, i32),
+  selection: (i32, i32, i32, i32),
+  toolbar_size: (i32, i32),
+  gap: i32,
+  margin: i32,
+) -> (i32, i32) {
+  let (_, sel_t, sel_r, _) = selection;
+  let (toolbar_w, toolbar_h) = toolbar_size;
+  toolbar_spot_outside(bounds, selection, toolbar_size, gap).unwrap_or_else(|| {
+    let max_left = (bounds.2 - toolbar_w).max(bounds.0);
+    let max_top = (bounds.3 - toolbar_h).max(bounds.1);
     (
-      (sel_r - toolbar_w - margin).clamp(monitor.0, max_left),
-      (sel_t + margin).clamp(monitor.1, max_top),
+      (sel_r - toolbar_w - margin).clamp(bounds.0, max_left),
+      (sel_t + margin).clamp(bounds.1, max_top),
     )
   })
 }

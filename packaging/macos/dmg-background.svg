@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 420">
+  <rect width="720" height="420" fill="#161618"/>
+
+  <!-- The connector between the icons (centers at 190,180 and 530,180) -->
+  <path d="M262 180h196" stroke="#2c2c31" stroke-width="2"/>
+  <rect x="314" y="162" width="92" height="36" rx="18" fill="#1c1c1f" stroke="#2c2c31" stroke-width="1.5"/>
+  <g fill="none" stroke="#a1a1ab" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M338 172l8 8-8 8"/>
+    <path d="M354 172l8 8-8 8"/>
+    <path d="M370 172l8 8-8 8"/>
+  </g>
+
+  <!-- Finder draws the icon labels in black, so they sit on light pills -->
+  <rect x="158" y="252" width="64" height="22" rx="11" fill="#d4d4da"/>
+  <rect x="478" y="252" width="104" height="22" rx="11" fill="#d4d4da"/>
+
+  <!-- The hint -->
+  <rect x="210" y="322" width="300" height="44" rx="22" fill="#1c1c1f" stroke="#2c2c31" stroke-width="1.5"/>
+  <path d="M238 333v20l5-5 4 9 3-1.4-4-9h7z" fill="none" stroke="#a1a1ab" stroke-width="1.5" stroke-linejoin="round"/>
+  <path d="M268 334v20" stroke="#2c2c31" stroke-width="1.5"/>
+  <text x="282" y="349.5" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-size="15" fill="#888892">Drag <tspan font-weight="700" fill="#f1f1f2">Flinch</tspan> to Applications</text>
+</svg>

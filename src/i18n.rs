@@ -49,6 +49,7 @@ pub fn selection_too_small(lang: &str) -> &'static str {
 }
 
 /// Muted line under the selection dimensions; keep it short enough for that panel.
+#[cfg(not(target_os = "macos"))]
 pub fn selection_edit_hint(lang: &str) -> &'static str {
   match lang {
     "fr" => "Maintenez Alt pour modifier",
@@ -56,6 +57,18 @@ pub fn selection_edit_hint(lang: &str) -> &'static str {
     "es" => "Mantén Alt para editar",
     "it" => "Tieni Alt per modificare",
     _ => "Hold Alt to edit",
+  }
+}
+
+/// The same line on macOS, where the key is Option and Mac apps name it by its symbol.
+#[cfg(target_os = "macos")]
+pub fn selection_edit_hint(lang: &str) -> &'static str {
+  match lang {
+    "fr" => "Maintenez ⌥ pour modifier",
+    "de" => "⌥ halten zum Bearbeiten",
+    "es" => "Mantén ⌥ para editar",
+    "it" => "Tieni ⌥ per modificare",
+    _ => "Hold ⌥ to edit",
   }
 }
 
@@ -189,6 +202,17 @@ pub struct TrayLabels {
   pub recent_show_all: &'static str,
   pub recent_filters: [&'static str; 4],
   pub recent_days: [&'static str; 3],
+  /// The History window: its title, search, Delete, its capture count (`{n}` is the number),
+  /// the quick look keys, and file sizes (KB, MB, GB) with the decimal separator.
+  pub history: &'static str,
+  pub recent_search: &'static str,
+  pub recent_no_results: &'static str,
+  pub recent_delete: &'static str,
+  pub recent_count_one: &'static str,
+  pub recent_count: &'static str,
+  pub recent_peek_hint: &'static str,
+  pub size_units: [&'static str; 3],
+  pub decimal: &'static str,
   /// The Capture Delay submenu row and its choices, matching `capture_delay::CHOICES`.
   pub delay: &'static str,
   pub delay_choices: [&'static str; 4],
@@ -230,6 +254,15 @@ static TRAY_EN: TrayLabels = TrayLabels {
   recent_show_all: "Show All",
   recent_filters: ["All", "Screenshots", "Videos", "GIFs"],
   recent_days: ["Today", "Yesterday", "Earlier"],
+  history: "History",
+  recent_search: "Search captures",
+  recent_no_results: "No captures match",
+  recent_delete: "Delete",
+  recent_count_one: "1 capture",
+  recent_count: "{n} captures",
+  recent_peek_hint: "← → Browse · Enter Open · Esc Close",
+  size_units: ["KB", "MB", "GB"],
+  decimal: ".",
   delay: "Capture Delay",
   delay_choices: ["Off", "3 seconds", "5 seconds", "10 seconds"],
   delay_failed: "Capture Delay couldn’t be changed",
@@ -260,6 +293,15 @@ static TRAY_FR: TrayLabels = TrayLabels {
   recent_show_all: "Tout afficher",
   recent_filters: ["Tout", "Captures", "Vidéos", "GIF"],
   recent_days: ["Aujourd’hui", "Hier", "Plus tôt"],
+  history: "Historique",
+  recent_search: "Rechercher des captures",
+  recent_no_results: "Aucune capture ne correspond",
+  recent_delete: "Supprimer",
+  recent_count_one: "1 capture",
+  recent_count: "{n} captures",
+  recent_peek_hint: "← → Parcourir · Entrée Ouvrir · Échap Fermer",
+  size_units: ["Ko", "Mo", "Go"],
+  decimal: ",",
   delay: "Délai de capture",
   delay_choices: ["Désactivé", "3 secondes", "5 secondes", "10 secondes"],
   delay_failed: "Impossible de modifier le délai de capture",
@@ -290,6 +332,15 @@ static TRAY_DE: TrayLabels = TrayLabels {
   recent_show_all: "Alle anzeigen",
   recent_filters: ["Alle", "Screenshots", "Videos", "GIFs"],
   recent_days: ["Heute", "Gestern", "Früher"],
+  history: "Verlauf",
+  recent_search: "Aufnahmen durchsuchen",
+  recent_no_results: "Keine passenden Aufnahmen",
+  recent_delete: "Löschen",
+  recent_count_one: "1 Aufnahme",
+  recent_count: "{n} Aufnahmen",
+  recent_peek_hint: "← → Blättern · Eingabe Öffnen · Esc Schließen",
+  size_units: ["KB", "MB", "GB"],
+  decimal: ",",
   delay: "Aufnahmeverzögerung",
   delay_choices: ["Aus", "3 Sekunden", "5 Sekunden", "10 Sekunden"],
   delay_failed: "Aufnahmeverzögerung konnte nicht geändert werden",
@@ -320,6 +371,15 @@ static TRAY_ES: TrayLabels = TrayLabels {
   recent_show_all: "Mostrar todo",
   recent_filters: ["Todo", "Capturas", "Vídeos", "GIF"],
   recent_days: ["Hoy", "Ayer", "Anteriores"],
+  history: "Historial",
+  recent_search: "Buscar capturas",
+  recent_no_results: "Ninguna captura coincide",
+  recent_delete: "Eliminar",
+  recent_count_one: "1 captura",
+  recent_count: "{n} capturas",
+  recent_peek_hint: "← → Recorrer · Intro Abrir · Esc Cerrar",
+  size_units: ["KB", "MB", "GB"],
+  decimal: ",",
   delay: "Retraso de captura",
   delay_choices: ["Desactivado", "3 segundos", "5 segundos", "10 segundos"],
   delay_failed: "No se pudo cambiar el retraso de captura",
@@ -350,6 +410,15 @@ static TRAY_IT: TrayLabels = TrayLabels {
   recent_show_all: "Mostra tutto",
   recent_filters: ["Tutto", "Screenshot", "Video", "GIF"],
   recent_days: ["Oggi", "Ieri", "Precedenti"],
+  history: "Cronologia",
+  recent_search: "Cerca catture",
+  recent_no_results: "Nessuna cattura corrisponde",
+  recent_delete: "Elimina",
+  recent_count_one: "1 cattura",
+  recent_count: "{n} catture",
+  recent_peek_hint: "← → Scorri · Invio Apri · Esc Chiudi",
+  size_units: ["KB", "MB", "GB"],
+  decimal: ",",
   delay: "Ritardo di cattura",
   delay_choices: ["Disattivato", "3 secondi", "5 secondi", "10 secondi"],
   delay_failed: "Impossibile cambiare il ritardo di cattura",
@@ -633,7 +702,12 @@ mod tests {
     assert_eq!(selection_edit_hint("jp"), selection_edit_hint("en"));
     for lang in ["en", "fr", "de", "es", "it"] {
       let hint = selection_edit_hint(lang);
-      assert!(hint.contains("Alt"), "{lang}: {hint}");
+      let key = if cfg!(target_os = "macos") {
+        "⌥"
+      } else {
+        "Alt"
+      };
+      assert!(hint.contains(key), "{lang}: {hint}");
       // One muted line in the dimensions panel; longer copy would widen or clip it.
       assert!(hint.chars().count() <= 28, "{lang}: {hint}");
     }

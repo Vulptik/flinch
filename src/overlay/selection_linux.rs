@@ -1,5 +1,5 @@
-//! The Linux area-selection overlay: a fullscreen Slint window over the frozen capture that
-//! drives the shared selection controller, the same one the Windows overlay uses, and, for
+//! The Linux and macOS area-selection overlay: a fullscreen Slint window over the frozen capture
+//! that drives the shared selection controller, the same one the Windows overlay uses, and, for
 //! screenshots, the shared screenshot editor (`overlay::screenshot::editor_linux`). Input reaches
 //! the editor first and the selection after it, in the Windows overlay's order. The window only
 //! draws what the controller and editor decide (`crates/settings/ui/selection-overlay.slint`).
@@ -9,8 +9,9 @@
 //!
 //! Each output gets its own fullscreen window showing its part of the frozen frame (`layout`);
 //! all of them share one controller, so a selection can cross outputs. When the outputs cannot be
-//! matched to the frame, one window covers it all, as before. Not ported yet: snapping to windows
-//! (Wayland exposes no window list) and Pin to Screen.
+//! matched to the frame, one window covers it all, as before. Selections snap to windows on macOS,
+//! which lists them (`screenshot::platform::snap_windows`), as on Windows. Not ported yet: snapping
+//! on Linux (Wayland exposes no window list) and, on macOS, Pin to Screen.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -210,6 +211,11 @@ fn open(
   controller.minimum_size = minimum_size;
   controller.hold_on_release = options.hold_on_release;
   controller.edit_hint = edit_hint_for(&options, editor_language.is_some());
+  // Selections snap to the windows on screen, listed as the overlay opens over the frozen frame.
+  #[cfg(target_os = "macos")]
+  {
+    controller.window_snapshot = crate::screenshot::platform::snap_windows();
+  }
   let edit_hint = EditHint::new(controller.edit_hint);
   let windows: Vec<SelectionOverlay> = screens
     .iter()
@@ -368,12 +374,12 @@ fn layout(
 }
 
 /// Makes a shown window fullscreen, on `output` when given, as soon as the window exists (Slint
-/// creates it on its event loop's next turn), before its first frame. It asks winit directly:
-/// Slint's own fullscreen flag follows the compositor's first configure, and compositors that
-/// fullscreen a window only once it maps (Sway) would have Slint withdraw the request.
+/// creates it on its event loop's next turn), before its first frame. On Linux it asks winit
+/// directly: Slint's own fullscreen flag follows the compositor's first configure, and compositors
+/// that fullscreen a window only once it maps (Sway) would have Slint withdraw the request. On
+/// macOS the window covers its display without leaving the current Space (`cover_display`).
 fn make_fullscreen(window: &SelectionOverlay, output: Option<String>) {
   use flinch_settings::slint::winit_030::WinitWindowAccessor;
-  use flinch_settings::slint::winit_030::winit::window::Fullscreen;
 
   let window = window.as_weak();
   let placing = slint::spawn_local(async move {
@@ -387,20 +393,50 @@ fn make_fullscreen(window: &SelectionOverlay, output: Option<String>) {
         return;
       },
     };
-    let monitor = output.as_deref().and_then(|output| {
-      let monitor = winit
-        .available_monitors()
-        .find(|monitor| monitor.name().as_deref() == Some(output));
-      if monitor.is_none() {
-        tracing::warn!(output, "Cannot find the selection overlay's output");
-      }
-      monitor
-    });
-    winit.set_fullscreen(Some(Fullscreen::Borderless(monitor)));
+    #[cfg(target_os = "linux")]
+    {
+      use flinch_settings::slint::winit_030::winit::window::Fullscreen;
+      let monitor = output.as_deref().and_then(|output| {
+        let monitor = winit
+          .available_monitors()
+          .find(|monitor| monitor.name().as_deref() == Some(output));
+        if monitor.is_none() {
+          tracing::warn!(output, "Cannot find the selection overlay's output");
+        }
+        monitor
+      });
+      winit.set_fullscreen(Some(Fullscreen::Borderless(monitor)));
+    }
+    #[cfg(target_os = "macos")]
+    match display_points(output.as_deref()) {
+      Some(display) => {
+        if let Err(error) = crate::app::platform::cover_display(&winit, display) {
+          tracing::warn!(error = %format!("{error:#}"), "Cannot place the selection overlay");
+        }
+      },
+      None => tracing::warn!(?output, "Cannot find the selection overlay's display"),
+    }
   });
   if let Err(error) = placing {
     tracing::warn!(%error, "Cannot make the selection overlay fullscreen");
   }
+}
+
+/// The rectangle in points of the display `output` names (its display ID), or of the main display
+/// for the single window that shows the whole frame.
+#[cfg(target_os = "macos")]
+fn display_points(output: Option<&str>) -> Option<(f64, f64, f64, f64)> {
+  let monitors = crate::monitors::named_monitors().ok()?;
+  let (_, monitor) = monitors.iter().find(|(name, monitor)| match output {
+    Some(output) => name.as_deref() == Some(output),
+    None => monitor.is_primary,
+  })?;
+  Some((
+    f64::from(monitor.logical_x),
+    f64::from(monitor.logical_y),
+    f64::from(monitor.logical_width),
+    f64::from(monitor.logical_height),
+  ))
 }
 
 fn build(frame: &slint::Image, options: SelectionOptions) -> Result<SelectionOverlay> {
@@ -910,7 +946,14 @@ fn pin_pressed(overlay: &Rc<RefCell<Overlay>>, ctrl: bool, alt: bool) {
 }
 
 /// The confirmed selection with the editor's drawings.
-fn picked(overlay: &Overlay, selection: Selection) -> AnnotatedSelection {
+fn picked(overlay: &Overlay, mut selection: Selection) -> AnnotatedSelection {
+  let controller = &overlay.controller;
+  selection.source_app = crate::overlay::core::window_snapshot::source_app_at_selection_center(
+    &controller.window_snapshot,
+    &selection,
+    controller.vd_offset_x,
+    controller.vd_offset_y,
+  );
   AnnotatedSelection {
     selection,
     annotations: overlay
@@ -950,9 +993,9 @@ fn frame_pixels_per_logical(screen: &Screen) -> (f32, f32) {
   )
 }
 
-/// The output showing frame `point`, with its display scale; the whole frame across a gap.
-/// Frame pixels per screen pixel on the output under `point`: above 1 on an output whose scale is
-/// below the desktop's, so the hint pills keep one screen size there, as on Windows.
+/// Frame pixels per logical pixel on the output under `point`: the hint pills are sized in that
+/// output's logical pixels, so they keep one size at any display scale, as Windows sizes them at
+/// the monitor's scaling.
 fn hint_zoom(overlay: &Overlay, point: (i32, i32)) -> f32 {
   overlay
     .screens
@@ -964,19 +1007,12 @@ fn hint_zoom(overlay: &Overlay, point: (i32, i32)) -> f32 {
         && point.1 >= bounds.top
         && point.1 < bounds.bottom
     })
-    .map(|screen| {
-      let (frame_per_logical, _) = frame_pixels_per_logical(screen);
-      let scale = screen.window.window().scale_factor();
-      if scale > 0.0 {
-        frame_per_logical / scale
-      } else {
-        1.0
-      }
-    })
+    .map(|screen| frame_pixels_per_logical(screen).0)
     .filter(|zoom| zoom.is_finite() && *zoom > 0.0)
     .unwrap_or(1.0)
 }
 
+/// The output showing frame `point`, with its display scale; the whole frame across a gap.
 fn monitor_at(overlay: &Overlay, point: (i32, i32)) -> (RECT, f32) {
   monitor_and_scale_in(overlay.monitors.iter().copied(), &overlay.controller, point)
 }
@@ -1612,6 +1648,10 @@ fn finish(overlay: &Rc<RefCell<Overlay>>, result: Result<Option<AnnotatedSelecti
     if let Err(error) = screen.window.hide() {
       tracing::warn!(%error, "Cannot hide the selection overlay");
     }
+  }
+  #[cfg(target_os = "macos")]
+  if !screens.is_empty() {
+    crate::app::platform::return_focus();
   }
   if !screens.is_empty() {
     slint::Timer::single_shot(std::time::Duration::ZERO, move || drop(screens));

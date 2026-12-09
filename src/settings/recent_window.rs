@@ -1,6 +1,7 @@
-//! The Recent Captures window: every listed capture as a tile, newest first, grouped by day. The
-//! window and what it shows stay on the UI owner thread; a worker lists the captures (their files
-//! may sit on a slow drive) and reads their previews, delivering each as it is ready.
+//! The History window: every listed capture as a tile, newest first, grouped by day, filtered by
+//! type and searched by name, with a larger quick look. The window and what it shows stay on the UI
+//! owner thread; workers list the captures (their files may sit on a slow drive), read their
+//! previews and quick look pictures, delivering each as it is ready.
 
 use super::placement;
 use crate::app::context::AppHandle;
@@ -9,7 +10,7 @@ use flinch_settings::slint::{
   self, ComponentHandle, Image, Model, ModelRc, Rgba8Pixel, SharedPixelBuffer, SharedString,
   VecModel,
 };
-use flinch_settings::ui::{RecentCapturesWindow, RecentHeading, RecentTile};
+use flinch_settings::ui::{RecentCapturesWindow, RecentFilter, RecentHeading, RecentTile};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -19,16 +20,33 @@ use std::sync::atomic::{AtomicU64, Ordering};
 /// A capture and its save time, the key its preview is kept under.
 type Key = (PathBuf, i64);
 
+/// What the footer says about a capture besides its name and time, read on the listing worker.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct Meta {
+  bytes: Option<u64>,
+  /// Pixels across and down, for screenshots and GIFs.
+  size: Option<(u32, u32)>,
+}
+
+/// The sidebar's types, in order; `None` is All.
+const FILTERS: [Option<CaptureKind>; 4] = [
+  None,
+  Some(CaptureKind::Screenshot),
+  Some(CaptureKind::Recording),
+  Some(CaptureKind::Gif),
+];
+
 struct View {
   window: RecentCapturesWindow,
   app: AppHandle,
   /// Everything listed, newest first.
   captures: Vec<RecentCapture>,
-  /// The captures the current filter shows, in tile order.
+  /// The captures the current filter and search show, in tile order.
   shown: Vec<RecentCapture>,
-  /// The kind each filter chip shows; `None` is All. Empty when only one kind is listed.
-  filters: Vec<Option<CaptureKind>>,
   filter: Option<CaptureKind>,
+  /// The search text, lowercased; only names that contain it are shown.
+  query: String,
+  meta: HashMap<Key, Meta>,
   previews: HashMap<Key, Image>,
   tiles: Rc<VecModel<RecentTile>>,
   /// Each tile's place, for moving up and down by row.
@@ -38,6 +56,8 @@ struct View {
 thread_local! { static VIEW: RefCell<Option<View>> = const { RefCell::new(None) }; }
 /// Each listing gets a number; a worker's late results for an older one are dropped.
 static GENERATION: AtomicU64 = AtomicU64::new(0);
+/// The same for quick look: a new capture, or closing it, stops the last one's worker.
+static PEEK: AtomicU64 = AtomicU64::new(0);
 
 /// Opens the window, or brings it back with a fresh list when it is already open.
 pub(crate) fn open(app: &AppHandle) -> Result<(), String> {
@@ -90,8 +110,9 @@ fn show(app: &AppHandle) -> Result<(), String> {
       app: app.clone(),
       captures: Vec::new(),
       shown: Vec::new(),
-      filters: Vec::new(),
       filter: None,
+      query: String::new(),
+      meta: HashMap::new(),
       previews: HashMap::new(),
       tiles,
       positions: Vec::new(),
@@ -109,9 +130,13 @@ fn show(app: &AppHandle) -> Result<(), String> {
       window.get_panel_height() + 2.0 * inset,
     )?;
     window.set_selected(-1);
+    window.set_peeking(false);
+    window.set_query("".into());
   }
   window.window().set_minimized(false);
   window.show().map_err(|error| error.to_string())?;
+  #[cfg(target_os = "macos")]
+  crate::app::platform::place_window_buttons(window.as_weak());
   window.invoke_focus_grid();
   list(app);
   Ok(())
@@ -129,6 +154,8 @@ fn create(app: &AppHandle) -> Result<RecentCapturesWindow, String> {
   let acting = app.clone();
   window.on_act(move |index, action| act(&acting, index, action.as_str()));
   window.on_filter_chosen(choose_filter);
+  window.on_search_changed(search);
+  window.on_peek_requested(peek);
   window.on_neighbor(|index, down| {
     VIEW.with(|view| {
       let view = view.borrow();
@@ -150,16 +177,24 @@ fn create(app: &AppHandle) -> Result<RecentCapturesWindow, String> {
 fn set_labels(app: &AppHandle, window: &RecentCapturesWindow) {
   let language = crate::i18n::get_lang(app);
   let labels = crate::i18n::tray(&language);
-  window.set_window_title(labels.recent.into());
+  window.set_window_title(labels.history.into());
   window.set_empty_label(labels.recent_empty.into());
+  window.set_no_results_label(labels.recent_no_results.into());
+  window.set_search_placeholder(labels.recent_search.into());
+  window.set_search_label(labels.recent_search.into());
+  window.set_open_label(labels.recent_open.into());
   window.set_copy_label(labels.recent_copy.into());
   window.set_show_label(labels.recent_show.into());
   window.set_pin_label(labels.pin.into());
   window.set_remove_label(labels.recent_remove.into());
+  window.set_delete_label(labels.recent_delete.into());
   window.set_folder_label(labels.recent_folder.into());
-  let close = crate::i18n::native_settings(&language, "native_settings_close")
-    .unwrap_or_else(|_| "Close".to_owned());
-  window.set_close_label(close.into());
+  window.set_peek_hint(labels.recent_peek_hint.into());
+  let native = |key: &str, fallback: &str| {
+    crate::i18n::native_settings(&language, key).unwrap_or_else(|_| fallback.to_owned())
+  };
+  window.set_close_label(native("native_settings_close", "Close").into());
+  window.set_minimize_label(native("native_settings_minimize", "Minimize").into());
 }
 
 /// Hidden windows keep nothing: previews are read again from disk on the next open.
@@ -167,7 +202,9 @@ fn close() {
   VIEW.with(|view| {
     if let Some(view) = view.borrow_mut().as_mut() {
       GENERATION.fetch_add(1, Ordering::AcqRel);
+      PEEK.fetch_add(1, Ordering::AcqRel);
       view.previews.clear();
+      view.meta.clear();
       view.captures.clear();
       view.shown.clear();
       view.tiles.set_vec(Vec::new());
@@ -189,17 +226,41 @@ fn list(app: &AppHandle) {
       .unwrap_or_default()
   });
   let folder = recent_captures::preview_folder(app);
+  let config = crate::config::Config::current(app);
+  // Previews are cut to the picture's size in physical pixels: the window then draws each one
+  // without scaling it on every frame of a scroll.
+  let target = VIEW.with(|view| {
+    view.borrow().as_ref().map(|view| {
+      let window = &view.window;
+      let scale = window.window().scale_factor();
+      (
+        physical(window.get_picture_width(), scale),
+        physical(window.get_preview_height(), scale),
+      )
+    })
+  });
   let app = app.clone();
   let spawned = std::thread::Builder::new()
     .name("recent-window".into())
     .spawn(move || {
       let captures = recent_captures::list(&app);
+      let meta: HashMap<Key, Meta> = captures
+        .iter()
+        .map(|capture| (key(capture), read_meta(capture)))
+        .collect();
+      let folder_name =
+        recent_captures::captures_folder(&config, captures.first(), Path::is_dir)
+          .file_name()
+          .map(|name| name.to_string_lossy().into_owned())
+          .unwrap_or_default();
       let wanted: Vec<RecentCapture> = captures
         .iter()
         .filter(|capture| !known.contains(&key(capture)))
         .cloned()
         .collect();
-      if let Err(error) = slint::invoke_from_event_loop(move || listed(generation, captures)) {
+      if let Err(error) = slint::invoke_from_event_loop(move || {
+        listed(generation, captures, meta, &folder_name);
+      }) {
         tracing::warn!(%error, "Cannot deliver the recent captures");
         return;
       }
@@ -208,7 +269,10 @@ fn list(app: &AppHandle) {
           return;
         }
         let pixels = match read_preview(folder.as_deref(), &capture) {
-          Ok(pixels) => pixels,
+          Ok(pixels) => match target {
+            Some((width, height)) => buffer(cover(&pixels, width, height)),
+            None => buffer(pixels),
+          },
           Err(error) => {
             tracing::debug!(%error, path = %capture.path.display(), "No preview for a recent capture");
             continue;
@@ -230,16 +294,28 @@ fn key(capture: &RecentCapture) -> Key {
   (capture.path.clone(), capture.saved_at)
 }
 
+/// The file's size, and its pixel size for pictures, from the header only.
+fn read_meta(capture: &RecentCapture) -> Meta {
+  Meta {
+    bytes: std::fs::metadata(&capture.path)
+      .ok()
+      .map(|metadata| metadata.len()),
+    size: (capture.kind != CaptureKind::Recording)
+      .then(|| image::image_dimensions(&capture.path).ok())
+      .flatten(),
+  }
+}
+
 /// The saved preview, or one made now from the file (the Windows Shell's thumbnail, or the decoded
 /// image on Linux) and saved for next time.
 fn read_preview(
   folder: Option<&Path>,
   capture: &RecentCapture,
-) -> Result<SharedPixelBuffer<Rgba8Pixel>, String> {
+) -> Result<image::RgbaImage, String> {
   let cached = folder.map(|folder| previews::file(folder, capture));
   if let Some(cached) = cached.as_deref().filter(|cached| cached.is_file()) {
     match image::open(cached) {
-      Ok(image) => return Ok(buffer(image.into_rgba8())),
+      Ok(image) => return Ok(image.into_rgba8()),
       Err(error) => tracing::debug!(%error, "Unreadable preview; making a new one"),
     }
   }
@@ -256,16 +332,51 @@ fn read_preview(
   {
     tracing::debug!(%error, "Cannot save a recent capture preview");
   }
-  let image = image::RgbaImage::from_raw(source.width, source.height, source.rgba.to_vec())
-    .ok_or("Thumbnail pixels do not form an image")?;
-  Ok(buffer(image))
+  image::RgbaImage::from_raw(source.width, source.height, source.rgba.to_vec())
+    .ok_or_else(|| "Thumbnail pixels do not form an image".to_owned())
+}
+
+fn physical(logical: f32, scale: f32) -> u32 {
+  (logical * scale).ceil().max(1.0) as u32
+}
+
+/// The picture scaled to fill `width` × `height` and cut to it around its centre, as the tile's
+/// `image-fit: cover` would show it.
+fn cover(picture: &image::RgbaImage, width: u32, height: u32) -> image::RgbaImage {
+  let (source_width, source_height) = picture.dimensions();
+  if source_width == 0 || source_height == 0 {
+    return picture.clone();
+  }
+  let scale =
+    (f64::from(width) / f64::from(source_width)).max(f64::from(height) / f64::from(source_height));
+  let scaled_width = ((f64::from(source_width) * scale).ceil() as u32).max(width);
+  let scaled_height = ((f64::from(source_height) * scale).ceil() as u32).max(height);
+  let scaled = image::imageops::resize(
+    picture,
+    scaled_width,
+    scaled_height,
+    image::imageops::FilterType::Triangle,
+  );
+  image::imageops::crop_imm(
+    &scaled,
+    (scaled_width - width) / 2,
+    (scaled_height - height) / 2,
+    width,
+    height,
+  )
+  .to_image()
 }
 
 fn buffer(image: image::RgbaImage) -> SharedPixelBuffer<Rgba8Pixel> {
   SharedPixelBuffer::clone_from_slice(image.as_raw(), image.width(), image.height())
 }
 
-fn listed(generation: u64, captures: Vec<RecentCapture>) {
+fn listed(
+  generation: u64,
+  captures: Vec<RecentCapture>,
+  meta: HashMap<Key, Meta>,
+  folder_name: &str,
+) {
   if GENERATION.load(Ordering::Acquire) != generation {
     return;
   }
@@ -277,33 +388,26 @@ fn listed(generation: u64, captures: Vec<RecentCapture>) {
     let listed: HashSet<Key> = captures.iter().map(key).collect();
     view.previews.retain(|key, _| listed.contains(key));
     view.captures = captures;
-    let kinds: Vec<CaptureKind> = [
-      CaptureKind::Screenshot,
-      CaptureKind::Recording,
-      CaptureKind::Gif,
-    ]
-    .into_iter()
-    .filter(|kind| view.captures.iter().any(|capture| capture.kind == *kind))
-    .collect();
-    view.filters = if kinds.len() > 1 {
-      std::iter::once(None)
-        .chain(kinds.into_iter().map(Some))
-        .collect()
-    } else {
-      Vec::new()
-    };
-    if !view.filters.contains(&view.filter) {
-      view.filter = None;
-    }
+    view.meta = meta;
+    view.window.set_folder_name(folder_name.into());
     let labels = crate::i18n::tray(&crate::i18n::get_lang(&view.app));
-    let chips: Vec<SharedString> = view
-      .filters
+    let filters: Vec<RecentFilter> = FILTERS
       .iter()
-      .map(|filter| filter_label(labels, *filter).into())
+      .map(|filter| RecentFilter {
+        label: filter_label(labels, *filter).into(),
+        count: view
+          .captures
+          .iter()
+          .filter(|capture| filter.is_none_or(|kind| capture.kind == kind))
+          .count()
+          .to_string()
+          .into(),
+      })
       .collect();
-    view.window.set_filters(ModelRc::new(VecModel::from(chips)));
-    let chosen = view
-      .filters
+    view
+      .window
+      .set_filters(ModelRc::new(VecModel::from(filters)));
+    let chosen = FILTERS
       .iter()
       .position(|filter| *filter == view.filter)
       .unwrap_or(0);
@@ -321,12 +425,21 @@ fn filter_label(labels: &crate::i18n::TrayLabels, filter: Option<CaptureKind>) -
   }
 }
 
+fn search(query: SharedString) {
+  VIEW.with(|view| {
+    if let Some(view) = view.borrow_mut().as_mut() {
+      view.query = query.trim().to_lowercase();
+      fill(view);
+    }
+  });
+}
+
 fn choose_filter(index: i32) {
   VIEW.with(|view| {
     if let Some(view) = view.borrow_mut().as_mut() {
       view.filter = usize::try_from(index)
         .ok()
-        .and_then(|index| view.filters.get(index).copied())
+        .and_then(|index| FILTERS.get(index).copied())
         .flatten();
       fill(view);
     }
@@ -336,10 +449,12 @@ fn choose_filter(index: i32) {
 /// Rebuilds the tiles and headings for the current filter.
 fn fill(view: &mut View) {
   let filter = view.filter;
+  let query = view.query.as_str();
   view.shown = view
     .captures
     .iter()
     .filter(|capture| filter.is_none_or(|kind| capture.kind == kind))
+    .filter(|capture| query.is_empty() || file_name(capture).to_lowercase().contains(query))
     .cloned()
     .collect();
   let today = chrono::Local::now().date_naive();
@@ -379,15 +494,10 @@ fn fill(view: &mut View) {
     .zip(&days)
     .map(|((capture, (x, y)), day)| {
       let preview = view.previews.get(&key(capture)).cloned();
+      let meta = view.meta.get(&key(capture)).copied().unwrap_or_default();
       RecentTile {
-        name: fit(
-          &capture
-            .path
-            .file_name()
-            .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_default(),
-        )
-        .into(),
+        name: fit(&file_name(capture)).into(),
+        details: details(labels, capture, meta).into(),
         // Today and Yesterday say the day in their heading; Earlier tiles need the date.
         time: if *day == Day::Earlier {
           recent_captures::saved_label(capture.saved_at)
@@ -411,6 +521,54 @@ fn fill(view: &mut View) {
   if window.get_selected() > last {
     window.set_selected(last);
   }
+  window.set_count_label(
+    if view.shown.len() == 1 {
+      labels.recent_count_one.to_owned()
+    } else {
+      labels
+        .recent_count
+        .replace("{n}", &view.shown.len().to_string())
+    }
+    .into(),
+  );
+}
+
+fn file_name(capture: &RecentCapture) -> String {
+  capture
+    .path
+    .file_name()
+    .map(|name| name.to_string_lossy().into_owned())
+    .unwrap_or_default()
+}
+
+/// The footer's line: the full name, pixel size, file size and when it was saved.
+fn details(labels: &crate::i18n::TrayLabels, capture: &RecentCapture, meta: Meta) -> String {
+  let mut parts = vec![file_name(capture)];
+  if let Some((width, height)) = meta.size {
+    parts.push(format!("{width}×{height}"));
+  }
+  if let Some(bytes) = meta.bytes {
+    parts.push(file_size(labels, bytes));
+  }
+  let saved = recent_captures::saved_label(capture.saved_at);
+  if !saved.is_empty() {
+    parts.push(saved);
+  }
+  parts.join(" · ")
+}
+
+/// Kilobytes as a whole number, larger sizes with one decimal, in the language's units.
+fn file_size(labels: &crate::i18n::TrayLabels, bytes: u64) -> String {
+  const KB: f64 = 1024.0;
+  let bytes = bytes as f64;
+  let (value, unit) = if bytes < KB * KB {
+    return format!("{} {}", (bytes / KB).ceil().max(1.0), labels.size_units[0]);
+  } else if bytes < KB * KB * KB {
+    (bytes / (KB * KB), labels.size_units[1])
+  } else {
+    (bytes / (KB * KB * KB), labels.size_units[2])
+  };
+  format!("{value:.1} {unit}").replace('.', labels.decimal)
 }
 
 fn kind_name(kind: CaptureKind) -> &'static str {
@@ -465,6 +623,7 @@ fn act(app: &AppHandle, index: i32, action: &str) {
     "copy" => Action::Copy,
     "show" => Action::Show,
     "pin" if capture.kind == CaptureKind::Screenshot => Action::Pin,
+    "delete" => Action::Delete,
     "remove" => {
       let app = app.clone();
       crate::app::runtime::spawn_blocking(move || {
@@ -476,6 +635,106 @@ fn act(app: &AppHandle, index: i32, action: &str) {
     _ => return,
   };
   crate::app::runtime::spawn(recent_captures::act(app.clone(), capture, action));
+}
+
+/// The largest quick look picture kept for a screenshot; the window shows it scaled to fit.
+const PEEK_SIDE: u32 = 2560;
+/// The Shell thumbnail asked for a recording's quick look.
+const PEEK_THUMBNAIL: u32 = 1024;
+
+/// Quick look asks for a tile's picture; -1 means it closed. A worker reads it (a GIF plays,
+/// frame by frame, until quick look moves on) and the tile's own preview stands in meanwhile.
+fn peek(index: i32) {
+  let generation = PEEK.fetch_add(1, Ordering::AcqRel) + 1;
+  let capture = VIEW.with(|view| {
+    let view = view.borrow();
+    let view = view.as_ref()?;
+    view.window.set_peek_has_image(false);
+    let index = usize::try_from(index).ok()?;
+    view.shown.get(index).cloned()
+  });
+  let Some(capture) = capture else {
+    return;
+  };
+  let spawned = std::thread::Builder::new()
+    .name("recent-peek".into())
+    .spawn(move || {
+      let result = match capture.kind {
+        CaptureKind::Screenshot => image::open(&capture.path)
+          .map_err(|error| error.to_string())
+          .map(|picture| deliver_peek(generation, still(picture))),
+        CaptureKind::Gif => play_gif(generation, &capture.path),
+        CaptureKind::Recording => crate::thumbnails::extract_now(&capture.path, PEEK_THUMBNAIL)
+          .map(|mut pixels| {
+            crate::thumbnails::unpremultiply(&mut pixels.rgba);
+            match image::RgbaImage::from_raw(pixels.width, pixels.height, pixels.rgba) {
+              Some(picture) => deliver_peek(generation, buffer(picture)),
+              None => tracing::debug!("Thumbnail pixels do not form an image"),
+            }
+          }),
+      };
+      if let Err(error) = result {
+        tracing::debug!(%error, path = %capture.path.display(), "No quick look picture");
+      }
+    });
+  if let Err(error) = spawned {
+    tracing::error!(%error, "Cannot start the quick look worker");
+  }
+}
+
+/// A screenshot no larger than quick look needs.
+fn still(picture: image::DynamicImage) -> SharedPixelBuffer<Rgba8Pixel> {
+  let picture = if picture.width() > PEEK_SIDE || picture.height() > PEEK_SIDE {
+    picture.thumbnail(PEEK_SIDE, PEEK_SIDE)
+  } else {
+    picture
+  };
+  buffer(picture.into_rgba8())
+}
+
+/// Shows the GIF's frames at their own pace, from the start again after the last, until quick
+/// look moves on. A GIF with one frame is shown once.
+fn play_gif(generation: u64, path: &Path) -> Result<(), String> {
+  use image::AnimationDecoder;
+  loop {
+    let file = std::fs::File::open(path).map_err(|error| error.to_string())?;
+    let decoder = image::codecs::gif::GifDecoder::new(std::io::BufReader::new(file))
+      .map_err(|error| error.to_string())?;
+    let mut shown = 0usize;
+    for frame in decoder.into_frames() {
+      if PEEK.load(Ordering::Acquire) != generation {
+        return Ok(());
+      }
+      let frame = frame.map_err(|error| error.to_string())?;
+      let (numerator, denominator) = frame.delay().numer_denom_ms();
+      let delay = u64::from(numerator) / u64::from(denominator.max(1));
+      deliver_peek(generation, buffer(frame.into_buffer()));
+      shown += 1;
+      // Browsers play a GIF's 0 and 10 ms frames at 100 ms; so does quick look.
+      let delay = if delay <= 10 { 100 } else { delay };
+      std::thread::sleep(std::time::Duration::from_millis(delay));
+    }
+    if shown <= 1 {
+      return Ok(());
+    }
+  }
+}
+
+fn deliver_peek(generation: u64, pixels: SharedPixelBuffer<Rgba8Pixel>) {
+  let delivered = slint::invoke_from_event_loop(move || {
+    if PEEK.load(Ordering::Acquire) != generation {
+      return;
+    }
+    VIEW.with(|view| {
+      if let Some(view) = view.borrow().as_ref() {
+        view.window.set_peek_image(Image::from_rgba8(pixels));
+        view.window.set_peek_has_image(true);
+      }
+    });
+  });
+  if let Err(error) = delivered {
+    tracing::debug!(%error, "Cannot deliver a quick look picture");
+  }
 }
 
 /// Which day heading a capture goes under.
@@ -646,6 +905,51 @@ mod tests {
     assert_eq!(vertical_neighbor(&tiles, 0, false), 0, "nothing above");
     assert_eq!(vertical_neighbor(&tiles, 6, true), 6, "nothing below");
     assert_eq!(vertical_neighbor(&tiles, 9, true), 9);
+  }
+
+  #[test]
+  fn previews_are_cut_to_the_picture_like_cover() {
+    // A wide picture fills the height and loses its sides; a tall one fills the width.
+    let wide = image::RgbaImage::from_fn(400, 100, |x, _| image::Rgba([(x / 2) as u8, 0, 0, 255]));
+    let cut = cover(&wide, 134, 82);
+    assert_eq!(cut.dimensions(), (134, 82));
+    let tall = image::RgbaImage::new(50, 300);
+    assert_eq!(cover(&tall, 134, 82).dimensions(), (134, 82));
+    // Already the right size: unchanged size, nothing lost.
+    assert_eq!(cover(&cut, 134, 82).dimensions(), (134, 82));
+    assert_eq!(physical(134.0, 1.5), 201);
+  }
+
+  #[test]
+  fn file_sizes_read_in_the_language_s_units() {
+    let english = crate::i18n::tray("en");
+    let french = crate::i18n::tray("fr");
+    assert_eq!(file_size(english, 500), "1 KB", "never 0 KB");
+    assert_eq!(file_size(english, 412 * 1024), "412 KB");
+    assert_eq!(file_size(english, 1536 * 1024), "1.5 MB");
+    assert_eq!(file_size(french, 1536 * 1024), "1,5 Mo");
+    assert_eq!(file_size(english, 3 * 1024 * 1024 * 1024), "3.0 GB");
+  }
+
+  #[test]
+  fn the_footer_line_leaves_out_what_is_unknown() {
+    let english = crate::i18n::tray("en");
+    let capture = RecentCapture {
+      path: PathBuf::from("shots").join("shot.png"),
+      kind: CaptureKind::Screenshot,
+      saved_at: 0,
+    };
+    let full = details(
+      english,
+      &capture,
+      Meta {
+        bytes: Some(2048),
+        size: Some((1920, 1080)),
+      },
+    );
+    assert!(full.starts_with("shot.png · 1920×1080 · 2 KB"), "{full}");
+    let bare = details(english, &capture, Meta::default());
+    assert!(!bare.contains("×") && !bare.contains("KB"), "{bare}");
   }
 
   #[test]

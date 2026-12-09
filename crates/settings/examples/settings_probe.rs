@@ -13,7 +13,7 @@ use flinch_settings::{
   ui::{self, Presentation, SettingsWindow},
   windows,
 };
-use slint::ComponentHandle;
+use slint::{ComponentHandle, Model};
 
 fn probe_polish(
   window: &SettingsWindow,
@@ -51,20 +51,43 @@ fn probe_polish(
             .global::<ui::SettingsState>()
             .set_filename_customization_expanded(false),
           3 => {
-            let catalog = Catalog::load("en")?;
-            let entry = catalog
-              .search("filename")?
-              .into_iter()
-              .find(|entry| entry.id == "files-filename-template")
-              .ok_or("Filename search entry missing")?;
-            window.invoke_search_select(ui::SearchResult {
-              label: entry.label.into(),
-              section: "Files".into(),
-              page: 5,
-              target: entry.id.into(),
-            });
+            // Ctrl+F opens the palette and Esc closes it, even before its field has focus.
+            control_key(&window, "f");
+            if !window.get_search_expanded() {
+              return Err("Ctrl+F did not open the search palette".into());
+            }
+            press(&window, slint::platform::Key::Escape.into());
+            if window.get_search_expanded() {
+              return Err("Esc did not close the search palette".into());
+            }
+            control_key(&window, "f");
           },
           4 => {
+            if !window.get_search_expanded() {
+              return Err("Ctrl+F did not reopen the search palette".into());
+            }
+            for letter in "filename".chars() {
+              press(&window, letter.to_string().into());
+            }
+            if window.get_query() != "filename" {
+              return Err("The search palette's field did not take focus".into());
+            }
+          },
+          5 => {
+            let results = window.get_search_results();
+            let index = results
+              .iter()
+              .position(|result| result.target == "files-filename-template")
+              .ok_or("Filename search entry missing")?;
+            for _ in 0..index {
+              press(&window, slint::platform::Key::DownArrow.into());
+            }
+            press(&window, "\n".into());
+            if window.get_search_expanded() || window.get_page() != 5 {
+              return Err("Enter did not open the chosen search result".into());
+            }
+          },
+          6 => {
             if !window
               .global::<ui::SettingsState>()
               .get_filename_customization_expanded()
@@ -83,7 +106,7 @@ fn probe_polish(
               return Err("Search did not focus the filename input".into());
             }
           },
-          5 => {
+          7 => {
             let catalog = Catalog::load("en")?;
             let entry = catalog
               .search("subfolder")?
@@ -97,7 +120,7 @@ fn probe_polish(
               target: entry.id.into(),
             });
           },
-          6 => {
+          8 => {
             if window.get_content_scroll_y() >= 0.0 {
               return Err("Search did not scroll the lower field into view".into());
             }
@@ -135,11 +158,11 @@ fn probe_polish(
               return Err("Scrollbar drag did not move the page".into());
             }
           },
-          7 => {
+          9 => {
             window.global::<ui::Interaction>().set_motion_enabled(false);
             window.set_page(4);
           },
-          8 => {
+          10 => {
             window.hide()?;
             slint::quit_event_loop()?;
             return Ok(());
@@ -172,8 +195,33 @@ fn probe_polish(
   if let Some(error) = failure.borrow_mut().take() {
     return Err(error.into());
   }
-  println!("Settings polish: expansion, search reveal/focus and reduced-motion navigation passed.");
+  println!(
+    "Settings polish: expansion, search palette keys, reveal/focus and reduced-motion navigation passed."
+  );
   Ok(())
+}
+
+/// Presses and releases one key.
+fn press(window: &SettingsWindow, text: slint::SharedString) {
+  use slint::platform::WindowEvent;
+  window
+    .window()
+    .dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+  window
+    .window()
+    .dispatch_event(WindowEvent::KeyReleased { text });
+}
+
+/// Presses one key with Ctrl held.
+fn control_key(window: &SettingsWindow, text: &str) {
+  use slint::platform::{Key, WindowEvent};
+  window.window().dispatch_event(WindowEvent::KeyPressed {
+    text: Key::Control.into(),
+  });
+  press(window, text.into());
+  window.window().dispatch_event(WindowEvent::KeyReleased {
+    text: Key::Control.into(),
+  });
 }
 
 fn probe_confirmation(
@@ -242,7 +290,8 @@ fn probe_confirmation(
         27 => {
           if !reset && *actions.borrow() != ["discard", "cancel-close"] || reset && actions.borrow().len() != 1 { return Err(format!("Escape exit failed: {:?}", actions.borrow()).into()); }
         },
-        36 => { flinch_settings::interaction_check::click(window.window(), 514.0, 259.0); },
+        // The dialog's close cross: 420x154, centred in the window, the cross 16 px in from its corner.
+        36 => { flinch_settings::interaction_check::click(window.window(), window.get_initial_width() / 2.0 + 194.0, window.get_initial_height() / 2.0 - 61.0); },
         42 => {
           if !reset && *actions.borrow() != ["discard", "cancel-close", "cancel-close"] || reset && actions.borrow().len() != 1 { return Err(format!("Close cross failed: {:?}", actions.borrow()).into()); }
         },
@@ -464,6 +513,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
       Duration::from_millis(80),
       move || {
         let result = (|| -> Result<(), Box<dyn std::error::Error>> {
+          // The timer can fire once more before the stopped event loop returns.
+          if preview_finished.get() {
+            return Ok(());
+          }
           let window = weak.upgrade().ok_or("Settings preview window closed")?;
           let current = counter.get();
           if current >= 40 {
@@ -475,11 +528,14 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             window
               .global::<ui::SettingsState>()
               .set_graphics_adapters(slint::ModelRc::new(slint::VecModel::from(vec![
-                ui::GraphicsAdapter {
-                  name: "Example Graphics Adapter".into(),
-                  driver: "1.0.0.0".into(),
-                },
-              ])));
+              // A name long enough to wrap checks that the row below makes room for it.
+              ui::GraphicsAdapter {
+                name:
+                  "Example Graphics Adapter With A Long Product Name [Series 9070/9070 XT/9070 GRE]"
+                    .into(),
+                driver: "1.0.0.0".into(),
+              },
+            ])));
           }
           let buffer = window.window().take_snapshot()?;
           let path = directory.join(format!("{locale}-{}.png", section.id()));

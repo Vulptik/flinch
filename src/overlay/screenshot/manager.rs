@@ -45,18 +45,14 @@ impl SelectionOverlayAdapter for ScreenshotSelectionAdapter {
   }
 
   fn finalize_result(state: &SelectionOverlayWindowState<Self>, result: &mut Self::Result) {
-    let result = &mut result.selection;
-    let center_x = result.x as i32 + result.width as i32 / 2;
-    let center_y = result.y as i32 + result.height as i32 / 2;
-    result.source_app =
-      crate::overlay::core::window_detection::detect_window_in_snapshot_at_overlay_point(
-        &state.shared.controller.window_snapshot,
-        center_x,
-        center_y,
-        state.shared.controller.vd_offset_x,
-        state.shared.controller.vd_offset_y,
-      )
-      .and_then(|w| w.source_app);
+    let controller = &state.shared.controller;
+    result.selection.source_app =
+      crate::overlay::core::window_snapshot::source_app_at_selection_center(
+        &controller.window_snapshot,
+        &result.selection,
+        controller.vd_offset_x,
+        controller.vd_offset_y,
+      );
   }
 }
 

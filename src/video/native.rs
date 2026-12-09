@@ -174,9 +174,10 @@ pub fn gif_options() -> GifOptions {
   }
 }
 
+/// The platform's native GIF encoder: Media Foundation decoding on Windows, rusty_h264 on Linux
+/// and macOS.
 #[cfg(not(windows))]
-pub use flinch_video_engine::linux::gif as gif_engine;
-/// The platform's native GIF encoder: Media Foundation decoding on Windows, rusty_h264 on Linux.
+pub use flinch_video_engine::software::gif as gif_engine;
 #[cfg(windows)]
 pub use flinch_video_engine::windows::gif as gif_engine;
 
@@ -321,7 +322,13 @@ mod tests {
     let spec = map(&gif, &area(0, 0, 640, 360)).expect("GIF intermediate");
     let qp = crate::video::config::GIF_INTERMEDIATE_QP;
     assert_eq!(spec.quality, Quality::Cqp { i: qp, p: qp });
-    assert_eq!(spec.encoder, EncoderKind::Software);
+    // macOS encodes it on the media engine, the encoder there that takes QP bounds.
+    let encoder = if cfg!(target_os = "macos") {
+      EncoderKind::Auto
+    } else {
+      EncoderKind::Software
+    };
+    assert_eq!(spec.encoder, encoder);
   }
 
   #[test]

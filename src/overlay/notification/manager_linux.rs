@@ -2,13 +2,12 @@
 //! Wayland lets no app place its own card in a screen corner, so the shell draws them and picks
 //! their place. One task on the worker runtime owns the session connection: it shows requests in
 //! order, opens the file's folder when a notification is clicked, and keeps a processing notice
-//! current until its work completes. Quiet tests collect requests through an isolated manager, as
-//! on Windows.
+//! current until its work completes (`deliver`, which `super::queue` runs).
 
 use std::{
   collections::{HashMap, VecDeque},
   path::PathBuf,
-  sync::{Arc, Mutex, OnceLock, atomic::AtomicBool},
+  sync::{Arc, OnceLock, atomic::AtomicBool},
   time::Duration,
 };
 
@@ -18,7 +17,6 @@ use zbus::{Structure, Variant};
 
 use super::types::{ClickAction, NotificationRequest, ProcessingFeedback, ThumbnailImage};
 
-const CAPACITY: usize = 16;
 /// Clicks are remembered for this many recent notifications; older ones are long gone.
 const CLICK_MEMORY: usize = 32;
 /// How often a processing notice's stage and elapsed time are refreshed.
@@ -67,101 +65,6 @@ fn ignores_timeout(server: &str) -> bool {
     .any(|ignored| server.eq_ignore_ascii_case(ignored))
 }
 
-pub struct NotificationManager {
-  #[cfg(test)]
-  test_requests: Option<Mutex<Vec<NotificationRequest>>>,
-  sender: Mutex<Option<mpsc::Sender<NotificationRequest>>>,
-}
-
-impl Default for NotificationManager {
-  fn default() -> Self {
-    Self::new()
-  }
-}
-
-impl NotificationManager {
-  #[cfg(test)]
-  pub(crate) fn isolated() -> Self {
-    Self {
-      test_requests: Some(Mutex::new(Vec::new())),
-      sender: Mutex::new(None),
-    }
-  }
-
-  #[cfg(test)]
-  pub(crate) fn take_test_requests(&self) -> Vec<NotificationRequest> {
-    self
-      .test_requests
-      .as_ref()
-      .expect("isolated notification delivery")
-      .lock()
-      .expect("notification fixture")
-      .drain(..)
-      .collect()
-  }
-
-  /// Created without a connection; the first notification starts the delivery task.
-  pub fn new() -> Self {
-    Self {
-      #[cfg(test)]
-      test_requests: None,
-      sender: Mutex::new(None),
-    }
-  }
-
-  /// Fire-and-forget: queues the request for the delivery task, which shows it if the current
-  /// settings allow.
-  pub fn notify(
-    &self,
-    request: NotificationRequest,
-    _app: Option<&crate::app::context::AppHandle>,
-  ) {
-    #[cfg(test)]
-    if let Some(requests) = &self.test_requests {
-      requests
-        .lock()
-        .expect("isolated notification sink")
-        .push(request);
-      return;
-    }
-    let mut sender = self
-      .sender
-      .lock()
-      .unwrap_or_else(|error| error.into_inner());
-    let request = match sender.as_ref() {
-      Some(queue) => match queue.try_send(request) {
-        Ok(()) => return,
-        Err(mpsc::error::TrySendError::Full(request)) => {
-          tracing::warn!(
-            title = %request.title,
-            critical = request.critical,
-            "Notification queue full; notification dropped"
-          );
-          return;
-        },
-        // The delivery task ended: start a new one.
-        Err(mpsc::error::TrySendError::Closed(request)) => request,
-      },
-      None => request,
-    };
-    let (next, requests) = mpsc::channel(CAPACITY);
-    if let Err(error) = next.try_send(request) {
-      tracing::error!(%error, "New notification queue refused its first request");
-    }
-    crate::app::runtime::spawn(deliver(requests));
-    *sender = Some(next);
-  }
-
-  /// Ends the delivery task once it has shown what is already queued.
-  pub fn shutdown(&self) {
-    self
-      .sender
-      .lock()
-      .unwrap_or_else(|error| error.into_inner())
-      .take();
-  }
-}
-
 /// Shows a plain notification with no settings check, for the startup moments before the
 /// manager exists.
 pub(crate) async fn show_text(title: &str, body: &str) -> anyhow::Result<()> {
@@ -172,7 +75,7 @@ pub(crate) async fn show_text(title: &str, body: &str) -> anyhow::Result<()> {
     .map(|_| ())
 }
 
-async fn deliver(mut requests: mpsc::Receiver<NotificationRequest>) {
+pub(super) async fn deliver(mut requests: mpsc::Receiver<NotificationRequest>) {
   let mut desktop = match Desktop::connect().await {
     Ok(desktop) => desktop,
     Err(error) => {
@@ -313,20 +216,9 @@ impl Desktop {
   }
 
   async fn show(&mut self, request: NotificationRequest) {
-    // Read each time, as on Windows, so settings changes apply to the next notification.
-    let config = match tokio::task::spawn_blocking(crate::config::Config::load).await {
-      Ok(config) => config,
-      Err(error) => {
-        tracing::error!(%error, "Notification settings could not be read");
-        return;
-      },
-    };
-    if !request.should_display(config.notifications_enabled) {
+    let Some(config) = super::queue::admit(&request).await else {
       return;
-    }
-    if config.notification_sound && request.play_sound {
-      super::sound::play();
-    }
+    };
     let click = request
       .click_action
       .as_ref()

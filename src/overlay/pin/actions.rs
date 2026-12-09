@@ -1,5 +1,5 @@
-//! What a pin holds and the menu commands that act on its screenshot, shared by the Windows and
-//! Linux pin windows.
+//! What a pin holds and the menu commands that act on its screenshot, shared by the Windows, Linux
+//! and macOS pin windows.
 
 use std::sync::Arc;
 
@@ -15,8 +15,8 @@ pub(crate) struct PinImage {
   pub(crate) height: u32,
 }
 
-/// Where a Windows pin opens; Wayland lets the desktop place every window.
-#[cfg(windows)]
+/// Where a Windows or macOS pin opens; Wayland lets the desktop place every window.
+#[cfg(any(windows, target_os = "macos"))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Placement {
   /// The image's top-left in virtual-screen pixels, where it was selected.

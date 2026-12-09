@@ -15,7 +15,7 @@ const SOURCE: &str = "icons/source";
 const LOGO_ONLY: &str = "crates/settings/ui/assets/logo.svg";
 const PROVENANCE: &str = "resources/branding-provenance.json";
 
-fn raster(svg: &[u8], width: u32, height: u32) -> Result<RgbaImage> {
+pub(crate) fn raster(svg: &[u8], width: u32, height: u32) -> Result<RgbaImage> {
   let mut options = usvg::Options::default();
   options.fontdb_mut().load_system_fonts();
   let tree = usvg::Tree::from_data(svg, &options)?;

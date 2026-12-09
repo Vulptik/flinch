@@ -24,7 +24,11 @@ fn main() {
         .skip(2)
         .map(|argument| argument.to_string_lossy().into_owned())
         .collect();
-      if let Err(error) = flinch_video_engine::linux::worker(&arguments) {
+      #[cfg(target_os = "linux")]
+      let worked = flinch_video_engine::linux::worker(&arguments);
+      #[cfg(target_os = "macos")]
+      let worked = flinch_video_engine::macos::worker(&arguments);
+      if let Err(error) = worked {
         eprintln!("Flinch video worker failed: {error}");
         std::process::exit(1);
       }

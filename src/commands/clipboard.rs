@@ -94,7 +94,7 @@ pub(crate) async fn copy_text_to_clipboard_with_retry(
 ) -> Result<(), String> {
   let app_clone = app.clone();
   tokio::task::spawn_blocking(move || {
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "linux")]
     if wl_copy_fallback(&app_clone) {
       return wl_copy("text/plain;charset=utf-8", text.as_bytes());
     }
@@ -173,12 +173,16 @@ pub(crate) async fn copy_rgba_and_file_to_clipboard_with_retry(
   let app_clone = app.clone();
 
   tokio::task::spawn_blocking(move || {
-    // Without arboard the saved file is the image: no encoding, and its own format.
-    #[cfg(not(target_os = "windows"))]
+    // Without arboard a saved PNG is copied as it is, with no encoding. Other formats are
+    // encoded as a PNG: most apps paste only `image/png`, so a JPG or WebP would paste nothing.
+    #[cfg(target_os = "linux")]
     if wl_copy_fallback(&app_clone) {
+      if !is_png(&file_path) {
+        return wl_copy("image/png", &encode_clipboard_png(&rgba, width, height)?);
+      }
       let bytes = std::fs::read(&file_path)
         .map_err(|error| format!("Cannot read {}: {error}", file_path.display()))?;
-      return wl_copy(image_mime(&file_path), &bytes);
+      return wl_copy("image/png", &bytes);
     }
     let clipboard_state = app_clone
       .try_state::<ClipboardState>()
@@ -415,6 +419,7 @@ pub(crate) async fn copy_file_to_clipboard_with_retry(
 ) -> Result<(), String> {
   let app_clone = app.clone();
   tokio::task::spawn_blocking(move || {
+    #[cfg(target_os = "linux")]
     if wl_copy_fallback(&app_clone) {
       let uri = crate::app::platform::file_uri(&file_path).map_err(|error| error.to_string())?;
       return wl_copy("text/uri-list", format!("{uri}\r\n").as_bytes());
@@ -501,20 +506,12 @@ fn copy_rgba(app: &AppHandle, width: u32, height: u32, rgba: &[u8]) -> Result<()
   Ok(())
 }
 
-/// Through arboard, or as a PNG through `wl-copy` when arboard found no clipboard.
+/// Through arboard, or on Linux as a PNG through `wl-copy` when arboard found no clipboard.
 #[cfg(not(target_os = "windows"))]
 fn copy_rgba(app: &AppHandle, width: u32, height: u32, rgba: &[u8]) -> Result<(), String> {
+  #[cfg(target_os = "linux")]
   if wl_copy_fallback(app) {
-    let mut png = Vec::new();
-    image::ImageEncoder::write_image(
-      image::codecs::png::PngEncoder::new(&mut png),
-      rgba,
-      width,
-      height,
-      image::ExtendedColorType::Rgba8,
-    )
-    .map_err(|error| format!("Cannot encode the image for the clipboard: {error}"))?;
-    return wl_copy("image/png", &png);
+    return wl_copy("image/png", &encode_clipboard_png(rgba, width, height)?);
   }
   let clipboard_state = app
     .try_state::<ClipboardState>()
@@ -614,7 +611,7 @@ fn alloc_hdrop_handle(file_path: &Path) -> Result<HGLOBAL, String> {
 mod quiet_tests;
 
 /// Whether this copy goes through `wl-copy`: arboard found no clipboard when the app started.
-#[cfg(not(target_os = "windows"))]
+#[cfg(target_os = "linux")]
 pub(crate) fn wl_copy_fallback(app: &AppHandle) -> bool {
   app.try_state::<ClipboardState>().is_none() && app.wl_copy_fallback()
 }
@@ -623,7 +620,7 @@ pub(crate) fn wl_copy_fallback(app: &AppHandle) -> bool {
 /// the data-control protocol nor an X server. `wl-copy` (bundled in the Flatpak, as ApexShot's
 /// is) gets keyboard focus for a moment as GNOME requires, then serves `data` as `mime` from a
 /// background copy of itself until something else is copied.
-#[cfg(not(target_os = "windows"))]
+#[cfg(target_os = "linux")]
 pub(crate) fn wl_copy(mime: &str, data: &[u8]) -> Result<(), String> {
   use std::io::Write;
   use std::process::{Command, Stdio};
@@ -670,23 +667,31 @@ pub(crate) fn wl_copy(mime: &str, data: &[u8]) -> Result<(), String> {
 }
 
 /// How long `wl-copy` has to take the copy and hand it to its background copy.
-#[cfg(not(target_os = "windows"))]
+#[cfg(target_os = "linux")]
 const WL_COPY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
-/// A saved image's clipboard type, from its extension.
-#[cfg(not(target_os = "windows"))]
-fn image_mime(path: &Path) -> &'static str {
-  match path
+/// Whether a saved image is a PNG, from its extension.
+#[cfg(target_os = "linux")]
+fn is_png(path: &Path) -> bool {
+  path
     .extension()
     .and_then(|extension| extension.to_str())
-    .map(str::to_ascii_lowercase)
-    .as_deref()
-  {
-    Some("jpg" | "jpeg") => "image/jpeg",
-    Some("webp") => "image/webp",
-    Some("gif") => "image/gif",
-    _ => "image/png",
-  }
+    .is_some_and(|extension| extension.eq_ignore_ascii_case("png"))
+}
+
+/// The pixels as a PNG for `wl-copy`, fast compression since the copy is waited on.
+#[cfg(target_os = "linux")]
+fn encode_clipboard_png(rgba: &[u8], width: u32, height: u32) -> Result<Vec<u8>, String> {
+  let mut png = Vec::new();
+  crate::screenshot::encoding::encode_png(
+    rgba,
+    width,
+    height,
+    &mut png,
+    crate::screenshot::encoding::PngCompression::Fast,
+  )
+  .map_err(|error| format!("Cannot encode the image for the clipboard: {error}"))?;
+  Ok(png)
 }
 
 #[cfg(test)]
@@ -971,4 +976,25 @@ mod tests {
 
     // Both operations should complete without errors
   }
+
+  #[cfg(target_os = "linux")]
+  #[test]
+  #[ignore = "changes the real system clipboard: cargo xtask test:clipboard:desktop"]
+  #[serial]
+  fn wl_copy_serves_png_to_paste_targets() {
+    let rgba = vec![200u8; 8 * 8 * 4];
+    let png = encode_clipboard_png(&rgba, 8, 8).expect("encode PNG");
+    wl_copy("image/png", &png).expect("wl-copy");
+    let pasted = std::process::Command::new("wl-paste")
+      .args(["--no-newline", "--type", "image/png"])
+      .output()
+      .expect("run wl-paste");
+    assert!(pasted.status.success());
+    assert_eq!(pasted.stdout, png);
+  }
 }
+
+// Pure checks live apart: every test in this file touches the real clipboard and is ignored.
+#[cfg(all(test, target_os = "linux"))]
+#[path = "clipboard_png_tests.rs"]
+mod png_tests;

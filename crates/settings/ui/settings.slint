@@ -1,6 +1,6 @@
 import { Copy } from "copy.slint";
-import { Typography, Interaction, Icon, ClickSurface, NavItem, SmallButton, ErrorMarker, InlineError } from "widgets.slint";
-import { Pages, SettingsState } from "pages.slint";
+import { Typography, Interaction, Icon, ClickSurface, NavItem, SmallButton, ErrorMarker, InlineError, WindowHeader } from "widgets.slint";
+import { AppFooter, Pages, SettingsState } from "pages.slint";
 import { Palette } from "std-widgets.slint";
 export { SettingsState } from "pages.slint";
 export { TextPanelWindow, TextPanelNotice } from "text-panel.slint";
@@ -122,10 +122,14 @@ component ConfirmationDialog inherits Rectangle {
 
 export component SettingsWindow inherits Window {
     init => { Palette.color-scheme = ColorScheme.dark; }
+    // Ctrl+F and the other window keys work as soon as the window opens.
+    forward-focus: frame-keys;
     title: "Flinch";
     icon: @image-url("assets/logo.svg");
-    out property <length> initial-width: 640px;
-    out property <length> initial-height: 640px;
+    // The page's scroll area keeps one size: the shell around it (header, sidebar, the panel and its
+    // title) only moves it, by the offset the interaction fixtures add (interaction_check.rs).
+    out property <length> initial-width: 656px;
+    out property <length> initial-height: 690px;
     // Linux on Wayland draws the window's own rounded corners and shadow: the window grows by this
     // transparent margin on every side and the frame sits inside it. Windows rounds the corners
     // itself and keeps it at zero.
@@ -136,14 +140,16 @@ export component SettingsWindow inherits Window {
     preferred-width: root.outer-width; preferred-height: root.outer-height;
     min-width: root.outer-width; max-width: root.outer-width;
     min-height: root.outer-height; max-height: root.outer-height;
-    no-frame: true; resize-border-width: 0px;
-    background: root.chrome-inset > 0 ? transparent : #1c1c1f;
+    no-frame: !Interaction.native-frame; resize-border-width: 0px;
+    background: root.chrome-inset > 0 ? transparent : #161618;
     default-font-family: Typography.text-family; default-font-size: 14px;
     in-out property <int> page <=> SettingsState.page;
     in-out property <bool> boot <=> SettingsState.boot;
     in-out property <bool> notifications <=> SettingsState.notifications;
     in-out property <bool> confirming-reset <=> SettingsState.confirming-reset;
     in-out property <int> language-index <=> Copy.language;
+    // The search palette: Ctrl+F on any page, or the header's search button, opens it over the
+    // window; Esc or a click outside closes it.
     in-out property <bool> search-expanded: false;
     in-out property <string> query;
     in property <[SearchResult]> search-results;
@@ -154,7 +160,7 @@ export component SettingsWindow inherits Window {
         root.navigate(result.page);
         if result.label == Copy.system_filename_template { SettingsState.filename-customization-expanded = true; }
         if result.label == Copy.system_single_folder_subfolder_template { SettingsState.subfolder-customization-expanded = true; }
-        root.search-expanded = false; Interaction.highlight = result.label; Interaction.search-generation += 1; flash.restart();
+        root.close-search(); Interaction.highlight = result.label; Interaction.search-generation += 1; flash.restart();
     }
     // Both the custom close button and Windows close requests go through the
     // presenter so pending saves can finish or surface a failure before hiding.
@@ -165,7 +171,7 @@ export component SettingsWindow inherits Window {
     changed query => { root.search-index = 0; root.search-request(root.query); }
     changed language-index => { root.search-request(root.query); }
     private property <bool> modal-open: root.confirming-reset || SettingsState.confirm-invalid-close;
-    changed modal-open => { Interaction.allow-search-focus = !root.modal-open; }
+    changed modal-open => { Interaction.allow-search-focus = !root.modal-open; if root.modal-open { root.close-search(); } }
     private property <bool> page-ready: true;
     private property <float> page-progress: page-ready ? 1 : 0;
     animate page-progress { duration: Interaction.motion-enabled && root.page-ready ? 150ms : 0ms; easing: ease-out; }
@@ -177,43 +183,39 @@ export component SettingsWindow inherits Window {
     out property <length> scroll-thumb-y: scroll-thumb.absolute-position.y + scroll-thumb.height / 2;
     out property <length> save-retry-x: save-retry.absolute-position.x + save-retry.width / 2;
     out property <length> save-retry-y: save-retry.absolute-position.y + save-retry.height / 2;
+    private property <string> page-title: root.page == 0 ? Copy.sidebar_general : root.page == 1 ? Copy.sidebar_notifications : root.page == 2 ? Copy.sidebar_hotkeys : root.page == 3 ? Copy.sidebar_screenshots : root.page == 4 ? Copy.sidebar_videos : root.page == 5 ? Copy.sidebar_files : root.page == 6 ? Copy.about_title : Copy.sidebar_tools;
+    private property <string> page-subtitle: root.page == 0 ? Copy.page_general_subtitle : root.page == 1 ? Copy.page_notifications_subtitle : root.page == 2 ? Copy.page_hotkeys_subtitle : root.page == 3 ? Copy.page_screenshots_subtitle : root.page == 4 ? Copy.page_videos_subtitle : root.page == 5 ? Copy.page_files_subtitle : root.page == 6 ? Copy.page_about_subtitle : Copy.page_tools_subtitle;
+    private property <image> page-icon: root.page == 0 ? @image-url("assets/settings.svg") : root.page == 1 ? @image-url("assets/bell.svg") : root.page == 2 ? @image-url("assets/keyboard.svg") : root.page == 3 ? @image-url("assets/camera.svg") : root.page == 4 ? @image-url("assets/video.svg") : root.page == 5 ? @image-url("assets/folder.svg") : root.page == 6 ? @image-url("assets/circle-help.svg") : @image-url("assets/wrench.svg");
     out property <bool> save-notice-visible: SettingsState.save-error != "" || SettingsState.close-timeout;
+    // "Saved" shows briefly after each successful write, then the footer goes quiet again.
+    out property <bool> saved-visible: false;
+    private property <bool> saving: SettingsState.saving;
+    changed saving => { if !SettingsState.saving && SettingsState.save-error == "" { root.saved-visible = true; saved-timer.restart(); } else if SettingsState.saving { root.saved-visible = false; } }
+    saved-timer := Timer { interval: 1600ms; running: false; triggered => { self.running = false; root.saved-visible = false; } }
     changed target-generation => {
         scroller.content-y = max(scroller.height - scroller.content-height, min(0px, scroller.content-y - Interaction.target-y + scroller.absolute-position.y + 20px));
     }
     function navigate(target: int) { root.page = target; root.query = ""; root.confirming-reset = false; }
-    function open-search() { root.search-expanded = true; search-focus.restart(); }
-    // Focus only after the newly visible input has entered the layout.
+    function open-search() { if !root.modal-open { root.search-expanded = true; search-focus.restart(); } }
+    // Focus only once the palette is visible.
     search-focus := Timer { interval: 16ms; triggered => { self.running = false; if root.search-expanded && !root.modal-open { search.focus(); } } }
     function close-search() { search-focus.stop(); root.search-expanded = false; root.query = ""; frame-keys.focus(); }
-    private property <length> search-popup-height: root.search-results.length == 0 ? 56px : min(7, root.search-results.length) * 44px + 8px;
+    private property <length> results-height: root.query == "" ? 0px : root.search-results.length == 0 ? 56px : min(7, root.search-results.length) * 44px + 8px;
 
     frame := Rectangle {
         x: root.chrome-inset; y: root.chrome-inset;
         width: root.initial-width; height: root.initial-height;
-        background: #1c1c1f; border-radius: root.chrome-radius; border-width: 0px;
+        background: #161618; border-radius: root.chrome-radius; border-width: 0px;
         clip: root.chrome-inset > 0;
         drop-shadow-blur: root.chrome-inset > 0 ? 18px : 0px;
         drop-shadow-offset-y: root.chrome-inset > 0 ? 4px : 0px;
         drop-shadow-color: root.chrome-inset > 0 ? #00000080 : transparent;
-        TouchArea {
-            clicked => {
-                if root.search-expanded && root.query == "" { root.close-search(); }
-            }
-        }
         frame-keys := FocusScope {
             enabled: !SettingsState.confirm-invalid-close && !root.confirming-reset;
             capture-key-pressed(event) => {
                 if event.modifiers.control && (event.text == "f" || event.text == "F") { root.open-search(); return accept; }
-                if root.search-expanded && root.query != "" && root.search-results.length > 0 {
-                    if event.text == Key.DownArrow { root.search-index = min(root.search-results.length - 1, root.search-index + 1); return accept; }
-                    if event.text == Key.UpArrow { root.search-index = max(0, root.search-index - 1); return accept; }
-                    if event.text == "\n" { root.search-select(root.search-results[root.search-index]); return accept; }
-                }
-                if event.text == Key.Escape && root.search-expanded {
-                    if root.query != "" { root.query = ""; } else { root.close-search(); }
-                    return accept;
-                }
+                // Before the palette's field takes focus, Esc still closes it.
+                if event.text == Key.Escape && root.search-expanded { root.close-search(); return accept; }
                 return reject;
             }
             key-pressed(event) => {
@@ -221,151 +223,84 @@ export component SettingsWindow inherits Window {
                 if SettingsState.confirm-invalid-close && event.text == Key.Escape { SettingsState.action("cancel-close"); return accept; }
                 return reject;
             }
-            HorizontalLayout {
+            VerticalLayout {
                 padding: 8px; spacing: 8px;
-                Rectangle {
-                    width: 186px;
-                    border-radius: 12px; background: #111113;
+                WindowHeader {
+                    title: "Flinch";
+                    search-label: Interaction.macos ? Copy.search_aria_label_macos : Copy.search_aria_label;
+                    minimize-label: Copy.native_settings_minimize;
+                    close-label: Copy.native_settings_close;
+                    search => { root.open-search(); }
+                    minimize => { root.minimized = true; }
+                    close => { root.close-request(); }
+                }
+                HorizontalLayout {
+                    spacing: 8px;
                     VerticalLayout {
-                        spacing: 0px;
-                        WindowMoveArea {
-                            height: 40px;
-                            // Share the navigation icon center and label column; the SVG includes its own side bearings.
-                            Image { source: @image-url("assets/logo.svg"); x: 12px; y: 6px; width: 28px; height: 28px; image-fit: contain; }
-                            Text {
-                                x: 45px; y: 0px; width: 120px; height: parent.height;
-                                text: "Flinch"; color: #f1f1f2; font-family: "Segoe UI Variable Text"; font-size: 18px; font-weight: 600; vertical-alignment: center;
-                            }
-                        }
+                        width: 186px; padding: 8px; spacing: 6px;
+                        NavItem { label: Copy.sidebar_general; icon: @image-url("assets/settings.svg"); selected: root.page == 0; has-error: SettingsState.page-has-error[0]; activated => { root.navigate(0); } }
+                        NavItem { label: Copy.sidebar_notifications; icon: @image-url("assets/bell.svg"); selected: root.page == 1; has-error: SettingsState.page-has-error[1]; activated => { root.navigate(1); } }
+                        NavItem { label: Copy.sidebar_hotkeys; icon: @image-url("assets/keyboard.svg"); selected: root.page == 2; has-error: SettingsState.page-has-error[2]; activated => { root.navigate(2); } }
+                        NavItem { label: Copy.sidebar_screenshots; icon: @image-url("assets/camera.svg"); selected: root.page == 3; has-error: SettingsState.page-has-error[3]; activated => { root.navigate(3); } }
+                        NavItem { label: Copy.sidebar_videos; icon: @image-url("assets/video.svg"); selected: root.page == 4; has-error: SettingsState.page-has-error[4]; activated => { root.navigate(4); } }
+                        NavItem { label: Copy.sidebar_files; icon: @image-url("assets/folder.svg"); selected: root.page == 5; has-error: SettingsState.page-has-error[5]; activated => { root.navigate(5); } }
+                        NavItem { label: Copy.sidebar_tools; icon: @image-url("assets/wrench.svg"); selected: root.page == 7; has-error: SettingsState.page-has-error[7]; activated => { root.navigate(7); } }
+                        Rectangle { vertical-stretch: 1; }
+                        NavItem { label: Copy.about_title; icon: @image-url("assets/circle-help.svg"); selected: root.page == 6; activated => { root.navigate(6); } }
+                    }
+                    // The page in a raised panel: its name, what it holds and its icon over its settings.
+                    Rectangle {
+                        background: #222225; border-radius: 12px; clip: true;
                         VerticalLayout {
-                            padding: 8px; spacing: 6px;
-                            NavItem { label: Copy.sidebar_general; icon: @image-url("assets/settings.svg"); selected: root.page == 0; has-error: SettingsState.page-has-error[0]; activated => { root.navigate(0); } }
-                            NavItem { label: Copy.sidebar_notifications; icon: @image-url("assets/bell.svg"); selected: root.page == 1; has-error: SettingsState.page-has-error[1]; activated => { root.navigate(1); } }
-                            NavItem { label: Copy.sidebar_hotkeys; icon: @image-url("assets/keyboard.svg"); selected: root.page == 2; has-error: SettingsState.page-has-error[2]; activated => { root.navigate(2); } }
-                            NavItem { label: Copy.sidebar_screenshots; icon: @image-url("assets/camera.svg"); selected: root.page == 3; has-error: SettingsState.page-has-error[3]; activated => { root.navigate(3); } }
-                            NavItem { label: Copy.sidebar_videos; icon: @image-url("assets/video.svg"); selected: root.page == 4; has-error: SettingsState.page-has-error[4]; activated => { root.navigate(4); } }
-                            NavItem { label: Copy.sidebar_files; icon: @image-url("assets/folder.svg"); selected: root.page == 5; has-error: SettingsState.page-has-error[5]; activated => { root.navigate(5); } }
-                            NavItem { label: Copy.sidebar_tools; icon: @image-url("assets/wrench.svg"); selected: root.page == 7; has-error: SettingsState.page-has-error[7]; activated => { root.navigate(7); } }
-                            Rectangle { vertical-stretch: 1; }
-                            NavItem { label: Copy.about_title; icon: @image-url("assets/circle-help.svg"); selected: root.page == 6; activated => { root.navigate(6); } }
-                        }
-                    }
-                }
-                VerticalLayout {
-                    spacing: 0px;
-                    Rectangle {
-                        height: 32px;
-                        WindowMoveArea { enabled: !root.search-expanded; }
-                        HorizontalLayout {
-                            padding-right: 64px; spacing: 8px;
+                            spacing: 0px;
                             Rectangle {
-                                search-box := Rectangle {
-                                    width: root.search-expanded ? parent.width : 116px;
-                                    height: 32px; x: 0px; y: 0px;
-                                    border-radius: 8px; border-width: 1px;
-                                    border-color: #ffffff12; background: #00000059;
-                                    animate width { duration: Interaction.motion-enabled ? 180ms : 0ms; easing: ease-out; }
-                                    Icon { x: 8px; y: 9.5px; source: @image-url("assets/search.svg"); width: 13px; height: 13px; colorize: #ffffff73; }
-                                    if !root.search-expanded: Text {
-                                        x: 28px; width: 76px; height: parent.height;
-                                        text: "Ctrl + F"; font-family: Typography.text-family; color: #f1f1f2; font-size: 13px; font-weight: 500; horizontal-alignment: center; vertical-alignment: center;
-                                    }
-                                    search := TextInput {
-                                        x: 26px; y: 6px; width: parent.width - 54px; height: 20px;
-                                        visible: root.search-expanded; enabled: root.search-expanded;
-                                        text <=> root.query; single-line: true; color: #f1f1f2; font-size: 14px; vertical-alignment: center;
-                                        selection-background-color: #d92f2f66; accessible-label: Copy.search_aria_label;
-                                        changed has-focus => {
-                                            if !self.has-focus && root.query == "" { search-focus.stop(); root.search-expanded = false; }
-                                        }
-                                    }
-                                    if root.search-expanded && root.query == "": Text { x: 26px; width: parent.width - 40px; height: 32px; text: Copy.search_placeholder; color: #888892; font-size: 14px; vertical-alignment: center; }
-                                    if !root.search-expanded: ClickSurface { border-radius: 8px; background: self.pressed ? #ffffff12 : self.hovered ? #ffffff08 : transparent; accessible-label: Copy.search_aria_label; activated => { root.open-search(); } }
-                                    if root.search-expanded && root.query != "": ClickSurface {
-                                        x: parent.width - 27px; y: 6px; width: 20px; height: 20px; border-radius: 10px; background: self.hovered ? #ffffff14 : transparent;
-                                        accessible-label: Copy.native_settings_clear_search; Icon { x: 4px; y: 4px; source: @image-url("assets/x.svg"); width: 12px; height: 12px; }
-                                        activated => { root.query = ""; search.focus(); }
-                                    }
-                                }
+                                height: 84px;
+                                Text { x: 24px; y: 16px; width: parent.width - 96px; height: 36px; text: root.page-title; color: #f1f1f2; font-family: Typography.display-family; font-size: 26px; font-weight: 700; vertical-alignment: center; overflow: elide; }
+                                Text { x: 24px; y: 52px; width: parent.width - 96px; height: 18px; text: root.page-subtitle; color: #92929c; font-size: 13px; vertical-alignment: center; overflow: elide; }
+                                Icon { x: parent.width - 16px - self.width; y: 25px; width: 34px; height: 34px; source: root.page-icon; colorize: #74747e; }
                             }
-                        }
-                    }
-                    // Keeps scrolled content from running flush against the search field.
-                    Rectangle { height: 8px; }
-                    Rectangle {
-                        visible: root.save-notice-visible;
-                        preferred-height: root.save-notice-visible ? 56px : 0px;
-                        min-height: self.preferred-height; max-height: self.preferred-height; clip: true;
-                        Rectangle {
-                            x: 0px; y: 0px; width: parent.width - 8px; height: parent.height - 8px;
-                            background: #222225; border-radius: 8px; border-width: 1px; border-color: #ffffff14;
+                            Rectangle { height: 1px; background: #ffffff12; }
                             HorizontalLayout {
-                                padding-left: 12px; padding-right: 8px; spacing: 8px;
-                                if !SettingsState.close-timeout: VerticalLayout { alignment: center; ErrorMarker {} }
-                                Text { text: SettingsState.close-timeout ? Copy.native_still_saving : Copy.native_settings_error_notice; color: #e2e2e8; font-size: 13px; font-weight: 500; vertical-alignment: center; horizontal-stretch: 1; min-width: 0px; wrap: word-wrap; }
-                                VerticalLayout { alignment: center;
-                                    save-retry := SmallButton { visible: !SettingsState.close-timeout; width: SettingsState.close-timeout ? 0px : self.preferred-width; label: Copy.native_settings_retry; enabled: Interaction.editable && !SettingsState.saving && !root.modal-open; opacity: self.enabled ? 1 : 0.5; activated => { SettingsState.action("retry"); } }
+                            padding-left: 16px; padding-top: 4px;
+                            scroller := Flickable {
+                                min-width: 0px; preferred-width: 0px; max-width: 65535px;
+                                min-height: 0px; preferred-height: 0px; max-height: 65535px;
+                                content-width: self.width - 8px;
+                                content-height: max(self.height, content.min-height);
+                                content := VerticalLayout {
+                                    opacity: root.page-progress;
+                                    y: (1 - root.page-progress) * 4px;
+                                    width: scroller.content-width; height: scroller.content-height;
+                                    alignment: start; spacing: 0px;
+                                    InlineError { message: !SettingsState.action-error-contextual ? SettingsState.action-message : ""; }
+                                    Pages { available-height: scroller.height; }
                                 }
+                            }
                             }
                         }
                     }
-                    scroller := Flickable {
-                        min-width: 0px; preferred-width: 0px; max-width: 65535px;
-                        min-height: 0px; preferred-height: 0px; max-height: 65535px;
-                        content-width: self.width - 8px;
-                        content-height: max(self.height, content.min-height);
-                        content := VerticalLayout {
-                            opacity: root.page-progress;
-                            y: (1 - root.page-progress) * 4px;
-                            width: scroller.content-width; height: scroller.content-height;
-                            alignment: start; spacing: 0px;
-                            InlineError { message: !SettingsState.action-error-contextual ? SettingsState.action-message : ""; }
-                            Pages { available-height: scroller.height; }
-
-                        }
-                    }
-
                 }
-            }
-        }
-        if root.search-expanded && !root.modal-open: Rectangle {
-            // Dismissal surfaces surround the field and results without forwarding
-            // the same click into a setting behind the dropdown.
-            TouchArea { width: (search-box.absolute-position.x - frame.absolute-position.x); clicked => { root.close-search(); } }
-            TouchArea { x: (scroller.absolute-position.x - frame.absolute-position.x) + scroller.width - 8px; width: parent.width - self.x; clicked => { root.close-search(); } }
-            TouchArea { height: (search-box.absolute-position.y - frame.absolute-position.y); clicked => { root.close-search(); } }
-            TouchArea { y: (search-box.absolute-position.y - frame.absolute-position.y) + search-box.height; height: 6px; clicked => { root.close-search(); } }
-            TouchArea {
-                y: (search-box.absolute-position.y - frame.absolute-position.y) + search-box.height + (root.query == "" ? 0px : 6px + root.search-popup-height);
-                height: parent.height - self.y; clicked => { root.close-search(); }
-            }
-            TouchArea {
-                x: (search-box.absolute-position.x - frame.absolute-position.x) + search-box.width; y: (search-box.absolute-position.y - frame.absolute-position.y);
-                width: parent.width - self.x; height: search-box.height;
-                clicked => { root.close-search(); }
-            }
-        }
-        if root.search-expanded && root.query != "" && !root.modal-open: Rectangle {
-            x: (search-box.absolute-position.x - frame.absolute-position.x); y: (search-box.absolute-position.y - frame.absolute-position.y) + search-box.height + 6px;
-            width: scroller.width - 8px;
-            height: root.search-popup-height;
-            background: #242427; border-radius: 8px; border-width: 1px; border-color: #ffffff17;
-            clip: true;
-            if root.search-results.length == 0: Text { text: Copy.search_no_results; color: #a1a1ab; font-size: 13px; horizontal-alignment: center; vertical-alignment: center; }
-            if root.search-results.length > 0: Flickable {
-                x: 4px; y: 4px; width: parent.width - 8px; height: parent.height - 8px;
-                content-width: self.width; content-height: root.search-results.length * 44px;
-                content-y: -max(0px, (root.search-index - 6) * 44px);
-                VerticalLayout {
-                    width: parent.width; spacing: 0px;
-                    for result[index] in root.search-results: ClickSurface {
-                        height: 44px; border-radius: 5px;
-                        accessible-label: result.label + ", " + result.section;
-                        background: self.pressed ? #ffffff14 : self.hovered || index == root.search-index ? #ffffff0c : transparent;
-                        Text { x: 10px; y: 5px; width: parent.width - 20px; height: 19px; text: result.label; color: #f1f1f2; font-size: 13px; overflow: elide; }
-                        Text { x: 10px; y: 24px; width: parent.width - 20px; height: 15px; text: result.section; color: #92929c; font-size: 11px; overflow: elide; }
-                        activated => { root.search-select(result); }
+                // Footer: the save state on the left, the app's links on the right.
+                HorizontalLayout {
+                    height: 24px; padding-left: 18px; padding-right: 4px; spacing: 8px;
+                    if root.save-notice-visible && !SettingsState.close-timeout: VerticalLayout { alignment: center; ErrorMarker {} }
+                    if root.saved-visible && !root.save-notice-visible: VerticalLayout { alignment: center; Icon { width: 14px; height: 14px; source: @image-url("assets/check.svg"); colorize: #888892; } }
+                    Text {
+                        text: SettingsState.close-timeout ? Copy.native_still_saving : root.save-notice-visible ? Copy.native_settings_error_notice : root.saved-visible ? Copy.native_settings_saved : "";
+                        color: root.save-notice-visible ? #e2e2e8 : #888892; font-size: 12px; font-weight: root.save-notice-visible ? 500 : 400;
+                        vertical-alignment: center; overflow: elide; min-width: 0px; horizontal-stretch: 0;
                     }
+                    save-retry := ClickSurface {
+                        visible: root.save-notice-visible && !SettingsState.close-timeout;
+                        width: self.visible ? retry-text.preferred-width + 16px : 0px; height: 24px; border-radius: 6px;
+                        enabled: Interaction.editable && !SettingsState.saving && !root.modal-open; opacity: self.enabled ? 1 : 0.5;
+                        accessible-label: Copy.native_settings_retry;
+                        background: self.pressed ? #ffffff17 : self.hovered ? #ffffff0f : transparent;
+                        activated => { SettingsState.action("retry"); }
+                        retry-text := Text { x: 8px; height: parent.height; text: Copy.native_settings_retry; color: #f1f1f2; font-size: 12px; font-weight: 600; vertical-alignment: center; }
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                    AppFooter {}
                 }
             }
         }
@@ -383,19 +318,67 @@ export component SettingsWindow inherits Window {
                 moved => { if self.pressed { scroller.content-y = max(scroller.height - scroller.content-height, min(0px, parent.scroll-origin - (self.mouse-y + parent.y - parent.drag-origin) * (scroller.content-height - scroller.height) / max(1px, scroller.height - parent.height))); } }
             }
         }
-        HorizontalLayout {
-            x: parent.width - 64px; y: 0px; width: 64px; height: 32px; spacing: 0px;
-            ClickSurface {
-                width: 32px; height: 32px; background: self.hovered ? #ffffff14 : transparent;
-                accessible-label: Copy.native_settings_minimize;
-                Icon { x: 9px; y: 9px; source: @image-url("assets/minus.svg"); width: 14px; height: 14px; colorize: #ffffff66; }
-                activated => { root.minimized = true; }
-            }
-            settings-close := ClickSurface {
-                width: 32px; height: 32px; background: self.hovered ? #d92f2f : transparent;
-                accessible-label: Copy.native_settings_close;
-                Icon { x: 9px; y: 9px; source: @image-url("assets/x.svg"); width: 14px; height: 14px; colorize: settings-close.hovered ? #ffffff : #ffffff66; }
-                activated => { root.close-request(); }
+        // The search palette over a dimmed window; a click outside it closes it.
+        palette := Rectangle {
+            visible: root.search-expanded && !root.modal-open;
+            background: #00000073; border-radius: root.chrome-inset > 0 ? root.chrome-radius : 0px;
+            TouchArea { clicked => { root.close-search(); } }
+            Rectangle {
+                x: (parent.width - self.width) / 2; y: 64px;
+                width: min(480px, parent.width - 48px); height: 52px + (root.query == "" ? 0px : 1px + root.results-height);
+                background: #242427; border-radius: 12px; border-width: 1px; border-color: #ffffff1c;
+                drop-shadow-blur: 24px; drop-shadow-offset-y: 8px; drop-shadow-color: #00000099;
+                clip: true;
+                TouchArea {}
+                Icon { x: 17px; y: 18px; width: 16px; height: 16px; source: @image-url("assets/search.svg"); colorize: #a1a1ab; }
+                if root.query == "": Text { x: 44px; y: 0px; width: parent.width - 100px; height: 52px; text: Copy.search_placeholder; color: #888892; font-size: 15px; vertical-alignment: center; overflow: elide; }
+                // The palette is not inside frame-keys, so its field's keys are handled here.
+                FocusScope {
+                    x: 44px; y: 0px; width: parent.width - 100px; height: 52px;
+                    enabled: root.search-expanded;
+                    capture-key-pressed(event) => {
+                        if event.modifiers.control && (event.text == "f" || event.text == "F") { search.select-all(); return accept; }
+                        if root.query != "" && root.search-results.length > 0 {
+                            if event.text == Key.DownArrow { root.search-index = min(root.search-results.length - 1, root.search-index + 1); return accept; }
+                            if event.text == Key.UpArrow { root.search-index = max(0, root.search-index - 1); return accept; }
+                            if event.text == "\n" { root.search-select(root.search-results[root.search-index]); return accept; }
+                        }
+                        if event.text == Key.Escape {
+                            if root.query != "" { root.query = ""; } else { root.close-search(); }
+                            return accept;
+                        }
+                        return reject;
+                    }
+                    search := TextInput {
+                        width: parent.width; height: parent.height;
+                        enabled: root.search-expanded;
+                        text <=> root.query; single-line: true; color: #f1f1f2; font-size: 15px; vertical-alignment: center;
+                        selection-background-color: #d92f2f66; accessible-label: Interaction.macos ? Copy.search_aria_label_macos : Copy.search_aria_label;
+                    }
+                }
+                Rectangle {
+                    x: parent.width - self.width - 14px; y: 16px; width: esc-text.preferred-width + 12px; height: 20px;
+                    border-radius: 5px; border-width: 1px; border-color: #ffffff20; background: #2c2c32;
+                    esc-text := Text { x: 6px; height: parent.height; text: "Esc"; font-family: Typography.small-family; font-size: 11px; font-weight: 500; color: #a1a1ab; vertical-alignment: center; }
+                }
+                if root.query != "": Rectangle { y: 52px; height: 1px; background: #ffffff14; }
+                if root.query != "" && root.search-results.length == 0: Text { y: 53px; width: parent.width; height: 56px; text: Copy.search_no_results; color: #a1a1ab; font-size: 13px; horizontal-alignment: center; vertical-alignment: center; }
+                if root.query != "" && root.search-results.length > 0: Flickable {
+                    x: 4px; y: 57px; width: parent.width - 8px; height: root.results-height - 8px;
+                    content-width: self.width; content-height: root.search-results.length * 44px;
+                    content-y: -max(0px, (root.search-index - 6) * 44px);
+                    VerticalLayout {
+                        width: parent.width; spacing: 0px;
+                        for result[index] in root.search-results: ClickSurface {
+                            height: 44px; border-radius: 6px;
+                            accessible-label: result.label + ", " + result.section;
+                            background: self.pressed ? #ffffff14 : self.hovered || index == root.search-index ? #ffffff0c : transparent;
+                            Text { x: 12px; y: 5px; width: parent.width - 24px; height: 19px; text: result.label; color: #f1f1f2; font-size: 13px; overflow: elide; }
+                            Text { x: 12px; y: 24px; width: parent.width - 24px; height: 15px; text: result.section; color: #92929c; font-size: 11px; overflow: elide; }
+                            activated => { root.search-select(result); }
+                        }
+                    }
+                }
             }
         }
     }

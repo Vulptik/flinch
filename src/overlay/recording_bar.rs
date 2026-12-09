@@ -47,7 +47,7 @@ pub const BTN_H: i32 = 30;
 /// Concentric with the panel's corner, since the buttons sit BTN_TOP_OFFSET inside it.
 pub const BTN_RADIUS: i32 = 10;
 pub const TOOLBAR_GAP: i32 = 6;
-#[cfg(windows)]
+#[cfg(not(target_os = "linux"))]
 pub const TOOLBAR_MARGIN: i32 = 4;
 
 #[derive(PartialEq, Eq, Clone, Copy, Debug)]
@@ -119,10 +119,7 @@ impl PauseState {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum TimerTextStyle {
   Hms,
-  #[cfg(windows)]
-  Gif {
-    limit_secs: u32,
-  },
+  Gif { limit_secs: u32 },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -439,7 +436,6 @@ pub fn paint_toolbar(
     status_text_style(phase),
     palette::TEXT,
   )?;
-  #[cfg(windows)]
   if let TimerTextStyle::Gif { limit_secs } = timer_style {
     let width = (layout.timer_rect.right - layout.timer_rect.left).max(0);
     let filled = (f64::from(width)
@@ -601,7 +597,6 @@ pub fn recording_status_text(
 ) -> anyhow::Result<String> {
   let time = format_elapsed_hms(elapsed);
   let timer = match style {
-    #[cfg(windows)]
     TimerTextStyle::Gif { limit_secs } => format!(
       "{time} / {}",
       format_elapsed_hms(Duration::from_secs(u64::from(limit_secs)))

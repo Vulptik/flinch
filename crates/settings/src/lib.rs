@@ -19,8 +19,12 @@ pub mod windows;
 
 #[cfg(all(feature = "ui", not(windows)))]
 mod linux;
-#[cfg(all(feature = "ui", not(windows)))]
+#[cfg(all(feature = "ui", target_os = "linux"))]
 pub use linux::motion_enabled;
+#[cfg(all(feature = "ui", target_os = "macos"))]
+mod macos;
+#[cfg(all(feature = "ui", target_os = "macos"))]
+pub use macos::motion_enabled;
 
 #[cfg(feature = "ui")]
 pub use slint;

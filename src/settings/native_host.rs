@@ -35,6 +35,8 @@ struct View {
 enum AfterSave {
   Action(String),
   Capture(ShortcutAction),
+  /// The shortcut's clear button, pressed while a save was pending.
+  Clear(ShortcutAction),
 }
 
 pub(super) struct Controller {
@@ -85,15 +87,19 @@ pub fn run() -> anyhow::Result<()> {
     "Native integration probes require a debug build"
   );
   let chrome_failure = Rc::new(RefCell::new(None));
-  slint::BackendSelector::new()
+  let backend = slint::BackendSelector::new()
     .backend_name("winit".into())
     .renderer_name(RENDERER.into())
     .with_winit_window_attributes_hook(crate::app::tray_menu::window_attributes)
     .with_winit_custom_application_handler(super::native_keys::Handler::new(
       windows::ChromeHandler::new(chrome_failure.clone()),
-    ))
-    .select()?;
-  #[cfg(not(windows))]
+    ));
+  #[cfg(target_os = "macos")]
+  let backend = backend
+    .with_winit_event_loop_builder(crate::app::platform::event_loop())
+    .with_winit_window_attributes_hook(crate::app::platform::window_attributes);
+  backend.select()?;
+  #[cfg(target_os = "linux")]
   crate::app::desktop_entry::register();
   let runtime = crate::app::runtime::initialize()?;
   if let Err(error) = super::placement::initialize(&runtime) {
@@ -254,6 +260,11 @@ fn show_on_owner_with<
   window
     .window()
     .with_winit_window(|window| window.focus_window());
+  #[cfg(target_os = "macos")]
+  {
+    crate::app::platform::place_window_buttons(window.as_weak());
+    crate::app::platform::bring_forward(window.as_weak());
+  }
   Ok(())
 }
 
@@ -297,7 +308,10 @@ pub(super) fn connect_presenter(
   });
   window
     .global::<SettingsState>()
-    .on_capture_request(move |action| begin_capture(generation, action.as_str()));
+    .on_capture_request(move |action| begin_capture(generation, action.as_str(), false));
+  window
+    .global::<SettingsState>()
+    .on_clear_request(move |action| begin_capture(generation, action.as_str(), true));
   window.global::<Interaction>().set_hotkeys_editable(true);
   window
     .global::<SettingsState>()
@@ -412,7 +426,7 @@ fn update_conflicts(window: &SettingsWindow, _language: &str) {
     .global::<SettingsState>()
     .set_shortcut_conflicts(std::rc::Rc::new(slint::VecModel::from(conflicts.to_vec())).into());
   // Shortcuts the desktop holds without keys, such as one the user declined in its prompt.
-  #[cfg(not(windows))]
+  #[cfg(target_os = "linux")]
   {
     let unconfirmed = keys.map(|key| {
       statuses.get(&key).is_some_and(|info| {
@@ -751,7 +765,8 @@ fn finish_save(generation: u64, request: SaveRequest<EditDraft>, result: Result<
   if let Some(action) = action {
     match action {
       AfterSave::Action(action) => receive_action(generation, &action),
-      AfterSave::Capture(action) => begin_capture(generation, action.id()),
+      AfterSave::Capture(action) => begin_capture(generation, action.id(), false),
+      AfterSave::Clear(action) => begin_capture(generation, action.id(), true),
     }
   }
 }
@@ -817,9 +832,13 @@ fn check_updates(generation: u64) {
   let app = controller.borrow().app.clone();
   let enabled = Config::current(&app).check_for_updates;
   // Guard before dispatch as well as inside the transport-independent service.
-  // Only native Linux packages check; Flatpak and unpackaged builds are updated elsewhere.
+  // Native Linux packages and the macOS app check; Flatpak and unpackaged builds are updated
+  // elsewhere.
   #[cfg(not(windows))]
-  if crate::app::desktop_entry::channel() != "package" {
+  if !matches!(
+    crate::app::desktop_entry::channel(),
+    "package" | "installer"
+  ) {
     return;
   }
   if cfg!(feature = "msix") || !enabled {
@@ -828,7 +847,7 @@ fn check_updates(generation: u64) {
   #[cfg(windows)]
   let transport = super::updates::WindowsManifest;
   #[cfg(not(windows))]
-  let transport = super::updates::LinuxManifest;
+  let transport = super::updates::HttpManifest;
   crate::app::runtime::spawn(async move {
     let result = super::updates::check(
       &transport,
@@ -965,7 +984,9 @@ pub(super) fn cancel_current_capture() {
   }
 }
 
-fn begin_capture(generation: u64, id: &str) {
+/// Starts recording a new shortcut for `id`, or with `clear` empties it: both hold the capture
+/// lease, so the shortcuts stay suspended while the change is tested and saved.
+fn begin_capture(generation: u64, id: &str, clear: bool) {
   let Some(action) = ShortcutAction::from_id(id) else {
     return;
   };
@@ -981,7 +1002,11 @@ fn begin_capture(generation: u64, id: &str) {
   if controller.borrow().action_running || !controller.borrow().session.is_idle() {
     if !controller.borrow().action_running {
       let mut owner = controller.borrow_mut();
-      owner.after_save = Some(AfterSave::Capture(action));
+      owner.after_save = Some(if clear {
+        AfterSave::Clear(action)
+      } else {
+        AfterSave::Capture(action)
+      });
       owner.session.retry();
       window.global::<SettingsState>().set_save_failed(false);
       window.global::<Interaction>().set_editable(false);
@@ -1019,6 +1044,13 @@ fn begin_capture(generation: u64, id: &str) {
             cancel_capture(generation, false);
             return;
           }
+          if clear {
+            let lease = controller.borrow_mut().capture.take();
+            if let Some(lease) = lease {
+              finish_capture(generation, lease, Some((action, String::new())));
+            }
+            return;
+          }
           window
             .global::<SettingsState>()
             .set_capture_target(action.id().into());
@@ -1050,7 +1082,10 @@ fn cancel_capture(generation: u64, close: bool) {
     return;
   };
   if !controller.borrow().capture_busy {
-    if matches!(controller.borrow().after_save, Some(AfterSave::Capture(_))) {
+    if matches!(
+      controller.borrow().after_save,
+      Some(AfterSave::Capture(_) | AfterSave::Clear(_))
+    ) {
       controller.borrow_mut().after_save = None;
       window.global::<Interaction>().set_editable(true);
     }
@@ -1108,7 +1143,7 @@ fn finish_capture(
     // Test and save before restoring registrations: the lease still suppresses
     // capture handlers and configuration publication cannot re-enable them.
     let mut failed_edit = None;
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
     let entered = edit
       .as_ref()
       .and_then(|(_, value)| value.parse::<crate::app::hotkeys::Shortcut>().ok())
@@ -1117,7 +1152,7 @@ fn finish_capture(
     // holds it without keys and the user is asking to give them.
     let edit = edit.filter(|(action, value)| {
       let unchanged = super::is_saved_shortcut(&Config::current(&app), *action, value);
-      #[cfg(not(windows))]
+      #[cfg(target_os = "linux")]
       let unchanged = unchanged && !entered.is_some_and(crate::app::hotkeys::shortcut_unconfirmed);
       !unchanged
     });
@@ -1152,7 +1187,7 @@ fn finish_capture(
     let restored = lease.release().await;
     // Keys entered again for a hotkey the desktop holds without keys: let the user give them
     // there, as the desktop does not ask about a shortcut it already has.
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
     if let (Ok(()), Ok(()), Some(id)) = (&saved, &restored, entered) {
       crate::app::hotkeys::confirm_shortcut(id);
     }
@@ -1431,7 +1466,7 @@ fn settings_action_result(
     Err(reason)
       if matches!(
         action,
-        "developer-blog" | "feedback" | "bug" | "rate" | "privacy" | "download-update"
+        "github" | "feedback" | "bug" | "rate" | "privacy" | "download-update"
       ) =>
     {
       tracing::info!(action, %reason, "Optional settings action did not complete");
@@ -1510,7 +1545,7 @@ async fn perform_action(app: AppHandle, action: &str) -> Result<Option<Config>, 
     "copy-diagnostics" => {
       let text = collect_diagnostics(app.clone()).await?.copy;
       crate::app::runtime::spawn_blocking(move || {
-        #[cfg(not(windows))]
+        #[cfg(target_os = "linux")]
         if crate::commands::clipboard::wl_copy_fallback(&app) {
           return crate::commands::clipboard::wl_copy("text/plain;charset=utf-8", text.as_bytes());
         }
@@ -1538,7 +1573,7 @@ async fn perform_action(app: AppHandle, action: &str) -> Result<Option<Config>, 
         .ok_or("Store product identity is missing")?;
       crate::commands::open_path(app, format!("ms-windows-store://review/?ProductId={id}")).await?;
     },
-    "developer-blog" => crate::commands::open_path(app, "https://vulptik.dev".into()).await?,
+    "github" => crate::commands::open_path(app, "https://github.com/Vulptik/flinch".into()).await?,
     "feedback" => {
       crate::commands::open_path(
         app,

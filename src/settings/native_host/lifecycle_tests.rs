@@ -118,6 +118,8 @@ fn headless_presenter_rejects_stale_results_retains_failed_edits_and_owns_close_
 }
 
 fn presenter_scenarios() {
+  // Presenters start worker tasks as they connect (on Linux, the notification service query).
+  crate::app::runtime::test_runtime();
   stale_completion_and_save_recovery();
   validation_and_close();
   active_operations_keep_close_ownership();
@@ -128,6 +130,7 @@ fn presenter_scenarios() {
   bound_presenter_callbacks_keep_drafts_errors_and_capture_cancellation_on_the_owner();
   asynchronous_save_capture_and_action_completion_keep_thread_and_disk_ownership();
   asynchronous_capture_cancellation_rejection_and_failed_save_restore_shortcuts();
+  clear_button_empties_a_shortcut_and_restores_the_others();
   asynchronous_discard_and_retry_keep_valid_preferences_and_close_after_acknowledgment();
   asynchronous_open_coalesces_navigation_and_keeps_preferences_editable_after_startup_status_failure();
   every_slot_shows_its_inline_error();
@@ -268,7 +271,7 @@ fn asynchronous_capture_cancellation_rejection_and_failed_save_restore_shortcuts
   f.app
     .isolate_config_path(folder.path().join("preferences.json"));
   let action = ShortcutAction::ScreenshotArea;
-  begin_capture(10, action.id());
+  begin_capture(10, action.id(), false);
   cancel_capture(10, false);
   drain_until(|| !f.controller.borrow().capture_busy);
   assert!(f.controller.borrow().capture.is_none());
@@ -279,7 +282,7 @@ fn asynchronous_capture_cancellation_rejection_and_failed_save_restore_shortcuts
     "scripted native shortcut conflict",
   );
   let initial = Config::current(&f.app).screenshot_area_shortcut;
-  begin_capture(10, action.id());
+  begin_capture(10, action.id(), false);
   drain_until(|| f.controller.borrow().capture.is_some());
   capture_key(rejected.into());
   drain_until(|| !f.controller.borrow().capture_busy);
@@ -300,7 +303,7 @@ fn asynchronous_capture_cancellation_rejection_and_failed_save_restore_shortcuts
   );
   f.app
     .isolate_config_path(folder.path().join("missing/preferences.json"));
-  begin_capture(10, action.id());
+  begin_capture(10, action.id(), false);
   drain_until(|| f.controller.borrow().capture.is_some());
   capture_key("Ctrl+Alt+F9".into());
   drain_until(|| !f.controller.borrow().capture_busy);
@@ -319,7 +322,7 @@ fn asynchronous_capture_cancellation_rejection_and_failed_save_restore_shortcuts
   // Use another presenter to exercise close while the lease worker is still acquiring.
   drop(f);
   let f = Fixture::new();
-  begin_capture(10, action.id());
+  begin_capture(10, action.id(), false);
   close_requested(10);
   drain_until(|| current().is_none());
   assert!(f.controller.borrow().capture.is_none());
@@ -408,7 +411,7 @@ fn asynchronous_save_capture_and_action_completion_keep_thread_and_disk_ownershi
   let persisted: Config = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
   assert!(!persisted.show_cursor);
   for edit in [Some("Ctrl+Alt+F9"), None, Some("invalid!binding")] {
-    begin_capture(10, ShortcutAction::ScreenshotArea.id());
+    begin_capture(10, ShortcutAction::ScreenshotArea.id(), false);
     drain_until(|| f.controller.borrow().capture.is_some());
     assert!(f.controller.borrow().capture_busy);
     if let Some(binding) = edit {
@@ -1009,7 +1012,7 @@ fn deferred_capture_and_action_slots_are_bounded_and_cancellable() {
     matches!(&f.controller.borrow().after_save,Some(AfterSave::Action(action))if action=="import")
   );
   let action = ShortcutAction::ScreenshotArea;
-  begin_capture(10, action.id());
+  begin_capture(10, action.id(), false);
   assert!(matches!(
     f.controller.borrow().after_save,
     Some(AfterSave::Capture(_))
@@ -1022,4 +1025,33 @@ fn deferred_capture_and_action_slots_are_bounded_and_cancellable() {
   );
   finish_save(10, request, Err("save prerequisite failed".into()));
   assert!(f.window.global::<SettingsState>().get_save_failed());
+}
+
+/// The clear button empties a set shortcut through the capture lease without showing the
+/// listening state, and the shortcuts come back once it is saved.
+fn clear_button_empties_a_shortcut_and_restores_the_others() {
+  let folder = tempfile::tempdir().unwrap();
+  let f = Fixture::new();
+  f.app
+    .isolate_config_path(folder.path().join("preferences.json"));
+  let action = ShortcutAction::ScreenshotArea;
+  assert!(!Config::current(&f.app).screenshot_area_shortcut.is_empty());
+  begin_capture(10, action.id(), true);
+  assert!(f.controller.borrow().capture_busy);
+  drain_until(|| !f.controller.borrow().capture_busy);
+  assert!(Config::current(&f.app).screenshot_area_shortcut.is_empty());
+  assert!(f.controller.borrow().capture.is_none());
+  assert!(
+    f.window
+      .global::<SettingsState>()
+      .get_capture_target()
+      .is_empty()
+  );
+  assert!(f.window.global::<Interaction>().get_editable());
+  assert!(
+    !f.app
+      .try_state::<crate::shortcuts::ShortcutStateHolder>()
+      .unwrap()
+      .is_shortcuts_disabled()
+  );
 }

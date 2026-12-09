@@ -17,6 +17,8 @@ use windows::Win32::{
   },
 };
 
+/// The Settings window's top-left corner: physical pixels on Windows, points on macOS, as each
+/// places windows.
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
 struct Position {
   x: i32,
@@ -129,8 +131,29 @@ fn write(path: &std::path::Path, position: Position) -> anyhow::Result<()> {
   .context("Replace saved settings placement")
 }
 
+/// A work area's edges: left, top, right, bottom.
+#[cfg(not(target_os = "linux"))]
+struct Work {
+  left: i32,
+  top: i32,
+  right: i32,
+  bottom: i32,
+}
+
 #[cfg(windows)]
-fn fit(saved: Option<Position>, work: RECT, size: (i32, i32)) -> Position {
+impl From<RECT> for Work {
+  fn from(rect: RECT) -> Self {
+    Self {
+      left: rect.left,
+      top: rect.top,
+      right: rect.right,
+      bottom: rect.bottom,
+    }
+  }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn fit(saved: Option<Position>, work: Work, size: (i32, i32)) -> Position {
   let max_x = (work.right - size.0).max(work.left);
   let max_y = (work.bottom - size.1).max(work.top);
   match saved {
@@ -151,9 +174,79 @@ pub(super) fn restore(window: &SettingsWindow) -> Result<(), String> {
 }
 
 /// On Wayland the compositor places windows; applications cannot. X11 placement is not ported.
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
 fn restore_inner(_window: &SettingsWindow) -> anyhow::Result<()> {
   Ok(())
+}
+
+/// The saved corner on the screen it was on, else centered on the pointer's screen, kept inside
+/// the screen's visible area (below the menu bar, beside the Dock).
+#[cfg(target_os = "macos")]
+fn restore_inner(window: &SettingsWindow) -> anyhow::Result<()> {
+  let Some(main) = objc2::MainThreadMarker::new() else {
+    return Ok(());
+  };
+  let saved = STATE.with(|state| state.borrow().as_ref().and_then(|state| state.saved));
+  let point = match saved {
+    Some(p) => (f64::from(p.x), f64::from(p.y)),
+    None => pointer(),
+  };
+  let (frame, work) = screen_at(main, point)?;
+  let on_screen = saved.filter(|p| {
+    let (x, y) = (f64::from(p.x), f64::from(p.y));
+    x >= frame.0 && x < frame.2 && y >= frame.1 && y < frame.3
+  });
+  let size = (
+    window.get_initial_width().round() as i32,
+    window.get_initial_height().round() as i32,
+  );
+  let position = fit(on_screen, work, size);
+  window.window().set_position(slint::LogicalPosition::new(
+    position.x as f32,
+    position.y as f32,
+  ));
+  Ok(())
+}
+
+/// The pointer in global points (top-left origin, y down).
+#[cfg(target_os = "macos")]
+fn pointer() -> (f64, f64) {
+  let location = objc2_app_kit::NSEvent::mouseLocation();
+  let (x, y, _, _) = crate::overlay::panel_macos::points(objc2_foundation::NSRect::new(
+    location,
+    objc2_foundation::NSSize::new(0.0, 0.0),
+  ));
+  (x, y)
+}
+
+/// The frame (global points) and rounded visible area of the screen holding `point`, or of the
+/// main screen when none does, as Windows takes the nearest monitor. AppKit lists screens on the
+/// main thread only, which Slint's owner thread is outside headless tests; those place nothing.
+#[cfg(target_os = "macos")]
+fn screen_at(
+  main: objc2::MainThreadMarker,
+  point: (f64, f64),
+) -> anyhow::Result<((f64, f64, f64, f64), Work)> {
+  use crate::overlay::panel_macos::points;
+  let screens = objc2_app_kit::NSScreen::screens(main);
+  let screen = screens
+    .iter()
+    .find(|screen| {
+      let (left, top, right, bottom) = points(screen.frame());
+      point.0 >= left && point.0 < right && point.1 >= top && point.1 < bottom
+    })
+    .or_else(|| screens.firstObject())
+    .context("No screen to place the window on")?;
+  let (left, top, right, bottom) = points(screen.visibleFrame());
+  Ok((
+    points(screen.frame()),
+    Work {
+      left: left.ceil() as i32,
+      top: top.ceil() as i32,
+      right: right.floor() as i32,
+      bottom: bottom.floor() as i32,
+    },
+  ))
 }
 
 #[cfg(windows)]
@@ -182,7 +275,7 @@ fn restore_inner(window: &SettingsWindow) -> anyhow::Result<()> {
       && p.y >= info.rcMonitor.top
       && p.y < info.rcMonitor.bottom
   });
-  let position = fit(on_monitor, info.rcWork, size);
+  let position = fit(on_monitor, info.rcWork.into(), size);
   window
     .window()
     .set_position(slint::PhysicalPosition::new(position.x, position.y));
@@ -222,12 +315,27 @@ pub(super) fn center_on_pointer(
 }
 
 /// On Wayland the compositor places windows; applications cannot. X11 placement is not ported.
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
 fn center_on_pointer_inner(
   _window: &slint::Window,
   _width: f32,
   _height: f32,
 ) -> anyhow::Result<()> {
+  Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn center_on_pointer_inner(window: &slint::Window, width: f32, height: f32) -> anyhow::Result<()> {
+  let Some(main) = objc2::MainThreadMarker::new() else {
+    return Ok(());
+  };
+  let (_, work) = screen_at(main, pointer())?;
+  let size = (width.round() as i32, height.round() as i32);
+  let position = fit(None, work, size);
+  window.set_position(slint::LogicalPosition::new(
+    position.x as f32,
+    position.y as f32,
+  ));
   Ok(())
 }
 
@@ -244,7 +352,11 @@ fn center_on_pointer_inner(window: &slint::Window, width: f32, height: f32) -> a
     unsafe { GetMonitorInfoW(monitor, &mut info) }.as_bool(),
     "Cannot query pointer monitor work area"
   );
-  let position = fit(None, info.rcWork, physical_size(monitor, width, height)?);
+  let position = fit(
+    None,
+    info.rcWork.into(),
+    physical_size(monitor, width, height)?,
+  );
   window.set_position(slint::PhysicalPosition::new(position.x, position.y));
   Ok(())
 }
@@ -254,10 +366,18 @@ pub(super) fn remember(window: &SettingsWindow) {
     if native.is_minimized() == Some(true) {
       return;
     }
-    match native.outer_position() {
-      Ok(p) => STATE.with(|state| {
+    // macOS places windows in points, so the corner is kept in points there.
+    #[cfg(target_os = "macos")]
+    let corner = native
+      .outer_position()
+      .map(|p| p.to_logical::<f64>(native.scale_factor()))
+      .map(|p| (p.x.round() as i32, p.y.round() as i32));
+    #[cfg(not(target_os = "macos"))]
+    let corner = native.outer_position().map(|p| (p.x, p.y));
+    match corner {
+      Ok((x, y)) => STATE.with(|state| {
         if let Some(state) = state.borrow_mut().as_mut() {
-          let position = Position { x: p.x, y: p.y };
+          let position = Position { x, y };
           state.saved = Some(position);
           if state.sender.send(Some(position)).is_err() {
             tracing::error!("Settings placement persistence worker disconnected");
@@ -370,21 +490,24 @@ mod tests {
       Some("ui-state.json")
     );
   }
-  #[cfg(windows)]
+  #[cfg(not(target_os = "linux"))]
   #[test]
   fn centers_and_clamps_in_work_area_with_negative_origin() {
-    let work = RECT {
+    let work = || Work {
       left: -1920,
       top: 40,
       right: 0,
       bottom: 1080,
     };
-    assert_eq!(fit(None, work, (640, 640)), Position { x: -1280, y: 240 });
+    assert_eq!(fit(None, work(), (640, 640)), Position { x: -1280, y: 240 });
     assert_eq!(
-      fit(Some(Position { x: -100, y: 900 }), work, (960, 960)),
+      fit(Some(Position { x: -100, y: 900 }), work(), (960, 960)),
       Position { x: -960, y: 120 }
     );
-    assert_eq!(fit(None, work, (3000, 2000)), Position { x: -1920, y: 40 });
+    assert_eq!(
+      fit(None, work(), (3000, 2000)),
+      Position { x: -1920, y: 40 }
+    );
   }
   #[test]
   fn persistence_replaces_previous_position() {

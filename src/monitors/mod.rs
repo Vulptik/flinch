@@ -17,12 +17,28 @@ use windows as platform;
 #[cfg(windows)]
 pub use windows::*;
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
 mod linux;
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
 use linux as platform;
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
 pub use linux::*;
+
+#[cfg(target_os = "macos")]
+mod macos;
+#[cfg(target_os = "macos")]
+use macos as platform;
+#[cfg(target_os = "macos")]
+pub use macos::*;
+
+#[cfg(not(windows))]
+mod desktop;
+#[cfg(target_os = "macos")]
+pub(crate) use desktop::display_with_id;
+#[cfg(not(windows))]
+pub use desktop::{list_monitors, monitor_at_point_impl};
+#[cfg(not(windows))]
+pub(crate) use desktop::{named_monitors, native_recording_area};
 
 /// Monitor information with bounds in physical pixels.
 ///
@@ -95,7 +111,7 @@ pub fn smallest_scale_in(monitors: &[MonitorInfo], x: i32, y: i32, width: u32, h
 /// Returns `None` if no monitor contains the point (shouldn't happen with
 /// `MONITOR_DEFAULTTONEAREST` on Windows).
 pub fn monitor_at_point(x: i32, y: i32) -> Option<MonitorInfo> {
-  platform::monitor_at_point_impl(x, y)
+  monitor_at_point_impl(x, y)
 }
 
 /// Get the monitor currently under the cursor.

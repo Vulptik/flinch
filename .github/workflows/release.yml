@@ -1,9 +1,9 @@
 name: Pre-release check
 
 # Run manually on main (or a hotfix branch) before tagging, and again automatically on the
-# release tag. On a tag it also builds the direct-download installer and the Linux .deb, .rpm,
-# .tar.gz and Flatpak, attests where they came from and attaches them to a draft GitHub release
-# for the maintainer to test and publish. The Store MSIX is built and submitted locally from the
+# release tag. On a tag it also builds the direct-download installer, the Linux .deb, .rpm,
+# .tar.gz and Flatpak, and the macOS disk images, attests where they came from and attaches them
+# to a draft GitHub release for the maintainer to test and publish. The Store MSIX is built and submitted locally from the
 # same tag. A beta tag (v1.3.0-beta.1) builds the same files for testing before the release; its
 # draft is a pre-release, which installed copies never see: their update check reads GitHub's
 # latest release, and that is never a pre-release.
@@ -203,6 +203,30 @@ jobs:
       - name: Rust unit tests
         run: cargo xtask test:linux
 
+  # The macOS checks and tests: formatting, Clippy and the library tests of the crates macOS builds.
+  macos-tests:
+    needs: [version]
+    runs-on: macos-15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Setup Rust
+        # Installs the exact Rust and components named in rust-toolchain.toml.
+        run: rustup toolchain install
+
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: . -> target
+          shared-key: macos
+
+      - name: Format and Clippy
+        run: cargo xtask check:macos
+
+      - name: Rust unit tests
+        run: cargo xtask test:macos
+
   # The builds start with the tests; the files reach a release only through the `release` job.
   installer:
     needs: [version]
@@ -326,10 +350,44 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
+  # The Apple silicon and Intel disk images, macOS 15+. Without a Developer ID they are signed ad
+  # hoc; FLINCH_MACOS_IDENTITY and FLINCH_NOTARY_PROFILE turn on signing and notarization.
+  macos-packages:
+    needs: [version]
+    if: github.ref_type == 'tag'
+    runs-on: macos-15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Setup Rust
+        # The exact Rust named in rust-toolchain.toml, with both Mac targets.
+        run: |
+          rustup toolchain install
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin
+
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: . -> target
+
+      - name: Build the disk images
+        run: cargo xtask pack:macos
+
+      - name: Hand the disk images to the release job
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-macos
+          path: |
+            artifacts/macos/Flinch-*-arm64.dmg
+            artifacts/macos/Flinch-*-x86_64.dmg
+          if-no-files-found: error
+          retention-days: 1
+
   # Every test and build passed: attest the files and attach them to a draft release, which only
   # the maintainer publishes. A beta's draft is a pre-release.
   release:
-    needs: [checks, coverage, unit-tests, app-tests, linux-tests, installer, linux-packages, linux-flatpak]
+    needs: [checks, coverage, unit-tests, app-tests, linux-tests, macos-tests, installer, linux-packages, linux-flatpak, macos-packages]
     if: github.ref_type == 'tag'
     runs-on: ubuntu-latest
     permissions:
@@ -344,7 +402,7 @@ jobs:
     steps:
       - name: Collect the built files
         run: |
-          for name in release-installer release-linux-packages release-linux-flatpak; do
+          for name in release-installer release-linux-packages release-linux-flatpak release-macos; do
             gh run download "$GITHUB_RUN_ID" --name "$name" --dir release
           done
           ls -l release
@@ -356,7 +414,7 @@ jobs:
           app="${version%%-*}"
           for file in "Flinch_${app}_x64-setup.exe" "Flinch_${app}_x64-setup.exe.sha256" version.json \
             "flinch_${app}_amd64.deb" "flinch-${app}-1.x86_64.rpm" "flinch-${app}-x86_64.tar.gz" \
-            "flinch-${app}.flatpak"; do
+            "flinch-${app}.flatpak" "Flinch-${app}-arm64.dmg" "Flinch-${app}-x86_64.dmg"; do
             test -f "release/$file" || { echo "Missing release file $file"; exit 1; }
           done
 
@@ -370,6 +428,7 @@ jobs:
             release/flinch-*.x86_64.rpm
             release/flinch-*-x86_64.tar.gz
             release/flinch-*.flatpak
+            release/Flinch-*.dmg
 
       # A draft is invisible to installed copies until the maintainer publishes it.
       - name: Attach the files to a draft release
@@ -382,7 +441,7 @@ jobs:
 
   # The builds' artifacts only carried files to `release`; they go whether it ran or not.
   cleanup:
-    needs: [release, installer, linux-packages, linux-flatpak]
+    needs: [release, installer, linux-packages, linux-flatpak, macos-packages]
     if: always() && github.ref_type == 'tag'
     runs-on: ubuntu-latest
     permissions:

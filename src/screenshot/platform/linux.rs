@@ -80,8 +80,8 @@ pub fn capture_virtual_desktop_rgba() -> Result<(i32, i32, u32, u32, Vec<u8>)> {
 
 /// The desktop straight from the compositor, or `None` when the portal has to take it; a failed
 /// copy is logged and left to the portal too.
-fn direct_capture() -> Option<compositor::Desktop> {
-  type Route = fn() -> Result<Option<compositor::Desktop>>;
+fn direct_capture() -> Option<super::stitch::Desktop> {
+  type Route = fn() -> Result<Option<super::stitch::Desktop>>;
   let routes: [(&str, Route); 2] = [("Compositor", compositor::capture), ("KWin", kwin::capture)];
   routes.into_iter().find_map(|(route, capture)| match capture() {
     Ok(desktop) => desktop,

@@ -12,8 +12,11 @@ mod notification;
 pub mod screenshot;
 #[cfg(windows)]
 mod support;
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
 #[path = "support_linux.rs"]
+mod support;
+#[cfg(target_os = "macos")]
+#[path = "support_macos.rs"]
 mod support;
 mod system;
 mod validation;

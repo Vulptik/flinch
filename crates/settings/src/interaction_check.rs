@@ -59,7 +59,7 @@ pub const ACTIONS: &[&str] = &[
   "reset-folder-videos",
   "reset-filename",
   "reset-subfolder",
-  "developer-blog",
+  "github",
   "feedback",
   "bug",
   "copy-diagnostics",
@@ -80,8 +80,27 @@ pub fn click(window: &slint::Window, x: f32, y: f32) {
   });
 }
 
+/// Where the page's scroll area starts (x 218, y 139), past the header, the sidebar and the page
+/// header, from the place the fixtures count page points from (x 202, y 50). The page area shows
+/// fixture y 50 to 561; points below that are scrolled into view first.
+pub const CONTENT_OFFSET: (f32, f32) = (16.0, 89.0);
+
+/// The last fixture y the page area shows without scrolling.
+const FOLD: f32 = 545.0;
+
+/// Clicks a point of the page, given as the fixtures write it.
+pub fn click_content(window: &slint::Window, x: f32, y: f32) {
+  let position = content_point(x, y);
+  click(window, position.x, position.y);
+}
+
+/// A point of the page, given as the fixtures write it, in window coordinates.
+fn content_point(x: f32, y: f32) -> slint::LogicalPosition {
+  slint::LogicalPosition::new(x + CONTENT_OFFSET.0, y + CONTENT_OFFSET.1)
+}
+
 fn wheel(window: &slint::Window, delta_y: f32) {
-  let position = slint::LogicalPosition::new(400.0, 400.0);
+  let position = content_point(400.0, 400.0);
   window.dispatch_event(WindowEvent::PointerMoved { position });
   window.dispatch_event(WindowEvent::PointerScrolled {
     position,
@@ -90,16 +109,27 @@ fn wheel(window: &slint::Window, delta_y: f32) {
   });
 }
 
+/// Scrolls a point below the fold into view and returns how far the page moved (negative), or 0.
+fn reveal(window: &SettingsWindow, y: f32) -> f32 {
+  if y <= FOLD {
+    return 0.0;
+  }
+  wheel(window.window(), FOLD / 2.0 - y);
+  window.get_content_scroll_y()
+}
+
+/// Returns the page to its top after [`reveal`].
+fn unreveal(window: &SettingsWindow, scrolled: f32) {
+  if scrolled != 0.0 {
+    wheel(window.window(), -scrolled);
+  }
+}
+
 /// Rows below the fold are scrolled into view; the page returns to the top after.
 pub(crate) fn click_shortcut_row(window: &SettingsWindow, y: f32) {
-  let below_fold = y > 620.0;
-  if below_fold {
-    wheel(window.window(), -200.0);
-  }
-  click(window.window(), 500.0, y + window.get_content_scroll_y());
-  if below_fold {
-    wheel(window.window(), 200.0);
-  }
+  let scrolled = reveal(window, y);
+  click_content(window.window(), 500.0, y + scrolled);
+  unreveal(window, scrolled);
 }
 
 fn key(window: &slint::Window, text: slint::SharedString) {
@@ -135,29 +165,33 @@ fn expect(edits: &Edits, expected: PreferenceEdit, context: &str) -> Result<(), 
   Ok(())
 }
 
-/// Hotkeys page rows, in visual order: capture target and vertical click position.
+/// Hotkeys page rows, in visual order: capture target and vertical click position (each field's
+/// centre). A row is 58 px, or 62 px with a description, with a 1 px divider between rows; a
+/// section heading is 44 px.
 pub(crate) const SHORTCUT_ROWS: [(&str, f32); 11] = [
-  ("screenshot-area", 110.0),
-  ("screenshot-fullscreen", 170.0),
-  ("screenshot-window", 229.0),
-  ("screenshot-edit", 289.0),
-  ("last-region", 349.0),
-  ("gif", 453.0),
-  ("video-area", 557.0),
-  ("video-fullscreen", 616.0),
-  ("video-window", 675.0),
-  ("copy-text", 779.0),
-  ("pick-color", 839.0),
+  ("screenshot-area", 123.0),
+  ("screenshot-fullscreen", 182.0),
+  ("screenshot-window", 241.0),
+  ("screenshot-edit", 302.0),
+  ("last-region", 365.0),
+  ("gif", 469.0),
+  ("video-area", 571.0),
+  ("video-fullscreen", 630.0),
+  ("video-window", 689.0),
+  ("copy-text", 793.0),
+  ("pick-color", 854.0),
 ];
 
-pub(crate) const ABOUT_ACTIONS: [(&str, f32, f32); 7] = [
-  ("developer-blog", 590.0, 61.0),
-  ("feedback", 275.0, 103.0),
-  ("bug", 400.0, 143.0),
-  ("copy-diagnostics", 570.0, 226.0),
-  ("logs", 606.0, 226.0),
-  ("rate", 400.0, 492.0),
-  ("privacy", 400.0, 183.0),
+/// The footer's links, in window coordinates: the footer is the same on every page.
+pub(crate) const FOOTER_ACTIONS: [(&str, f32, f32); 1] = [("github", 610.0, 670.0)];
+
+pub(crate) const ABOUT_ACTIONS: [(&str, f32, f32); 6] = [
+  ("feedback", 275.0, 118.0),
+  ("bug", 400.0, 158.0),
+  ("copy-diagnostics", 570.0, 249.0),
+  ("logs", 606.0, 249.0),
+  ("rate", 400.0, 523.0),
+  ("privacy", 400.0, 198.0),
 ];
 
 pub fn run(window: &SettingsWindow) -> Result<usize, String> {
@@ -187,12 +221,12 @@ pub fn run(window: &SettingsWindow) -> Result<usize, String> {
     .global::<SettingsState>()
     .on_reset_request(move || *received.borrow_mut() += 1);
   // Explicit expected values ensure a swapped field or option is caught. Each y is a point on the
-  // dropdown's trigger, about 2.5 px below its centre (pages start 8 px below the search field).
+  // dropdown's trigger, about 2.5 px below its centre; the pickers' y is their first option.
   let dropdowns = [
     (
       "language",
       0,
-      120.0,
+      123.5,
       vec![
         Language("en".into()),
         Language("fr".into()),
@@ -204,7 +238,7 @@ pub fn run(window: &SettingsWindow) -> Result<usize, String> {
     (
       "notification-duration-index",
       1,
-      230.0,
+      253.5,
       vec![
         NotificationDuration(1000),
         NotificationDuration(3000),
@@ -215,7 +249,7 @@ pub fn run(window: &SettingsWindow) -> Result<usize, String> {
     (
       "notification-position-index",
       1,
-      277.0,
+      375.0,
       vec![
         NotificationPosition("top-right".into()),
         NotificationPosition("top-left".into()),
@@ -226,7 +260,7 @@ pub fn run(window: &SettingsWindow) -> Result<usize, String> {
     (
       "format-index",
       3,
-      120.0,
+      123.5,
       vec![
         ScreenshotFormat("png".into()),
         ScreenshotFormat("jpg".into()),
@@ -236,7 +270,7 @@ pub fn run(window: &SettingsWindow) -> Result<usize, String> {
     (
       "screenshot-quality-index",
       3,
-      175.0,
+      178.5,
       vec![
         ScreenshotQuality(50),
         ScreenshotQuality(75),
@@ -246,14 +280,14 @@ pub fn run(window: &SettingsWindow) -> Result<usize, String> {
     (
       "gif-duration-index",
       3,
-      325.0,
+      343.5,
       vec![GifDuration(10), GifDuration(20), GifDuration(30)],
     ),
-    ("gif-fps-index", 3, 380.0, vec![GifFps(15), GifFps(30)]),
+    ("gif-fps-index", 3, 402.5, vec![GifFps(15), GifFps(30)]),
     (
       "capture-delay-index",
       7,
-      212.0,
+      253.5,
       vec![
         CaptureDelay(0),
         CaptureDelay(3),
@@ -264,7 +298,7 @@ pub fn run(window: &SettingsWindow) -> Result<usize, String> {
     (
       "video-quality-index",
       4,
-      120.0,
+      123.5,
       vec![
         VideoQuality("low".into()),
         VideoQuality("medium".into()),
@@ -274,13 +308,13 @@ pub fn run(window: &SettingsWindow) -> Result<usize, String> {
     (
       "video-fps-index",
       4,
-      175.0,
+      178.5,
       vec![VideoFps(30), VideoFps(60)],
     ),
     (
       "folder-index",
       5,
-      142.0,
+      131.0,
       vec![
         SaveLocation("system_folders".into()),
         SaveLocation("single_folder".into()),
@@ -289,7 +323,7 @@ pub fn run(window: &SettingsWindow) -> Result<usize, String> {
     (
       "microphone-index",
       4,
-      520.0,
+      563.5,
       vec![
         Microphone(None),
         Microphone(Some(crate::edit::MicrophoneChoice {
@@ -381,19 +415,21 @@ pub fn run(window: &SettingsWindow) -> Result<usize, String> {
         for keyboard in [false, true] {
           let position_picker = *field == "notification-position-index";
           let folder_picker = *field == "folder-index";
+          let mut scrolled = 0.0;
           if position_picker {
-            let x = [370.0, 270.0, 570.0, 470.0][index];
-            click(window.window(), x, 310.0);
+            let x = [361.0, 257.0, 569.0, 465.0][index];
+            click_content(window.window(), x, *y);
             if keyboard {
               expect(&edits, expected.clone(), "Position picker focus click")?;
             }
           } else if folder_picker {
-            click(window.window(), 500.0, 107.0 + index as f32 * 66.0);
+            click_content(window.window(), 500.0, *y + index as f32 * 66.0);
             if keyboard {
               expect(&edits, expected.clone(), "Folder picker focus click")?;
             }
           } else {
-            click(window.window(), 540.0, *y);
+            scrolled = reveal(window, *y);
+            click_content(window.window(), 540.0, *y + scrolled);
           }
           window
             .window()
@@ -413,14 +449,19 @@ pub fn run(window: &SettingsWindow) -> Result<usize, String> {
             key(window.window(), "\n".into());
           } else {
             // The option's centre: half the 34 px trigger, the popup's 6 px gap and 4 px
-            // padding, then half a 34 px option, from the trigger's centre. Aiming at the
-            // centre, not an edge, keeps a small layout shift from missing the option.
+            // padding, then half a 34 px option, from the trigger's centre. A popup that would
+            // pass the window's bottom is moved up to fit, so its top is clamped too. Aiming at
+            // the centre, not an edge, keeps a small layout shift from missing the option.
+            let trigger = *y - 2.5 + scrolled + CONTENT_OFFSET.1;
+            let popup_height = choices.len() as f32 * 34.0 + 8.0;
+            let top = (trigger + 23.0).min(window.get_initial_height() - popup_height);
             click(
               window.window(),
-              540.0,
-              *y - 2.5 + 44.0 + index as f32 * 34.0,
+              540.0 + CONTENT_OFFSET.0,
+              top + 4.0 + 17.0 + index as f32 * 34.0,
             );
           }
+          unreveal(window, scrolled);
           window
             .window()
             .take_snapshot()
@@ -505,21 +546,24 @@ pub fn run(window: &SettingsWindow) -> Result<usize, String> {
     // Action callbacks use the actual production hit areas and focused keys.
     // No external program, file picker or clipboard is invoked by this fixture.
     for (action, page, x, y) in [
-      ("download-update", 0, 280.0, 252.0),
-      ("import", 0, 280.0, 303.0),
-      ("export", 0, 280.0, 351.0),
-      ("open-screenshots", 5, 300.0, 257.0),
-      ("open-videos", 5, 300.0, 309.0),
-      ("pick-folder-together", 5, 560.0, 251.0),
-      ("pick-folder-screenshots", 5, 560.0, 257.0),
-      ("pick-folder-videos", 5, 560.0, 309.0),
-      ("reset-folder-together", 5, 598.0, 251.0),
-      ("reset-folder-screenshots", 5, 598.0, 257.0),
-      ("reset-folder-videos", 5, 598.0, 309.0),
+      ("download-update", 0, 260.0, 288.0),
+      ("import", 0, 313.0, 429.0),
+      ("export", 0, 513.0, 429.0),
+      ("open-screenshots", 5, 300.0, 269.0),
+      ("open-videos", 5, 300.0, 321.0),
+      ("pick-folder-together", 5, 551.0, 263.0),
+      ("pick-folder-screenshots", 5, 551.0, 269.0),
+      ("pick-folder-videos", 5, 551.0, 321.0),
+      ("reset-folder-together", 5, 598.0, 263.0),
+      ("reset-folder-screenshots", 5, 598.0, 269.0),
+      ("reset-folder-videos", 5, 598.0, 321.0),
     ]
     .into_iter()
     .chain(ABOUT_ACTIONS.map(|(action, x, y)| (action, 6, x, y)))
-    {
+    // The loop clicks page points; taking the offset away here lets it add it back.
+    .chain(
+      FOOTER_ACTIONS.map(|(action, x, y)| (action, 0, x - CONTENT_OFFSET.0, y - CONTENT_OFFSET.1)),
+    ) {
       ui::apply_snapshot(window, &snapshot, &presentation)?;
       if page == 6 {
         window.global::<SettingsState>().set_channel("msix".into());
@@ -543,7 +587,7 @@ pub fn run(window: &SettingsWindow) -> Result<usize, String> {
         .map_err(|error| error.to_string())?;
       for keyboard in [false, true] {
         actions.borrow_mut().clear();
-        click(window.window(), x, y);
+        click_content(window.window(), x, y);
         if keyboard {
           if std::mem::take(&mut *actions.borrow_mut()) != [action] {
             return Err(format!("{locale}/{action}: focus click did not dispatch"));
@@ -558,10 +602,13 @@ pub fn run(window: &SettingsWindow) -> Result<usize, String> {
         count += 1;
       }
       window.global::<Interaction>().set_editable(false);
-      click(window.window(), x, y);
+      click_content(window.window(), x, y);
       key(window.window(), "\n".into());
       if !actions.borrow().is_empty() {
-        return Err(format!("{locale}/{action}: disabled action dispatched"));
+        return Err(format!(
+          "{locale}/{action}: disabled action dispatched {:?}",
+          actions.borrow()
+        ));
       }
       window.global::<Interaction>().set_editable(true);
       let before = window
@@ -620,13 +667,13 @@ pub fn run(window: &SettingsWindow) -> Result<usize, String> {
       .take_snapshot()
       .map_err(|error| error.to_string())?;
     *resets.borrow_mut() = 0;
-    click(window.window(), 280.0, 399.0);
+    click_content(window.window(), 568.0, 515.0);
     key(window.window(), "\n".into());
     if *resets.borrow() != 2 {
       return Err(format!("{locale}: reset did not request confirmation"));
     }
     window.global::<Interaction>().set_editable(false);
-    click(window.window(), 280.0, 399.0);
+    click_content(window.window(), 568.0, 515.0);
     if *resets.borrow() != 2 {
       return Err(format!("{locale}: disabled reset requested confirmation"));
     }
@@ -639,7 +686,7 @@ pub fn run(window: &SettingsWindow) -> Result<usize, String> {
       .take_snapshot()
       .map_err(|error| error.to_string())?;
     for keyboard in [false, true] {
-      click(window.window(), 580.0, 266.0);
+      click_content(window.window(), 590.0, 313.0);
       if keyboard {
         actions.borrow_mut().clear();
         key(window.window(), "\n".into());
@@ -657,64 +704,64 @@ pub fn run(window: &SettingsWindow) -> Result<usize, String> {
       .window()
       .take_snapshot()
       .map_err(|error| error.to_string())?;
-    click(window.window(), 580.0, 266.0);
+    click_content(window.window(), 590.0, 313.0);
     if !actions.borrow().is_empty() {
       return Err(format!("{locale}: notification test ignored cooldown"));
     }
     window.global::<SettingsState>().set_preview_cooldown(0);
     for (field, page, y, expected) in [
-      ("boot", 0, 167.0, AutoStart(true)),
-      ("updates", 0, 210.0, CheckForUpdates(false)),
-      ("notifications", 1, 112.0, NotificationsEnabled(false)),
+      ("boot", 0, 180.0, AutoStart(true)),
+      ("updates", 0, 243.0, CheckForUpdates(false)),
+      ("notifications", 1, 125.0, NotificationsEnabled(false)),
       (
         "sound",
         1,
-        155.0,
+        188.0,
         NotificationSound(!snapshot.notification_sound),
       ),
       (
         "hardware",
         4,
-        222.0,
+        235.0,
         HardwareEncoding(!snapshot.video_hardware_encoding),
       ),
-      ("audio", 4, 265.0, RecordAudio(!snapshot.record_audio)),
-      ("cursor", 4, 314.0, ShowCursor(!snapshot.show_cursor)),
-      ("clicks", 4, 363.0, ShowClicks(!snapshot.show_clicks)),
+      ("audio", 4, 298.0, RecordAudio(!snapshot.record_audio)),
+      ("cursor", 4, 354.0, ShowCursor(!snapshot.show_cursor)),
+      ("clicks", 4, 403.0, ShowClicks(!snapshot.show_clicks)),
       (
         "microphone",
         4,
-        457.0,
+        502.0,
         RecordMicrophone(!snapshot.record_microphone),
       ),
       (
         "large-png-as-jpg",
         3,
-        219.0,
+        235.0,
         LargePngAsJpg(!snapshot.screenshot_large_png_as_jpg),
       ),
       (
         "gif-cursor",
         3,
-        424.0,
+        452.0,
         GifShowCursor(!snapshot.gif_show_cursor),
       ),
       (
         "gif-clicks",
         3,
-        473.0,
+        501.0,
         GifShowClicks(!snapshot.gif_show_clicks),
       ),
       (
         "magnifier",
         7,
-        109.0,
+        125.0,
         SelectionMagnifier(!snapshot.selection_magnifier),
       ),
       (
         "copy-text-direct",
         7,
-        158.0,
+        188.0,
         CopyTextDirect(!snapshot.copy_text_direct),
       ),
     ] {
@@ -725,7 +772,7 @@ pub fn run(window: &SettingsWindow) -> Result<usize, String> {
         .window()
         .take_snapshot()
         .map_err(|error| error.to_string())?;
-      click(window.window(), 575.0, y);
+      click_content(window.window(), 594.0, y);
       expect(
         &edits,
         expected.clone(),
@@ -769,7 +816,7 @@ pub fn run(window: &SettingsWindow) -> Result<usize, String> {
       .window()
       .take_snapshot()
       .map_err(|error| error.to_string())?;
-    click(window.window(), 540.0, 324.0);
+    click_content(window.window(), 540.0, 354.0);
     if !window
       .global::<SettingsState>()
       .get_filename_customization_expanded()
@@ -796,7 +843,7 @@ pub fn run(window: &SettingsWindow) -> Result<usize, String> {
       ));
     }
     count += 3;
-    click(window.window(), 602.0, 324.0);
+    click_content(window.window(), 602.0, 354.0);
     if std::mem::take(&mut *actions.borrow_mut()) != ["reset-filename"] {
       return Err(format!("{locale}: Filename header reset did not activate"));
     }
@@ -818,7 +865,7 @@ pub fn run(window: &SettingsWindow) -> Result<usize, String> {
       .window()
       .take_snapshot()
       .map_err(|error| error.to_string())?;
-    click(window.window(), 540.0, 281.0);
+    click_content(window.window(), 534.0, 301.0);
     if !window
       .global::<SettingsState>()
       .get_subfolder_customization_expanded()
@@ -850,7 +897,7 @@ pub fn run(window: &SettingsWindow) -> Result<usize, String> {
       ));
     }
     count += 3;
-    click(window.window(), 602.0, 281.0);
+    click_content(window.window(), 598.0, 301.0);
     if std::mem::take(&mut *actions.borrow_mut()) != ["reset-subfolder"] {
       return Err(format!("{locale}: Subfolder header reset did not activate"));
     }
@@ -873,8 +920,8 @@ pub fn run(window: &SettingsWindow) -> Result<usize, String> {
         .window()
         .take_snapshot()
         .map_err(|error| error.to_string())?;
-      for (x, y) in [(602.0, 324.0), (602.0, 281.0)] {
-        click(window.window(), x, y);
+      for (x, y) in [(602.0, 354.0), (598.0, 301.0)] {
+        click_content(window.window(), x, y);
       }
       if !actions.borrow().is_empty() {
         return Err(format!("{locale}: reset at a default value dispatched"));
@@ -895,8 +942,8 @@ pub fn run(window: &SettingsWindow) -> Result<usize, String> {
       count += 2;
     }
     for (field, y, expected) in [
-      ("filename", 405.0, Filename("fixturex".into())),
-      ("subfolder", 327.0, Subfolder("fixturex".into())),
+      ("filename", 437.0, Filename("fixturex".into())),
+      ("subfolder", 347.0, Subfolder("fixturex".into())),
     ] {
       covered.insert(field);
       ui::apply_snapshot(window, &snapshot, &presentation)?;
@@ -911,7 +958,7 @@ pub fn run(window: &SettingsWindow) -> Result<usize, String> {
         .window()
         .take_snapshot()
         .map_err(|error| error.to_string())?;
-      click(window.window(), 380.0, y);
+      click_content(window.window(), 380.0, y);
       key(window.window(), Key::End.into());
       key(window.window(), "x".into());
       expect(&edits, expected, &format!("{locale}/{field}: typing"))?;
@@ -948,19 +995,19 @@ pub fn run(window: &SettingsWindow) -> Result<usize, String> {
         .take_snapshot()
         .map_err(|error| error.to_string())?;
       window.window().dispatch_event(WindowEvent::PointerPressed {
-        position: slint::LogicalPosition::new(239.0, y),
+        position: content_point(239.0, y),
         button: PointerEventButton::Left,
       });
       for x in [248.0, 264.0, 280.0, 264.0, 248.0] {
         window.window().dispatch_event(WindowEvent::PointerMoved {
-          position: slint::LogicalPosition::new(x, y),
+          position: content_point(x, y),
         });
         let first = window
           .window()
           .take_snapshot()
           .map_err(|error| error.to_string())?;
         window.window().dispatch_event(WindowEvent::PointerMoved {
-          position: slint::LogicalPosition::new(x, y),
+          position: content_point(x, y),
         });
         let repeated = window
           .window()
@@ -974,12 +1021,12 @@ pub fn run(window: &SettingsWindow) -> Result<usize, String> {
       }
       count += 1;
       window.window().dispatch_event(WindowEvent::PointerMoved {
-        position: slint::LogicalPosition::new(550.0, y),
+        position: content_point(550.0, y),
       });
       window
         .window()
         .dispatch_event(WindowEvent::PointerReleased {
-          position: slint::LogicalPosition::new(550.0, y),
+          position: content_point(550.0, y),
           button: PointerEventButton::Left,
         });
       if field == "filename"
@@ -1098,7 +1145,7 @@ pub fn run(window: &SettingsWindow) -> Result<usize, String> {
       .window()
       .take_snapshot()
       .map_err(|error| error.to_string())?;
-    click(window.window(), 575.0, 165.0);
+    click_content(window.window(), 594.0, 180.0);
     if !edits.borrow().is_empty() {
       return Err(format!(
         "{locale}: unavailable startup control emitted edits"
@@ -1110,7 +1157,7 @@ pub fn run(window: &SettingsWindow) -> Result<usize, String> {
       .take_snapshot()
       .map_err(|error| error.to_string())?;
     let before = window.global::<SettingsState>().get_audio();
-    click(window.window(), 575.0, 265.0);
+    click_content(window.window(), 594.0, 298.0);
     expect(
       &edits,
       RecordAudio(!before),
@@ -1127,8 +1174,8 @@ pub fn run(window: &SettingsWindow) -> Result<usize, String> {
       .take_snapshot()
       .map_err(|error| error.to_string())?;
     window.global::<Interaction>().set_editable(false);
-    click(window.window(), 540.0, 112.0);
-    click(window.window(), 575.0, 265.0);
+    click_content(window.window(), 540.0, 123.0);
+    click_content(window.window(), 594.0, 298.0);
     if !edits.borrow().is_empty() {
       return Err(format!("{locale}: disabled controls emitted edits"));
     }

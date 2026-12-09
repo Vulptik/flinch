@@ -1,20 +1,25 @@
-//! A pin's pixels, shared by the Windows and Linux pin windows: its frame (a thin outline around
-//! the image and a soft shadow in the margin around it) and the image scaled to its zoom.
+//! A pin's pixels: its frame (a thin outline around the image and a soft shadow in the margin
+//! around it), drawn by the Windows and Linux pin windows, and the image scaled to its zoom, shown
+//! by the Linux and macOS ones (macOS gives its pin windows the system's shadow).
 
 /// Shadow width at 100% scaling.
+#[cfg(any(windows, target_os = "linux"))]
 const SHADOW: i32 = 12;
+#[cfg(any(windows, target_os = "linux"))]
 const SHADOW_ALPHA: f32 = 70.0;
 /// A thin gray ring separates the pin from a background of the same color, dark or light.
-const OUTLINE_GRAY: u8 = 128;
-const OUTLINE_ALPHA: u8 = 80;
+pub(crate) const OUTLINE_GRAY: u8 = 128;
+pub(crate) const OUTLINE_ALPHA: u8 = 80;
 
 /// Shadow width for a monitor's DPI.
+#[cfg(any(windows, target_os = "linux"))]
 pub(crate) fn margin(dpi: u32) -> i32 {
   (SHADOW * dpi.clamp(96, 480) as i32 + 48) / 96
 }
 
 /// Writes the window pixels, premultiplied BGRA: the image at (`margin`, `margin`), a thin
 /// outline around it and a soft shadow, slightly lower, in the margin.
+#[cfg(any(windows, target_os = "linux"))]
 pub(crate) fn compose(pixels: &mut [u8], image: &[u8], width: u32, height: u32, margin: i32) {
   let (w, h, m) = (width as i32, height as i32, margin);
   let stride = w + 2 * m;
@@ -60,12 +65,13 @@ pub(crate) fn compose(pixels: &mut [u8], image: &[u8], width: u32, height: u32, 
 }
 
 /// How much lower than the image its shadow falls.
+#[cfg(any(windows, target_os = "linux"))]
 pub(crate) fn shadow_drop(margin: i32) -> i32 {
   (margin / 4).max(1)
 }
 
 /// Resizes straight RGBA: nearest pixel when enlarging and the average of each covered block when
-/// shrinking: the image a Linux pin shows at its zoom, and the reference the Windows pin's GPU
+/// shrinking: the image a Linux or macOS pin shows at its zoom, and the reference the Windows pin's GPU
 /// scaling is measured against.
 #[cfg(any(test, not(windows)))]
 pub(crate) fn scale(

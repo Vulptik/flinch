@@ -1,6 +1,6 @@
 import { Copy } from "copy.slint";
-import { Typography, Interaction, Icon, ClickSurface, SmallButton } from "widgets.slint";
-import { Palette, TextEdit } from "std-widgets.slint";
+import { Typography, Interaction, SmallButton, WindowHeader } from "widgets.slint";
+import { Palette, ScrollView } from "std-widgets.slint";
 
 export enum TextPanelNotice { none, empty, too-large, timed-out, failed, copy-failed }
 
@@ -14,8 +14,8 @@ export component TextPanelWindow inherits Window {
     preferred-width: root.initial-width; preferred-height: root.initial-height;
     min-width: root.initial-width; max-width: root.initial-width;
     min-height: root.initial-height; max-height: root.initial-height;
-    no-frame: true; resize-border-width: 0px;
-    background: #1c1c1f;
+    no-frame: !Interaction.native-frame; resize-border-width: 0px;
+    background: #161618;
     default-font-family: Typography.text-family; default-font-size: 14px;
     in-out property <int> language-index <=> Copy.language;
     in-out property <string> text;
@@ -26,6 +26,8 @@ export component TextPanelWindow inherits Window {
     callback copy-request(string);
     callback close-request;
     public function focus-text() { editor.focus(); editor.select-all(); }
+    /// The editor's line height, so the caret's line stays in view.
+    private property <length> line-height: 20px;
     private property <bool> has-text: root.text != "";
     private property <bool> can-copy: root.has-text && !root.reading && !root.copying && !root.copied;
     private property <bool> editing: !root.reading && root.notice != TextPanelNotice.empty && root.notice != TextPanelNotice.too-large && root.notice != TextPanelNotice.timed-out && root.notice != TextPanelNotice.failed;
@@ -43,24 +45,16 @@ export component TextPanelWindow inherits Window {
         }
         VerticalLayout {
             padding: 8px; spacing: 8px;
-            HorizontalLayout {
-                height: 34px; spacing: 8px;
-                WindowMoveArea {
-                    horizontal-stretch: 1;
-                    Image { source: @image-url("assets/logo.svg"); x: 4px; y: 3px; width: 28px; height: 28px; image-fit: contain; }
-                    Text { x: 40px; height: parent.height; text: Copy.hotkeys_copy_text; color: #f1f1f2; font-family: Typography.display-family; font-size: 14px; font-weight: 600; vertical-alignment: center; }
-                }
-                close-button := ClickSurface {
-                    width: 34px; height: 34px; border-radius: 8px;
-                    accessible-label: Copy.native_settings_close;
-                    background: self.hovered ? #ffffff21 : transparent;
-                    activated => { root.close-request(); }
-                    Icon { x: 10px; y: 10px; source: @image-url("assets/x.svg"); width: 14px; height: 14px; colorize: close-button.hovered ? #f1f1f2 : #a8a8ae; }
-                }
+            WindowHeader {
+                title: Copy.hotkeys_copy_text;
+                close-label: Copy.native_settings_close;
+                searchable: false;
+                minimizable: false;
+                close => { root.close-request(); }
             }
             body := Rectangle {
                 vertical-stretch: 1;
-                border-radius: 12px; background: #111113; clip: true;
+                border-radius: 12px; background: #222225; clip: true;
                 if root.reading: shimmer := Rectangle {
                     // One band crosses every line, so they read as a single sweep.
                     private property <length> band-width: 160px;
@@ -86,15 +80,40 @@ export component TextPanelWindow inherits Window {
                     text: root.status; color: #a8a8ae; font-size: 14px; wrap: word-wrap;
                     horizontal-alignment: center; vertical-alignment: center;
                 }
-                // Oversized so the rounded body clips Fluent's frame and focus line.
-                editor := TextEdit {
-                    x: -4px; y: -4px; width: parent.width + 8px; height: parent.height + 8px;
-                    visible: root.editing;
-                    opacity: root.editing ? 1 : 0;
-                    animate opacity { duration: Interaction.motion-enabled ? 140ms : 0ms; easing: ease-out; }
-                    text <=> root.text;
-                    font-size: 14px;
-                    wrap: word-wrap;
+                // A plain text input on the panel: Fluent's TextEdit paints its own box and focus line.
+                // Scrolling, the caret's line kept in view and the menu follow Slint's TextEdit.
+                ContextMenuArea {
+                    enabled: root.editing;
+                    Menu {
+                        MenuItem { title: @tr("Cut"); activated => { editor.cut(); } }
+                        MenuItem { title: @tr("Copy"); enabled: root.has-text; activated => { editor.copy(); } }
+                        MenuItem { title: @tr("Paste"); activated => { editor.paste(); } }
+                        MenuItem { title: @tr("Select All"); enabled: root.has-text; activated => { editor.select-all(); } }
+                    }
+                    editor-scroll := ScrollView {
+                        x: 14px; y: 12px; width: parent.width - 20px; height: parent.height - 24px;
+                        visible: root.editing;
+                        opacity: root.editing ? 1 : 0;
+                        animate opacity { duration: Interaction.motion-enabled ? 140ms : 0ms; easing: ease-out; }
+                        content-width: self.visible-width;
+                        content-height: max(self.visible-height, editor.preferred-height);
+                        editor := TextInput {
+                            width: editor-scroll.visible-width - 8px;
+                            height: max(editor-scroll.visible-height, self.preferred-height);
+                            text <=> root.text;
+                            single-line: false; wrap: word-wrap;
+                            color: #f1f1f2; font-size: 14px;
+                            selection-background-color: #d92f2f66;
+                            page-height: editor-scroll.visible-height;
+                            cursor-position-changed(caret) => {
+                                if caret.y + editor-scroll.content-y < 0px {
+                                    editor-scroll.content-y = -caret.y;
+                                } else if caret.y + root.line-height + editor-scroll.content-y > editor-scroll.visible-height {
+                                    editor-scroll.content-y = min(0px, editor-scroll.visible-height - caret.y - root.line-height);
+                                }
+                            }
+                        }
+                    }
                 }
             }
             HorizontalLayout {

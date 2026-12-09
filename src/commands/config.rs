@@ -493,7 +493,7 @@ mod tests {
   fn test_shortcuts_changed_ignores_whitespace_only_differences() {
     let previous = create_test_config();
     let mut updated = previous.clone();
-    updated.screenshot_area_shortcut = "  Ctrl+PrintScreen  ".to_string();
+    updated.screenshot_area_shortcut = format!("  {}  ", previous.screenshot_area_shortcut);
 
     assert!(!shortcuts_changed(&previous, &updated));
   }

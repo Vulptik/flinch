@@ -140,14 +140,14 @@ fn register_plugin_shortcuts(
   }
 
   let mut results = Vec::with_capacity(entries.len());
-  #[cfg(not(windows))]
+  #[cfg(target_os = "linux")]
   if crate::app::hotkeys::uses_portal() {
     crate::app::hotkeys::set_shortcut_language(crate::i18n::get_lang(app));
   }
 
   for entry in entries {
     // The GlobalShortcuts portal shows each shortcut by name when it asks the user to add it.
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
     if crate::app::hotkeys::uses_portal()
       && let Ok(shortcut) = entry.shortcut.parse::<crate::app::hotkeys::Shortcut>()
     {
@@ -171,7 +171,7 @@ fn register_plugin_shortcuts(
 
 /// A shortcut's name in the desktop's "Add Keyboard Shortcuts" dialog: Settings' own section and
 /// row labels, such as "Screenshots – Area", in the app's language.
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
 fn portal_label(app: &AppHandle, shortcut_type: ShortcutType) -> String {
   use ShortcutType::*;
   let (section, item) = match shortcut_type {
@@ -512,7 +512,7 @@ pub fn test_shortcut_registration(app: &AppHandle, shortcut: &str) -> Result<(),
 
   // The GlobalShortcuts portal reports no conflicts, and a trial registration there would be a
   // shortcut the desktop asks the user to add; the desktop settles any clash when binding.
-  #[cfg(not(windows))]
+  #[cfg(target_os = "linux")]
   if crate::app::hotkeys::uses_portal() {
     return Ok(());
   }

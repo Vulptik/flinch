@@ -70,9 +70,9 @@ pub struct Screenshot {
   filename_template: String,
 }
 
-/// Screenshot entry points on Linux. Area captures use the Slint selection overlay and editor over
-/// the same single frozen capture, Copy Text included; the Color Picker and active window capture
-/// are not ported yet and fail with an explicit error instead of opening anything.
+/// Screenshot entry points on Linux and macOS. Area captures use the Slint selection overlay and
+/// editor over the same single frozen capture, Copy Text included. Active window capture works on
+/// macOS; on Linux it is not ported yet and fails with an explicit error instead of opening anything.
 #[cfg(not(windows))]
 impl Screenshot {
   pub async fn capture(&self, app: &AppHandle, format: &str, quality: u8) -> Result<CaptureResult> {
@@ -168,6 +168,7 @@ impl Screenshot {
       .await
   }
 
+  #[cfg(target_os = "linux")]
   pub async fn capture_active_window(
     &self,
     _app: &AppHandle,
@@ -175,6 +176,24 @@ impl Screenshot {
     _quality: u8,
   ) -> Result<CaptureResult> {
     Err(crate::unsupported::unsupported("Active window screenshots"))
+  }
+
+  /// The active window as it is on screen, cut from one desktop capture, named after its app.
+  #[cfg(target_os = "macos")]
+  pub async fn capture_active_window(
+    &self,
+    _app: &AppHandle,
+    format: &str,
+    quality: u8,
+  ) -> Result<CaptureResult> {
+    self
+      .capture_active_window_with(
+        format,
+        quality,
+        platform::active_window_app(),
+        platform::capture_active_window_rgba,
+      )
+      .await
   }
 }
 
@@ -684,7 +703,7 @@ impl Screenshot {
       .await
   }
 
-  #[cfg(any(windows, test))]
+  #[cfg(any(windows, target_os = "macos", test))]
   async fn capture_active_window_with<C>(
     &self,
     format: &str,

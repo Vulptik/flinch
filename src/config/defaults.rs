@@ -8,24 +8,33 @@ pub fn default_auto_start() -> bool {
   false
 }
 
+// Mac keyboards have no Print Screen key, and macOS keeps ⌘⇧3 to ⌘⇧6 for its
+// own screenshots.
 pub fn default_screenshot_area_shortcut() -> String {
-  "Ctrl+PrintScreen".to_string()
+  #[cfg(not(target_os = "macos"))]
+  return "Ctrl+PrintScreen".to_string();
+  #[cfg(target_os = "macos")]
+  return "Shift+Command+2".to_string();
 }
 
 pub fn default_screenshot_fullscreen_shortcut() -> String {
   #[cfg(windows)]
   return "Shift+PrintScreen".to_string();
   // GNOME keeps Shift+Print for its own screenshot.
-  #[cfg(not(windows))]
+  #[cfg(not(any(windows, target_os = "macos")))]
   return "Ctrl+Shift+PrintScreen".to_string();
+  #[cfg(target_os = "macos")]
+  return "Shift+Command+1".to_string();
 }
 
 pub fn default_screenshot_active_window_shortcut() -> String {
   #[cfg(windows)]
   return "Alt+PrintScreen".to_string();
   // GNOME keeps Alt+Print for its own window screenshot.
-  #[cfg(not(windows))]
+  #[cfg(not(any(windows, target_os = "macos")))]
   return "Ctrl+Alt+PrintScreen".to_string();
+  #[cfg(target_os = "macos")]
+  return "Shift+Command+7".to_string();
 }
 
 /// Unassigned by default so an update never takes a key from another app.
@@ -336,19 +345,37 @@ mod tests {
 
   #[test]
   fn test_default_screenshot_shortcuts() {
-    let area = default_screenshot_area_shortcut();
-    assert!(!area.is_empty());
-    assert!(area.contains("PrintScreen"));
-
-    let fullscreen = default_screenshot_fullscreen_shortcut();
+    let shortcuts = [
+      default_screenshot_area_shortcut(),
+      default_screenshot_fullscreen_shortcut(),
+      default_screenshot_active_window_shortcut(),
+    ];
     #[cfg(windows)]
-    assert_eq!(fullscreen, "Shift+PrintScreen");
-    #[cfg(not(windows))]
-    assert_eq!(fullscreen, "Ctrl+Shift+PrintScreen");
-
-    let window = default_screenshot_active_window_shortcut();
-    assert!(!window.is_empty());
-    assert!(window.contains("PrintScreen"));
+    assert_eq!(
+      shortcuts,
+      ["Ctrl+PrintScreen", "Shift+PrintScreen", "Alt+PrintScreen"]
+    );
+    #[cfg(not(any(windows, target_os = "macos")))]
+    assert_eq!(
+      shortcuts,
+      [
+        "Ctrl+PrintScreen",
+        "Ctrl+Shift+PrintScreen",
+        "Ctrl+Alt+PrintScreen"
+      ]
+    );
+    #[cfg(target_os = "macos")]
+    assert_eq!(
+      shortcuts,
+      ["Shift+Command+2", "Shift+Command+1", "Shift+Command+7"]
+    );
+    // Stored the way the shortcut recorder writes them.
+    for shortcut in &shortcuts {
+      assert_eq!(
+        &crate::shortcuts::registry::canonicalize_shortcut(shortcut),
+        shortcut
+      );
+    }
   }
 
   #[test]

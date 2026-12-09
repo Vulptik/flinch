@@ -5,7 +5,8 @@
 //! cannot reach it and keeps the portal. KWin copies only while it composites with OpenGL, so a
 //! machine without a GPU (software compositing) has no KDE screenshots at all, portal included.
 
-use super::compositor::{Desktop, Shot, place, read, stitch};
+use super::super::stitch::{Desktop, Shot, place, stitch};
+use super::compositor::read;
 use anyhow::{Context, Result, anyhow, bail};
 use std::collections::HashMap;
 use std::os::fd::{AsFd, OwnedFd};

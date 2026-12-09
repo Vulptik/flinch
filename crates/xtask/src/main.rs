@@ -1,7 +1,11 @@
 mod assets;
 mod checks;
 mod coverage;
+#[cfg(target_os = "macos")]
+mod ds_store;
 mod linux_package;
+#[cfg(target_os = "macos")]
+mod macos_package;
 mod packaging;
 mod pe;
 mod process;

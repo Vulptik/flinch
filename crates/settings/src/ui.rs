@@ -249,6 +249,31 @@ pub fn set_microphone_level(window: &SettingsWindow, level: f32, problem: &str) 
   state.set_microphone_problem(problem.into());
 }
 
+/// The key caps of a stored shortcut such as "Shift+Command+2".
+fn shortcut_keycaps(shortcut: &str) -> impl Iterator<Item = String> + '_ {
+  shortcut
+    .split('+')
+    .filter(|part| !part.is_empty())
+    .map(|part| keycap(part).to_owned())
+}
+
+/// Mac keyboards label modifiers with symbols.
+#[cfg(target_os = "macos")]
+fn keycap(part: &str) -> &str {
+  match part {
+    "Ctrl" => "⌃",
+    "Alt" => "⌥",
+    "Shift" => "⇧",
+    "Command" => "⌘",
+    key => key,
+  }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn keycap(part: &str) -> &str {
+  part
+}
+
 fn index<T: PartialEq>(options: &[T], value: &T) -> Result<i32, String> {
   options
     .iter()
@@ -332,14 +357,7 @@ pub fn apply_snapshot(
       .into_iter()
       .map(|duration| format!("{}s", duration as f64 / 1000.0)),
   ));
-  let keycaps = |shortcut: &str| {
-    strings(
-      shortcut
-        .split('+')
-        .filter(|part| !part.is_empty())
-        .map(str::to_owned),
-    )
-  };
+  let keycaps = |shortcut: &str| strings(shortcut_keycaps(shortcut));
   state.set_shortcut_area(keycaps(&snapshot.screenshot_area_shortcut));
   state.set_shortcut_fullscreen(keycaps(&snapshot.screenshot_fullscreen_shortcut));
   state.set_shortcut_window(keycaps(&snapshot.screenshot_active_window_shortcut));

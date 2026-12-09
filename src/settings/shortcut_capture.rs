@@ -130,6 +130,12 @@ impl CaptureEnvironment for PlatformCapture {
     if super::native_host::is_probe() {
       return Ok(());
     }
+    // Through the portal, pausing only stops Flinch acting on presses; the desktop still takes the
+    // keys from this window, so it is asked to let go of them until the shortcuts resume.
+    #[cfg(target_os = "linux")]
+    if crate::app::hotkeys::uses_portal() {
+      crate::app::hotkeys::release_portal_keys();
+    }
     crate::commands::set_global_shortcut_enabled(self.0.clone(), false)
       .await
       .map_err(anyhow::Error::msg)
@@ -140,7 +146,7 @@ impl CaptureEnvironment for PlatformCapture {
     }
     // Through the GlobalShortcuts portal this guard would be a shortcut the desktop asks the user
     // to add, and it could not hold back the desktop's own Print key from the sandbox anyway.
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
     if crate::app::hotkeys::uses_portal() {
       return Ok(());
     }
@@ -150,7 +156,7 @@ impl CaptureEnvironment for PlatformCapture {
     if super::native_host::is_probe() {
       return Ok(());
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
     if crate::app::hotkeys::uses_portal() {
       return Ok(());
     }

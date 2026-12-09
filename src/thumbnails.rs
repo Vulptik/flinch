@@ -141,17 +141,26 @@ async fn extract_bounded_now(
   }
 }
 
-/// Linux needs no per-thread setup before decoding.
+#[cfg(target_os = "macos")]
+#[path = "thumbnails_video_macos.rs"]
+mod video;
+
+/// Linux and macOS need no per-thread setup before decoding.
 #[cfg(not(windows))]
 fn with_com<T>(work: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
   work()
 }
 
-/// Linux: decode the image and scale it to fit `size`, premultiplied like the Windows Shell's
-/// thumbnails. Formats the decoder does not read, such as MP4, fail with their reason.
+/// Linux and macOS: decode the image and scale it to fit `size`, premultiplied like the Windows
+/// Shell's thumbnails. On macOS a video shows a frame from its start (`video`); elsewhere formats
+/// the decoder does not read, such as MP4, fail with their reason.
 #[cfg(not(windows))]
 fn extract(path: &Path, size: u32) -> Result<Pixels, String> {
   let side = size.clamp(16, 1024);
+  #[cfg(target_os = "macos")]
+  if video::is_video(path) {
+    return video::frame(path, side);
+  }
   let image =
     image::open(path).map_err(|error| format!("Thumbnail of {}: {error}", path.display()))?;
   let mut rgba = image.thumbnail(side, side).into_rgba8();

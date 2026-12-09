@@ -268,7 +268,7 @@ impl Set<'_> {
 	#[cfg(all(
 		feature = "image-data",
 		unix,
-		not(any(target_os = "macos", target_os = "android", target_os = "emscripten"))
+		not(any(target_os = "android", target_os = "emscripten"))
 	))]
 	pub fn image_and_file_list(
 		self,

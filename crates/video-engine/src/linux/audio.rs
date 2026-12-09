@@ -7,12 +7,12 @@
 //! microphone is duplicated). Each buffer becomes one packet, positioned by the graph's tick
 //! counter and dated from the cycle's monotonic time less the stream's delay, as WASAPI dates
 //! its packets.
-use super::aac::RustyAac;
 use crate::audio::{
   AudioPacket, AudioSourceInfo, Endpoint, EndpointClock, PcmBlock,
   devices::{Microphone, ordered},
   service::{AudioInput, AudioPlatform},
 };
+use crate::software::aac::RustyAac;
 use crate::watchdog::Watchdog;
 use crate::{EngineError, ErrorKind, Result, time, types::MICROPHONE_MISSING_STAGE};
 use pipewire as pw;
@@ -55,7 +55,7 @@ impl AudioPlatform for LinuxAudio {
     Capture::open(endpoint, device, watchdog)
   }
   fn now() -> Result<u64> {
-    super::media::qpc()
+    crate::software::frames::qpc()
   }
   /// The capture reports a vanished device as `DeviceLost` itself.
   fn device_lost(_: &EngineError) -> bool {
@@ -645,7 +645,7 @@ impl Reader {
     if self.stopped || !self.shared.running.load(Ordering::Acquire) {
       return;
     }
-    let read = super::media::qpc();
+    let read = crate::software::frames::qpc();
     let time = stream.time();
     let result = (|| {
       let read = read?;

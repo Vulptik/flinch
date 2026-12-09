@@ -33,14 +33,15 @@ pub fn build_intermediate_output_path(final_output_path: &Path) -> PathBuf {
   parent.join(format!("{stem}{GIF_TEMP_MARKER}.mp4"))
 }
 
-/// The intermediate video a GIF is encoded from: software-encoded at high quality, without audio,
-/// so the palette pass sees the cleanest picture.
+/// The intermediate video a GIF is encoded from: at high quality, without audio, so the palette
+/// pass sees the cleanest picture. It is software-encoded for exact QP control, except on macOS:
+/// Apple's software encoder takes only a bit rate, while the media engine takes the QP bounds.
 pub fn build_gif_video_config(output_dir: &Path, fps: u32) -> VideoConfig {
   VideoConfig {
     videos_path: Some(output_dir.to_path_buf()),
     fps,
     quality: VideoQuality::High,
-    hardware_encoding: false,
+    hardware_encoding: cfg!(target_os = "macos"),
     audio: AudioConfig { enabled: false },
     microphone: None,
     recording_profile: RecordingProfile::GifIntermediate,
@@ -75,7 +76,7 @@ mod tests {
     let config = build_gif_video_config(Path::new(r"C:\captures"), 15);
 
     assert_eq!(config.fps, 15);
-    assert!(!config.hardware_encoding);
+    assert_eq!(config.hardware_encoding, cfg!(target_os = "macos"));
     assert!(!config.audio.enabled);
     assert_eq!(config.recording_profile, RecordingProfile::GifIntermediate);
   }

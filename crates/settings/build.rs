@@ -41,14 +41,13 @@ fn build_ui() -> Result<(), Box<dyn std::error::Error>> {
     ));
   }
   for key in [
-    "sidebar_general",
-    "sidebar_notifications",
-    "sidebar_hotkeys",
-    "sidebar_screenshots",
-    "sidebar_videos",
-    "sidebar_files",
     "sidebar_tools",
     "system_configuration",
+    "system_preferences",
+    "notifications_behavior",
+    "screenshots_image",
+    "videos_recording",
+    "tools_options",
     "screenshots_gif_recording",
     "hotkeys_screenshots",
     "hotkeys_videos",
@@ -56,7 +55,6 @@ fn build_ui() -> Result<(), Box<dyn std::error::Error>> {
     "about_diagnostics",
     "about_more",
     "system_save_location",
-    "system_single_folder_subfolder_template_preview",
   ] {
     let values = catalogs
       .iter()
@@ -74,12 +72,12 @@ fn build_ui() -> Result<(), Box<dyn std::error::Error>> {
     ));
   }
   copy.push_str("}\n");
-  // Linux has no Segoe UI, so the settings windows embed Inter (SIL OFL, see ui/fonts/), and the
-  // app's selection overlay is drawn in Slint. Both ride on generated files so Windows builds stay
-  // exactly as they are.
-  let linux = env::var("CARGO_CFG_TARGET_OS")? == "linux";
+  // Outside Windows there is no Segoe UI, so the settings windows embed Inter (SIL OFL, see
+  // ui/fonts/), and the app's selection overlay is drawn in Slint. Both ride on generated files so
+  // Windows builds stay exactly as they are.
+  let portable = env::var("CARGO_CFG_TARGET_OS")? != "windows";
   let mut entry = root.join("ui/settings.slint");
-  if linux {
+  if portable {
     let font = root.join("ui/fonts/Inter-VariableFont.ttf");
     println!("cargo:rerun-if-changed={}", font.display());
     let font = serde_json::to_string(&font.display().to_string())?;
@@ -91,11 +89,14 @@ fn build_ui() -> Result<(), Box<dyn std::error::Error>> {
     let dialog = root.join("ui/task-dialog.slint");
     println!("cargo:rerun-if-changed={}", dialog.display());
     let dialog = serde_json::to_string(&dialog.display().to_string())?;
+    let pin = root.join("ui/pin-window.slint");
+    println!("cargo:rerun-if-changed={}", pin.display());
+    let pin = serde_json::to_string(&pin.display().to_string())?;
     entry = output.join("linux.slint");
     write_if_changed(
       &entry,
       &format!(
-        "export * from {settings};\nexport {{ SelectionOverlay, ToolbarButton, EditorHandle, WidthRow, TextOffset, HintPill }} from {overlay};\nexport {{ TaskDialogWindow, TaskDialogButtonData }} from {dialog};\n"
+        "export * from {settings};\nexport {{ SelectionOverlay, ToolbarButton, EditorHandle, WidthRow, TextOffset, HintPill }} from {overlay};\nexport {{ TaskDialogWindow, TaskDialogButtonData }} from {dialog};\nexport {{ PinWindow }} from {pin};\n"
       ),
     )?;
   }

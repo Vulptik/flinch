@@ -18,7 +18,7 @@ use std::process::Command;
 mod portal;
 #[path = "hotkeys_sway.rs"]
 mod sway;
-pub use portal::{confirm, describe, set_language, unconfirmed};
+pub use portal::{confirm, describe, release_keys, set_language, unconfirmed};
 
 /// Set once the portal route is chosen; read from any thread.
 static PORTAL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
