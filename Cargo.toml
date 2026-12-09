@@ -120,7 +120,7 @@ flinch-blur = { path = "crates/blur" }
 mimalloc = "0.1.50"
 
 # Windows integration
-tray-icon = { version = "0.26.1", default-features = false }
+tray-icon = { version = "0.28.0", default-features = false }
 global-hotkey = "0.10.0" # Shortcuts on the platform owner thread
 arboard = "3.7"          # Clipboard; vendored for Linux image+file copies, see [patch]
 dirs = "7.0.0"           # Known folders
