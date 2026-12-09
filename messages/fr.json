@@ -292,5 +292,6 @@
   "native_template_reserved": "Windows réserve le nom « {value} ». Choisissez un autre nom.",
   "native_template_name": "Ajoutez un caractère autre qu’un espace ou un point.",
   "native_template_control": "Retirez les tabulations, retours à la ligne ou autres caractères de contrôle.",
-  "native_startup_status_error": "Impossible de lire l’état du démarrage Windows."
+  "native_startup_status_error": "Impossible de lire l’état du démarrage Windows.",
+  "native_startup_status_error_system": "Impossible de savoir si Flinch s’ouvre avec la session."
 }

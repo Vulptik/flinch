@@ -23,7 +23,7 @@ body:
     id: info
     attributes:
       label: Diagnostic information
-      description: In Flinch, open **Settings → About & Help** and press **Copy Information**, then paste it here. It includes the Flinch version, Windows build, displays and graphics.
+      description: In Flinch, open **Settings → About & Help** and press **Copy Information**, then paste it here. It includes the Flinch version, your operating system and its version, displays and graphics.
       render: text
     validations:
       required: true
@@ -32,8 +32,12 @@ body:
     attributes:
       label: Where did you install Flinch from?
       options:
-        - Microsoft Store
-        - Installer
+        - Microsoft Store (Windows)
+        - Installer (Windows)
+        - DMG (macOS)
+        - .deb or .rpm package (Linux)
+        - Flatpak (Linux)
+        - .tar.gz (Linux)
         - Built from source
     validations:
       required: true

@@ -404,6 +404,7 @@ mod tests {
         "annotation_tool_undo_macos",
         "annotation_tool_redo_macos",
         "annotation_tool_redact_text_macos",
+        "native_startup_status_error_system",
       ] {
         assert!(
           !catalog.text(key).expect("macOS label").is_empty(),

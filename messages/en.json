@@ -292,5 +292,6 @@
   "native_template_reserved": "Windows reserves the name “{value}”. Use a different name.",
   "native_template_name": "Include a character other than spaces or dots.",
   "native_template_control": "Remove tabs, line breaks, or other control characters.",
-  "native_startup_status_error": "Couldn’t read Windows startup status."
+  "native_startup_status_error": "Couldn’t read Windows startup status.",
+  "native_startup_status_error_system": "Couldn’t read whether Flinch opens at login."
 }

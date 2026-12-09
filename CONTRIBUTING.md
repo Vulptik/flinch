@@ -12,8 +12,8 @@ about it.
 
 ## Where to start
 
-Flinch runs on Windows for now. Ports to other platforms are welcome too; open an issue first so
-we can talk through the approach. Run `cargo xtask doctor` to check your setup, and read the
+Flinch runs on Windows, macOS and Linux. Changes to one platform should leave the others as they
+are; open an issue first for anything that crosses platforms so we can talk through the approach. Run `cargo xtask doctor` to check your setup, and read the
 [architecture overview](docs/architecture.md) first. Each row names where the code lives and the
 nearest quiet check; broaden validation when a change crosses boundaries.
 

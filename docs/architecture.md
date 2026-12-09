@@ -1,8 +1,10 @@
 # Architecture
 
-Flinch is a Windows tray app written in Rust. Settings use Slint; capture, annotation and
-recording overlays are native Win32 windows; video and GIFs are recorded by Flinch's own engine in
-a separate worker process.
+Flinch is a tray app for Windows, macOS and Linux written in Rust. Settings use Slint. On Windows,
+capture, annotation and recording overlays are native Win32 windows; on macOS and Linux they are
+Slint windows, with AppKit panels (macOS) and Wayland layer surfaces (Linux) for the recording
+border and toolbar. Video and GIFs are recorded by Flinch's own
+engine in a separate worker process.
 
 ## Threads and processes
 

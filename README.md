@@ -4,13 +4,13 @@
 
 # Flinch
 
-**Screenshots, recordings and GIFs for Windows.**
+**Screenshots, recordings and GIFs for Windows, macOS and Linux.**
 
 [![Build](https://github.com/Vulptik/flinch/actions/workflows/build.yml/badge.svg)](https://github.com/Vulptik/flinch/actions/workflows/build.yml)
 [![License: GPL-3.0](https://img.shields.io/github/license/Vulptik/flinch)](LICENSE)
 
 <a href="https://apps.microsoft.com/detail/9MVHXWLW9N69"><img src="https://get.microsoft.com/images/en-us%20dark.svg" height="48" alt="Get it from Microsoft"></a>&nbsp;
-<a href="https://github.com/Vulptik/flinch/releases"><img src="docs/assets/readme/download-installer.svg" height="48" alt="Download the Installer"></a>
+<a href="https://github.com/Vulptik/flinch/releases"><img src="docs/assets/readme/download-installer.svg" height="48" alt="Download from GitHub Releases"></a>
 
 <img src="docs/assets/readme/editor.png" alt="Flinch's screenshot editor open over a web page on a Windows 11 desktop, with an arrow, an ellipse and a text note">
 
@@ -20,7 +20,9 @@
 
 ## Install
 
-Flinch runs on Windows 10 version 2004 or later and Windows 11 (x64).
+### Windows
+
+Windows 10 version 2004 or later and Windows 11 (x64).
 
 - **Microsoft Store:** installs and updates automatically.
 - **Installer** from [GitHub Releases](https://github.com/Vulptik/flinch/releases): installs
@@ -29,6 +31,23 @@ Flinch runs on Windows 10 version 2004 or later and Windows 11 (x64).
 
 The installer isn't code-signed, so Windows SmartScreen may warn you the first time; choose
 **More info → Run anyway**, or use the Store version.
+
+### macOS
+
+macOS 15 or later, on Apple silicon or Intel. Download the `.dmg` for your Mac from
+[GitHub Releases](https://github.com/Vulptik/flinch/releases) and drag Flinch to Applications.
+Settings shows a link when a new version is out.
+
+The app isn't notarized yet, so macOS blocks it the first time. Open **System Settings →
+Privacy & Security**, then choose **Open Anyway** next to the message about Flinch. Flinch asks
+for Screen Recording permission the first time it captures.
+
+### Linux
+
+Linux (x64) on a Wayland desktop. From [GitHub Releases](https://github.com/Vulptik/flinch/releases):
+
+- **.deb** or **.rpm** for your distribution. Settings shows a link when a new version is out.
+- **Flatpak** bundle, or a **.tar.gz** to unpack anywhere.
 
 ## Features
 
@@ -45,15 +64,15 @@ The installer isn't code-signed, so Windows SmartScreen may warn you the first t
 
 ## Shortcuts
 
-| Action | Default |
-| --- | --- |
-| Area screenshot | <kbd>Ctrl</kbd> + <kbd>PrtSc</kbd> |
-| Full-screen screenshot | <kbd>Shift</kbd> + <kbd>PrtSc</kbd> |
-| Active-window screenshot | <kbd>Alt</kbd> + <kbd>PrtSc</kbd> |
-| Capture and Edit, video, GIF, Copy Text, Color Picker | Unassigned; set them under **Settings → Hotkeys** |
+| Action | Windows | macOS | Linux |
+| --- | --- | --- | --- |
+| Area screenshot | <kbd>Ctrl</kbd> + <kbd>PrtSc</kbd> | <kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>2</kbd> | <kbd>Ctrl</kbd> + <kbd>PrtSc</kbd> |
+| Full-screen screenshot | <kbd>Shift</kbd> + <kbd>PrtSc</kbd> | <kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>1</kbd> | <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>PrtSc</kbd> |
+| Active-window screenshot | <kbd>Alt</kbd> + <kbd>PrtSc</kbd> | <kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>7</kbd> | <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>PrtSc</kbd> |
+| Capture and Edit, video, GIF, Copy Text, Color Picker | Unassigned; set them under **Settings → Hotkeys** | | |
 
 > [!TIP]
-> Hold <kbd>Alt</kbd> as you release an area selection to jump straight into edit mode, then press <kbd>Enter</kbd> to capture.
+> Hold <kbd>Alt</kbd> (<kbd>⌥</kbd> on macOS) as you release an area selection to jump straight into edit mode, then press <kbd>Enter</kbd> to capture.
 
 <details>
 <summary><b>Editing shortcuts</b></summary>
@@ -69,17 +88,20 @@ The installer isn't code-signed, so Windows SmartScreen may warn you the first t
 
 ## Privacy
 
-Your captures never leave your PC. Text recognition runs offline, and Flinch has no telemetry or
-analytics. Its only network request is the optional update check in installer builds, which you can
-turn off in Settings; Store builds never make it. Links in Settings open in your browser only
-when you click them.
+Your captures never leave your computer. Text recognition runs offline, and Flinch has no telemetry
+or analytics. Its only network request is the optional update check in the Windows installer, the
+macOS app and the .deb and .rpm packages, which you can turn off in Settings; the Microsoft Store,
+Flatpak and .tar.gz builds never make it. Links in Settings open in your browser only when you
+click them.
 
-Settings are stored in `%APPDATA%\flinch\config.json` and logs in `%APPDATA%\flinch\logs`.
+Settings are stored in `config.json` and logs in `logs`, inside `%APPDATA%\flinch` on Windows,
+`~/Library/Application Support/flinch` on macOS and `~/.config/flinch` on Linux.
 
 ## Build from source
 
-You need a stable Rust MSVC toolchain and the Visual Studio C++ build tools; everything runs
-through Cargo.
+You need stable Rust and a C toolchain: the MSVC toolchain and Visual Studio C++ build tools on
+Windows, Xcode's command line tools on macOS, and on Linux the build libraries the
+[release workflow](.github/workflows/release.yml) installs. Everything runs through Cargo.
 
 ```powershell
 cargo xtask doctor      # check prerequisites
@@ -88,6 +110,9 @@ cargo xtask check:quick # fast validation
 cargo xtask test        # quiet test suite
 ```
 
+On macOS and Linux, `cargo xtask check:macos` and `test:macos` (or `check:linux` and
+`test:linux`) are the quiet checks.
+
 Quiet checks never touch the desktop. Anything that captures the screen, opens windows or
 registers hotkeys has an explicit `:desktop` command. To build the packages:
 
@@ -95,6 +120,9 @@ registers hotkeys has an explicit `:desktop` command. To build the packages:
 cargo xtask installer:tools                       # once: fetch pinned WiX 7 tools
 cargo xtask pack:installer                        # → artifacts/installer/working/build/
 cargo xtask pack:msix --local-test --revision 1   # signed local-test MSIX
+cargo xtask pack:macos                            # macOS DMGs → artifacts/macos/
+cargo xtask pack:linux                            # .deb, .rpm and .tar.gz → artifacts/linux/
+cargo xtask pack:flatpak                          # Flatpak bundle → artifacts/linux/
 ```
 
 See the [architecture overview](docs/architecture.md) and [CONTRIBUTING.md](CONTRIBUTING.md) to

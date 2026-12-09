@@ -235,7 +235,13 @@ fn show_on_owner_with<
               window
                 .global::<SettingsState>()
                 .set_startup_unavailable(true);
-              match text(&window, "native_startup_status_error") {
+              // Outside Windows the system keeps the login item, so the message names the setting.
+              let key = if cfg!(windows) {
+                "native_startup_status_error"
+              } else {
+                "native_startup_status_error_system"
+              };
+              match text(&window, key) {
                 Ok(message) => {
                   field_error(&window, PreferenceEdit::AutoStart(false).slot(), &message)
                 },

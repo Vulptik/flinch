@@ -292,5 +292,6 @@
   "native_template_reserved": "Windows reserviert den Namen „{value}“. Einen anderen Namen verwenden.",
   "native_template_name": "Ein Zeichen hinzufügen, das weder Leerzeichen noch Punkt ist.",
   "native_template_control": "Tabulatoren, Zeilenumbrüche oder andere Steuerzeichen entfernen.",
-  "native_startup_status_error": "Windows-Startstatus konnte nicht gelesen werden."
+  "native_startup_status_error": "Windows-Startstatus konnte nicht gelesen werden.",
+  "native_startup_status_error_system": "Konnte nicht lesen, ob Flinch bei der Anmeldung öffnet."
 }
