@@ -158,7 +158,7 @@ tracing-appender = "0.2.5"
 # Drawing renderer outside Windows: the Skia build Slint already draws its windows with.
 skia-safe = "0.153.3"
 # Annotation text layout outside Windows (shaping, wrapping, font fallback): the version Slint uses.
-parley = "0.11.1"
+parley = "0.12.0"
 # The native packages' version check over HTTPS (WinHTTP does it on Windows), trusting the system's
 # certificate store as WinHTTP does.
 ureq = { version = "3.5.2", default-features = false, features = ["rustls", "platform-verifier"] }
