@@ -1,5 +1,5 @@
 import { Copy } from "copy.slint";
-import { Typography, Interaction, SmallButton, WindowHeader } from "widgets.slint";
+import { Typography, Interaction, ErrorStyle, SmallButton, WindowHeader, TipLayer } from "widgets.slint";
 import { Palette, ScrollView } from "std-widgets.slint";
 
 export enum TextPanelNotice { none, empty, too-large, timed-out, failed, copy-failed }
@@ -7,7 +7,7 @@ export enum TextPanelNotice { none, empty, too-large, timed-out, failed, copy-fa
 // Editable review of recognized text. Nothing reaches the clipboard until Copy.
 export component TextPanelWindow inherits Window {
     init => { Palette.color-scheme = ColorScheme.dark; Interaction.editable = true; }
-    title: Copy.hotkeys_copy_text;
+    title: "Flinch – " + Copy.hotkeys_copy_text;
     icon: @image-url("assets/logo.svg");
     out property <length> initial-width: 520px;
     out property <length> initial-height: 380px;
@@ -24,6 +24,8 @@ export component TextPanelWindow inherits Window {
     in property <bool> copied: false;
     in property <TextPanelNotice> notice: TextPanelNotice.none;
     callback copy-request(string);
+    // Hides the panel and picks another area of the screen.
+    callback scan-request;
     callback close-request;
     public function focus-text() { editor.focus(); editor.select-all(); }
     /// The editor's line height, so the caret's line stays in view.
@@ -46,10 +48,11 @@ export component TextPanelWindow inherits Window {
         VerticalLayout {
             padding: 8px; spacing: 8px;
             WindowHeader {
-                title: Copy.hotkeys_copy_text;
+                subtitle: Copy.hotkeys_copy_text;
+                minimize-label: Copy.native_settings_minimize;
                 close-label: Copy.native_settings_close;
                 searchable: false;
-                minimizable: false;
+                minimize => { root.minimized = true; }
                 close => { root.close-request(); }
             }
             body := Rectangle {
@@ -80,6 +83,13 @@ export component TextPanelWindow inherits Window {
                     text: root.status; color: #a8a8ae; font-size: 14px; wrap: word-wrap;
                     horizontal-alignment: center; vertical-alignment: center;
                 }
+                // What the panel holds and how much of it; a failed copy says so here.
+                if root.editing: HorizontalLayout {
+                    x: 20px; y: 12px; width: parent.width - 40px; height: 20px; spacing: 12px;
+                    if root.notice != TextPanelNotice.copy-failed: Text { horizontal-stretch: 1; text: Copy.ocr_recognized_upper; color: #92929c; font-size: 12px; font-weight: 600; letter-spacing: 1.2px; vertical-alignment: center; overflow: elide; }
+                    if root.notice != TextPanelNotice.copy-failed: Text { text: root.text.character-count + " " + (root.text.character-count == 1 ? Copy.ocr_character : Copy.ocr_characters); color: #92929c; font-size: 12px; vertical-alignment: center; }
+                    if root.notice == TextPanelNotice.copy-failed: Text { horizontal-stretch: 1; text: Copy.ocr_copy_failed; color: ErrorStyle.color; font-size: 12px; vertical-alignment: center; overflow: elide; }
+                }
                 // A plain text input on the panel: Fluent's TextEdit paints its own box and focus line.
                 // Scrolling, the caret's line kept in view and the menu follow Slint's TextEdit.
                 ContextMenuArea {
@@ -91,7 +101,7 @@ export component TextPanelWindow inherits Window {
                         MenuItem { title: @tr("Select All"); enabled: root.has-text; activated => { editor.select-all(); } }
                     }
                     editor-scroll := ScrollView {
-                        x: 14px; y: 12px; width: parent.width - 20px; height: parent.height - 24px;
+                        x: 16px; y: 40px; width: parent.width - 22px; height: parent.height - 52px;
                         visible: root.editing;
                         opacity: root.editing ? 1 : 0;
                         animate opacity { duration: Interaction.motion-enabled ? 140ms : 0ms; easing: ease-out; }
@@ -103,7 +113,7 @@ export component TextPanelWindow inherits Window {
                             text <=> root.text;
                             single-line: false; wrap: word-wrap;
                             color: #f1f1f2; font-size: 14px;
-                            selection-background-color: #d92f2f66;
+                            selection-background-color: #d92f2f66; selection-foreground-color: #ffffff;
                             page-height: editor-scroll.visible-height;
                             cursor-position-changed(caret) => {
                                 if caret.y + editor-scroll.content-y < 0px {
@@ -118,18 +128,21 @@ export component TextPanelWindow inherits Window {
             }
             HorizontalLayout {
                 height: 34px; spacing: 8px;
-                Text {
-                    horizontal-stretch: 1; vertical-alignment: center; overflow: elide;
-                    text: root.notice == TextPanelNotice.copy-failed ? Copy.ocr_copy_failed : "";
-                    color: #ef6b6b; font-size: 13px;
+                SmallButton {
+                    enabled: !root.reading && !root.copying; opacity: root.reading ? 0.5 : 1;
+                    show-icon: true; icon: @image-url("assets/scan.svg"); label: Copy.ocr_scan_again;
+                    activated => { root.scan-request(); }
                 }
+                Rectangle { horizontal-stretch: 1; }
                 SmallButton {
                     primary: true; enabled: root.can-copy;
                     opacity: root.can-copy || root.copied ? 1 : 0.5;
+                    show-icon: true; icon: root.copied ? @image-url("assets/check.svg") : @image-url("assets/copy.svg");
                     label: root.copied ? Copy.ocr_copied : Copy.ocr_copy;
                     activated => { root.copy-request(root.text); }
                 }
             }
         }
     }
+    TipLayer { }
 }

@@ -10,21 +10,30 @@ use flinch_settings::slint::winit_030::{
 };
 use flinch_settings::slint::{self, ComponentHandle};
 use flinch_settings::ui::{TextPanelNotice, TextPanelWindow};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 #[cfg(windows)]
 use windows::Win32::{
   Foundation::HWND,
+  Graphics::Dwm::{DWMWA_TRANSITIONS_FORCEDISABLED, DwmSetWindowAttribute},
   System::Threading::{AttachThreadInput, GetCurrentThreadId},
   UI::WindowsAndMessaging::{
     GetForegroundWindow, GetWindowThreadProcessId, HWND_NOTOPMOST, HWND_TOPMOST, SWP_NOMOVE,
     SWP_NOSIZE, SetForegroundWindow, SetWindowPos,
   },
 };
+#[cfg(windows)]
+use windows::core::BOOL;
 
 const COPIED_HOLD: Duration = Duration::from_millis(1500);
+/// How long the hidden panel takes to leave the screen, so it is not in the frozen capture. On
+/// Windows it goes without its closing animation; elsewhere that may still play.
+#[cfg(windows)]
+const ASIDE_SETTLE: Duration = Duration::from_millis(50);
+#[cfg(not(windows))]
+const ASIDE_SETTLE: Duration = Duration::from_millis(250);
 
 #[cfg(test)]
 mod frame_export;
@@ -45,6 +54,8 @@ struct Panel {
   job: u64,
   cancel: Arc<AtomicBool>,
   copied_timer: slint::Timer,
+  /// Hidden only while another area is picked: it comes back where it was.
+  aside: Cell<bool>,
 }
 
 thread_local! { static PANEL: RefCell<Option<Panel>> = const { RefCell::new(None) }; }
@@ -72,7 +83,10 @@ pub(crate) fn finish(job: u64, outcome: TextOutcome) -> Result<(), String> {
     with_job(job, |panel| {
       let window = &panel.window;
       window.set_reading(false);
-      bring_to_front(window);
+      // Minimized while it was reading, it waits in the taskbar.
+      if !window.window().is_minimized() {
+        bring_to_front(window);
+      }
       match outcome {
         TextOutcome::Text(text) => {
           window.set_text(text.into());
@@ -120,6 +134,7 @@ fn show(app: &AppHandle, job: u64, cancel: Arc<AtomicBool>) -> Result<(), String
       job,
       cancel,
       copied_timer: slint::Timer::default(),
+      aside: Cell::new(false),
     });
     Ok::<_, String>(window)
   })?;
@@ -134,7 +149,13 @@ fn show(app: &AppHandle, job: u64, cancel: Arc<AtomicBool>) -> Result<(), String
   window.set_reading(true);
   window.set_copying(false);
   window.set_copied(false);
-  if !window.window().is_visible() {
+  let aside = PANEL.with(|panel| {
+    panel
+      .borrow()
+      .as_ref()
+      .is_some_and(|panel| panel.aside.take())
+  });
+  if !window.window().is_visible() && !aside {
     placement::center_on_pointer(
       window.window(),
       window.get_initial_width(),
@@ -142,11 +163,61 @@ fn show(app: &AppHandle, job: u64, cancel: Arc<AtomicBool>) -> Result<(), String
     )?;
   }
   window.window().set_minimized(false);
+  appear(&window)
+}
+
+fn appear(window: &TextPanelWindow) -> Result<(), String> {
   window.show().map_err(|error| error.to_string())?;
+  #[cfg(windows)]
+  set_transitions(window, true);
   #[cfg(target_os = "macos")]
   crate::app::platform::place_window_buttons(window.as_weak());
-  bring_to_front(&window);
+  bring_to_front(window);
   Ok(())
+}
+
+/// Hides the panel, picks another area and reads it. Cancelled or failed, the panel comes back
+/// with the text it had.
+fn scan_again(app: &AppHandle) {
+  let Some(job) = step_aside() else {
+    return;
+  };
+  let app = app.clone();
+  crate::app::runtime::spawn(async move {
+    tokio::time::sleep(ASIDE_SETTLE).await;
+    if let Err(error) = crate::commands::screenshot::capture::take_copy_text(app).await {
+      tracing::warn!(%error, "Scanning another area did not complete");
+    }
+    if let Err(error) = slint::invoke_from_event_loop(move || come_back(job)) {
+      tracing::error!(%error, "Cannot bring the text panel back");
+    }
+  });
+}
+
+fn step_aside() -> Option<u64> {
+  PANEL.with(|panel| {
+    let panel = panel.borrow();
+    let panel = panel.as_ref()?;
+    #[cfg(windows)]
+    set_transitions(&panel.window, false);
+    if let Err(error) = panel.window.hide() {
+      tracing::error!(%error, "Cannot hide the text panel");
+      return None;
+    }
+    panel.aside.set(true);
+    Some(panel.job)
+  })
+}
+
+/// A newer job has already shown the panel itself.
+fn come_back(job: u64) {
+  with_job(job, |panel| {
+    if panel.aside.take()
+      && let Err(error) = appear(&panel.window)
+    {
+      tracing::error!(%error, "Cannot show the text panel again");
+    }
+  });
 }
 
 /// Wayland lets the compositor decide which window comes forward; there is nothing to raise.
@@ -164,15 +235,47 @@ fn bring_to_front(window: &TextPanelWindow) {
 /// `finish` raises the panel again once the result is ready.
 #[cfg(windows)]
 fn bring_to_front(window: &TextPanelWindow) {
-  let handle = window
-    .window()
-    .with_winit_window(|window| window.window_handle().map(|handle| handle.as_raw()));
-  let Some(Ok(RawWindowHandle::Win32(handle))) = handle else {
+  let Some(hwnd) = native_window(window) else {
     tracing::debug!("Text panel window is not ready to raise");
     return;
   };
-  if let Err(error) = raise(HWND(handle.hwnd.get() as *mut std::ffi::c_void)) {
+  if let Err(error) = raise(hwnd) {
     tracing::warn!(%error, "Cannot raise the text panel");
+  }
+}
+
+#[cfg(windows)]
+fn native_window(window: &TextPanelWindow) -> Option<HWND> {
+  let handle = window
+    .window()
+    .with_winit_window(|window| window.window_handle().map(|handle| handle.as_raw()));
+  match handle {
+    Some(Ok(RawWindowHandle::Win32(handle))) => {
+      Some(HWND(handle.hwnd.get() as *mut std::ffi::c_void))
+    },
+    _ => None,
+  }
+}
+
+/// Whether Windows animates the panel as it opens, closes and minimizes.
+#[cfg(windows)]
+fn set_transitions(window: &TextPanelWindow, enabled: bool) {
+  let Some(hwnd) = native_window(window) else {
+    return;
+  };
+  let disabled = BOOL::from(!enabled);
+  // SAFETY: the HWND belongs to the live panel on this owner thread, and the value outlives the
+  // call with the size it is given.
+  let result = unsafe {
+    DwmSetWindowAttribute(
+      hwnd,
+      DWMWA_TRANSITIONS_FORCEDISABLED,
+      std::ptr::from_ref(&disabled).cast(),
+      std::mem::size_of::<BOOL>() as u32,
+    )
+  };
+  if let Err(error) = result {
+    tracing::debug!(%error, "Cannot change the text panel's window animations");
   }
 }
 
@@ -209,8 +312,10 @@ fn create(app: &AppHandle) -> Result<TextPanelWindow, String> {
     close();
     slint::CloseRequestResponse::KeepWindowShown
   });
-  let app = app.clone();
-  window.on_copy_request(move |text| copy(&app, text.to_string()));
+  let copying = app.clone();
+  window.on_copy_request(move |text| copy(&copying, text.to_string()));
+  let scanning = app.clone();
+  window.on_scan_request(move || scan_again(&scanning));
   Ok(window)
 }
 

@@ -112,7 +112,7 @@ const SETTINGS: &[(Section, &str, &str, &str)] = &[
     Section::Hotkeys,
     "hotkey-copy-text",
     "hotkeys_copy_text",
-    "text ocr recognize read shortcut keybind",
+    "scan copy text ocr recognize read shortcut keybind",
   ),
   (
     Section::Hotkeys,
@@ -184,7 +184,7 @@ const SETTINGS: &[(Section, &str, &str, &str)] = &[
     Section::Tools,
     "copy-text-direct",
     "tools_copy_text_direct",
-    "text ocr recognize read clipboard direct instant panel",
+    "scan text ocr recognize read clipboard direct instant panel",
   ),
   (
     Section::Tools,
@@ -267,8 +267,8 @@ const SETTINGS: &[(Section, &str, &str, &str)] = &[
   (
     Section::Files,
     "files-filename-template",
-    "system_filename_template",
-    "filename name template tokens",
+    "files_naming",
+    "filename name template tokens custom date app",
   ),
   (
     Section::Files,
@@ -279,8 +279,8 @@ const SETTINGS: &[(Section, &str, &str, &str)] = &[
   (
     Section::Files,
     "files-single-folder-subfolder-template",
-    "system_single_folder_subfolder_template",
-    "subfolder year month day template",
+    "files_new_subfolder",
+    "subfolder year month day template yearly monthly daily custom",
   ),
   (
     Section::About,
@@ -361,11 +361,23 @@ impl Catalog {
         .split_whitespace()
         .all(|token| haystack.contains(token))
       {
+        // Screenshots and videos share the names of their shortcuts; the group tells them apart.
+        let group_key = if id.starts_with("hotkey-screenshot-") {
+          Some("hotkeys_screenshots")
+        } else if id.starts_with("hotkey-video-") {
+          Some("hotkeys_videos")
+        } else {
+          None
+        };
+        let section_label = match group_key {
+          Some(key) => format!("{section_label} › {}", self.text(key)?),
+          None => section_label.to_owned(),
+        };
         results.push(SearchEntry {
           id,
           section,
           label: label.to_owned(),
-          section_label: section_label.to_owned(),
+          section_label,
         });
       }
     }
@@ -433,6 +445,13 @@ mod tests {
     let results = catalog.search("video area").expect("search");
     assert_eq!(results.len(), 1);
     assert_eq!(results[0].id, "hotkey-video-area");
+    let groups = catalog
+      .search("shortcut fullscreen")
+      .expect("search")
+      .into_iter()
+      .map(|entry| entry.section_label)
+      .collect::<std::collections::BTreeSet<_>>();
+    assert_eq!(groups.len(), 2, "{groups:?}");
     assert_eq!(
       catalog.search("NVENC").expect("search")[0].id,
       "video-hardware-encoding"

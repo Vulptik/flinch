@@ -85,7 +85,7 @@ const SHORTCUT_DEFINITIONS: [ShortcutDefinition; 11] = [
   ShortcutDefinition {
     shortcut_type: ShortcutType::CopyText,
     config_key: "copy_text_shortcut",
-    human_label: "Copy text",
+    human_label: "Scan text",
     empty_log_level: EmptyLogLevel::Debug,
     register_fn: register_copy_text_shortcut,
   },

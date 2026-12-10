@@ -353,7 +353,7 @@ pub(super) fn start(app: crate::app::context::AppHandle) -> Option<Probe> {
         14 => if let Some((window, generation, idle)) = super::native_host::probe_view() && idle && window.global::<Interaction>().get_editable() {
           window.set_page(5);
           window.window().take_snapshot()?;
-          anyhow::ensure!(window.global::<SettingsState>().get_folder_index() == 1, "Reopened settings lost the persisted save location");
+          anyhow::ensure!(window.global::<SettingsState>().get_keep_together(), "Reopened settings lost the persisted save location");
           window.set_page(2);
           window.global::<SettingsState>().invoke_capture_request("video-area".into());
           generations.push(generation); super::native_host::close_requested(generation); stage = 4;

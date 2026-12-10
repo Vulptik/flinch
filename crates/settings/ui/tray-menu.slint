@@ -1,4 +1,5 @@
-import { Typography, Interaction, Icon } from "widgets.slint";
+import { Typography, Interaction, Icon, TipSource, TipLayer } from "widgets.slint";
+import { RecentFolder } from "recent-captures.slint";
 
 // One tray menu row. The host builds the rows, so the same list drives the native fallback menu.
 export struct TrayMenuRow { id: string, label: string, detail: string, icon: string, separator: bool, accent: bool, submenu: bool }
@@ -207,9 +208,9 @@ export component TrayRecentWindow inherits Window {
     in property <string> copy-label;
     in property <string> pin-label;
     in property <string> show-label;
-    in property <string> folder-label;
+    in property <[RecentFolder]> folders;
     in property <string> show-all-label;
-    // Rows, then Show All at index rows.length and the folder row after it.
+    // Rows, then Show All at index rows.length and the save folders after it.
     in-out property <int> highlight: -1;
     // Which part of the highlighted capture row the keyboard is on: 0 open, 1 pin (screenshots
     // only), 2 copy, 3 show.
@@ -226,16 +227,16 @@ export component TrayRecentWindow inherits Window {
     preferred-width: root.menu-width; min-width: root.menu-width; max-width: root.menu-width;
     preferred-height: root.menu-height; min-height: root.menu-height; max-height: root.menu-height;
     callback act(int, string);
-    callback folder();
+    callback folder(string);
     callback show-all();
     callback back();
     callback hovered(bool);
     public function focus-menu() { keys.focus(); }
-    private property <int> count: root.rows.length + 2;
+    private property <int> count: root.rows.length + 1 + root.folders.length;
 
     function activate-highlight() {
         if root.highlight == root.rows.length { root.show-all(); }
-        else if root.highlight == root.rows.length + 1 { root.folder(); }
+        else if root.highlight > root.rows.length { root.folder(root.folders[root.highlight - root.rows.length - 1].kind); }
         else if root.highlight >= 0 {
             root.act(root.highlight, root.part == 1 ? "pin" : root.part == 2 ? "copy" : root.part == 3 ? "show" : "open");
         }
@@ -345,6 +346,7 @@ export component TrayRecentWindow inherits Window {
                     private property <bool> focused: Interaction.keyboard-mode && item.lit && root.part == slot + 1;
                     background: button-hit.pressed ? #ffffff26 : button-hit.has-hover || self.focused ? #ffffff1c : transparent;
                     button-hit := TouchArea { enabled: item.lit && action-button.visible; clicked => { root.act(index, action); } }
+                    TipSource { text: action-button.accessible-label; hovered: button-hit.has-hover; pressed: button-hit.pressed; }
                     MenuIcon {
                         x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
                         name: slot == 0 ? "pin" : slot == 1 ? "copy" : "folder";
@@ -390,19 +392,19 @@ export component TrayRecentWindow inherits Window {
                     border-color: #ff606080;
                 }
             }
-            folder-item := Rectangle {
+            for target[index] in root.folders: folder-item := Rectangle {
                 height: 32px; border-radius: 5px;
                 accessible-role: button;
-                accessible-label: root.folder-label;
-                accessible-action-default => { root.folder(); }
-                private property <bool> lit: root.highlight == root.rows.length + 1;
+                accessible-label: target.label;
+                accessible-action-default => { root.folder(target.kind); }
+                private property <bool> lit: root.highlight == root.rows.length + 1 + index;
                 background: folder-hit.pressed ? #ffffff18 : self.lit ? #ffffff10 : transparent;
                 animate background { duration: Interaction.motion-enabled ? 90ms : 0ms; easing: ease-out; }
                 folder-hit := TouchArea {
                     changed has-hover => {
-                        if self.has-hover { Interaction.keyboard-mode = false; root.highlight = root.rows.length + 1; root.part = 0; root.hovered(true); }
+                        if self.has-hover { Interaction.keyboard-mode = false; root.highlight = root.rows.length + 1 + index; root.part = 0; root.hovered(true); }
                     }
-                    clicked => { root.folder(); }
+                    clicked => { root.folder(target.kind); }
                 }
                 HorizontalLayout {
                     padding-left: 10px; padding-right: 10px; spacing: 10px;
@@ -410,7 +412,7 @@ export component TrayRecentWindow inherits Window {
                         width: 16px;
                         MenuIcon { y: (parent.height - self.height) / 2; name: "folder"; colorize: folder-item.lit ? #f1f1f2 : #a8a8ae; }
                     }
-                    Text { vertical-alignment: center; text: root.folder-label; color: #f1f1f2; overflow: elide; }
+                    Text { vertical-alignment: center; text: target.label; color: #f1f1f2; overflow: elide; }
                 }
                 Rectangle {
                     border-radius: parent.border-radius;
@@ -422,6 +424,7 @@ export component TrayRecentWindow inherits Window {
     }
     }
     MenuFrame { }
+    TipLayer { }
 }
 
 // A submenu of mutually exclusive choices, such as Capture Delay: the chosen one has a check.

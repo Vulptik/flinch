@@ -637,7 +637,7 @@ fn set_tip(ui: &InstallerWindow, shared: &Shared, index: i32) {
   sync_clip(ui);
 }
 
-/// The tip clips, by tip: Screenshot, Video, GIF and Copy Text.
+/// The tip clips, by tip: Screenshot, Video, GIF and Scan Text.
 const TIP_CLIPS: [&[u8]; TIP_COUNT as usize] = [
   include_bytes!("../assets/tips/screenshot.webp"),
   include_bytes!("../assets/tips/video.webp"),

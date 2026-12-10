@@ -151,7 +151,12 @@ fn right_click_opens_fills_and_toggles(app: &AppHandle, captures: &[RecentCaptur
   assert_eq!(main.get_submenu_row(), -1);
   assert!(!main.get_shown(), "the reveal waits for the native window");
   assert_eq!(recent.get_empty_label().as_str(), labels.recent_empty);
-  assert_eq!(recent.get_folder_label().as_str(), labels.recent_folder);
+  let folders: Vec<_> = recent
+    .get_folders()
+    .iter()
+    .map(|folder| folder.label.to_string())
+    .collect();
+  assert_eq!(folders, labels.recent_folders, "two folders by default");
   {
     let menu = menu();
     let state = menu.borrow();

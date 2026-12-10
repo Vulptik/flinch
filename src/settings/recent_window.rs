@@ -10,7 +10,9 @@ use flinch_settings::slint::{
   self, ComponentHandle, Image, Model, ModelRc, Rgba8Pixel, SharedPixelBuffer, SharedString,
   VecModel,
 };
-use flinch_settings::ui::{RecentCapturesWindow, RecentFilter, RecentHeading, RecentTile};
+use flinch_settings::ui::{
+  RecentCapturesWindow, RecentFilter, RecentFolder, RecentHeading, RecentTile,
+};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -174,8 +176,9 @@ fn create(app: &AppHandle) -> Result<RecentCapturesWindow, String> {
     })
   });
   let folder = app.clone();
-  window.on_folder(move || {
-    crate::app::runtime::spawn(recent_captures::open_folder(folder.clone()));
+  window.on_folder(move |kind| {
+    let kind = recent_captures::folder_kind(&kind);
+    crate::app::runtime::spawn(recent_captures::open_folder(folder.clone(), kind));
   });
   Ok(window)
 }
@@ -192,10 +195,13 @@ fn set_labels(app: &AppHandle, window: &RecentCapturesWindow) {
   window.set_copy_label(labels.recent_copy.into());
   window.set_show_label(labels.recent_show.into());
   window.set_pin_label(labels.pin.into());
-  window.set_remove_label(labels.recent_remove.into());
   window.set_delete_label(labels.recent_delete.into());
   window.set_folder_label(labels.recent_folder.into());
   window.set_peek_hint(labels.recent_peek_hint.into());
+  window.set_back_label(labels.recent_back.into());
+  let [preview_key, preview_label] = labels.recent_preview;
+  window.set_preview_key(preview_key.into());
+  window.set_preview_label(preview_label.into());
   let native = |key: &str, fallback: &str| {
     crate::i18n::native_settings(&language, key).unwrap_or_else(|_| fallback.to_owned())
   };
@@ -254,18 +260,18 @@ fn list(app: &AppHandle) {
         .iter()
         .map(|capture| (key(capture), read_meta(capture)))
         .collect();
-      let folder_name =
-        recent_captures::captures_folder(&config, captures.first(), Path::is_dir)
-          .file_name()
-          .map(|name| name.to_string_lossy().into_owned())
-          .unwrap_or_default();
+      let folders = save_folders(
+        &config,
+        crate::i18n::tray(&crate::i18n::get_lang(&app)),
+        captures.first().map(|capture| capture.kind),
+      );
       let wanted: Vec<RecentCapture> = captures
         .iter()
         .filter(|capture| !known.contains(&key(capture)))
         .cloned()
         .collect();
       if let Err(error) = slint::invoke_from_event_loop(move || {
-        listed(generation, captures, meta, &folder_name);
+        listed(generation, captures, meta, folders);
       }) {
         tracing::warn!(%error, "Cannot deliver the recent captures");
         return;
@@ -294,6 +300,30 @@ fn list(app: &AppHandle) {
   if let Err(error) = spawned {
     tracing::error!(%error, "Cannot start the Recent Captures worker");
   }
+}
+
+/// The footer's folders: the one everything is saved in, by its own name, or the screenshots and
+/// videos folders by what they hold, since both are called Flinch until changed.
+fn save_folders(
+  config: &crate::config::Config,
+  labels: &crate::i18n::TrayLabels,
+  newest: Option<CaptureKind>,
+) -> Vec<RecentFolder> {
+  recent_captures::save_folders(config.save_location_mode)
+    .iter()
+    .map(|(id, kind)| RecentFolder {
+      label: match kind {
+        Some(_) => filter_label(labels, *kind).into(),
+        None => recent_captures::captures_folder(config, newest, Path::is_dir)
+          .file_name()
+          .map_or_else(
+            || labels.recent_folder.into(),
+            |name| name.to_string_lossy().as_ref().into(),
+          ),
+      },
+      kind: (*id).into(),
+    })
+    .collect()
 }
 
 fn key(capture: &RecentCapture) -> Key {
@@ -381,7 +411,7 @@ fn listed(
   generation: u64,
   captures: Vec<RecentCapture>,
   meta: HashMap<Key, Meta>,
-  folder_name: &str,
+  folders: Vec<RecentFolder>,
 ) {
   if GENERATION.load(Ordering::Acquire) != generation {
     return;
@@ -395,7 +425,9 @@ fn listed(
     view.previews.retain(|key, _| listed.contains(key));
     view.captures = captures;
     view.meta = meta;
-    view.window.set_folder_name(folder_name.into());
+    view
+      .window
+      .set_folders(ModelRc::new(VecModel::from(folders)));
     let labels = crate::i18n::tray(&crate::i18n::get_lang(&view.app));
     let filters: Vec<RecentFilter> = FILTERS
       .iter()
@@ -630,14 +662,6 @@ fn act(app: &AppHandle, index: i32, action: &str) {
     "show" => Action::Show,
     "pin" if capture.kind == CaptureKind::Screenshot => Action::Pin,
     "delete" => Action::Delete,
-    "remove" => {
-      let app = app.clone();
-      crate::app::runtime::spawn_blocking(move || {
-        recent_captures::forget(&app, &capture.path);
-        crate::app::tray::update_tray_recording_state(&app);
-      });
-      return;
-    },
     _ => return,
   };
   crate::app::runtime::spawn(recent_captures::act(app.clone(), capture, action));
@@ -859,6 +883,34 @@ mod tests {
       tile_width: 163.0,
       tile_height: 132.0,
     }
+  }
+
+  #[test]
+  fn the_footer_links_every_save_folder() {
+    let labels = crate::i18n::tray("en");
+    let links = |mode| {
+      let config = crate::config::Config {
+        save_location_mode: mode,
+        custom_single_folder: Some("All".into()),
+        single_folder_subfolder_template: Some(String::new()),
+        ..Default::default()
+      };
+      save_folders(&config, labels, Some(CaptureKind::Recording))
+        .iter()
+        .map(|folder| (folder.label.to_string(), folder.kind.to_string()))
+        .collect::<Vec<_>>()
+    };
+    assert_eq!(
+      links(crate::config::SaveLocationMode::SystemFolders),
+      [
+        ("Screenshots".to_owned(), "image".to_owned()),
+        ("Videos".into(), "video".into())
+      ]
+    );
+    assert_eq!(
+      links(crate::config::SaveLocationMode::SingleFolder),
+      [("All".to_owned(), String::new())]
+    );
   }
 
   #[test]

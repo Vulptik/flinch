@@ -66,7 +66,7 @@ pub(super) fn menu_states() {
   let rows = vec![
     row("screenshot", "Take Screenshot", "camera", false, false),
     row("capture-edit", "Capture and Edit", "pencil", false, false),
-    row("copy-text", "Copy Text", "type", false, false),
+    row("copy-text", "Scan Text", "type", false, false),
     row("record", "Start Recording", "record", false, false),
     row("recent", "Recent Captures", "history", true, true),
     row("hotkeys", "Hotkeys", "keyboard", true, false),
@@ -195,7 +195,16 @@ pub(super) fn recent_states() {
   window.set_empty_label("No captures yet".into());
   window.set_copy_label("Copy".into());
   window.set_show_label("Show in Folder".into());
-  window.set_folder_label("Open Captures Folder".into());
+  window.set_folders(ModelRc::new(VecModel::from(vec![
+    RecentFolder {
+      label: "Open Screenshots Folder".into(),
+      kind: "image".into(),
+    },
+    RecentFolder {
+      label: "Open Videos Folder".into(),
+      kind: "video".into(),
+    },
+  ])));
   window.set_show_all_label("Show All".into());
   let mut pixels = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::new(4, 4);
   for pixel in pixels.make_mut_slice() {
@@ -225,7 +234,7 @@ pub(super) fn recent_states() {
   window.set_rows(ModelRc::new(VecModel::from(rows)));
   let (width, height) = (
     window.get_menu_width(),
-    4.0 + 2.0 * 52.0 + 9.0 + 2.0 * 32.0 + 4.0,
+    4.0 + 2.0 * 52.0 + 9.0 + 3.0 * 32.0 + 4.0,
   );
   window.set_menu_height(height);
   window
@@ -236,9 +245,9 @@ pub(super) fn recent_states() {
   let acts = Rc::new(RefCell::new(Vec::new()));
   let received = acts.clone();
   window.on_act(move |index, action| received.borrow_mut().push((index, action.to_string())));
-  let folders = Rc::new(Cell::new(0));
+  let folders = Rc::new(RefCell::new(Vec::new()));
   let received = folders.clone();
-  window.on_folder(move || received.set(received.get() + 1));
+  window.on_folder(move |kind| received.borrow_mut().push(kind.to_string()));
   let show_alls = Rc::new(Cell::new(0));
   let received = show_alls.clone();
   window.on_show_all(move || received.set(received.get() + 1));
@@ -284,7 +293,11 @@ pub(super) fn recent_states() {
   crate::interaction_check::click(window.window(), 120.0, 4.0 + 104.0 + 9.0 + 16.0);
   assert_eq!(show_alls.get(), 1, "Show All row");
   crate::interaction_check::click(window.window(), 120.0, 4.0 + 104.0 + 9.0 + 32.0 + 16.0);
-  assert_eq!(folders.get(), 1, "folder row");
+  crate::interaction_check::click(window.window(), 120.0, 4.0 + 104.0 + 9.0 + 64.0 + 16.0);
+  assert_eq!(
+    folders.borrow_mut().drain(..).collect::<Vec<_>>(),
+    ["image", "video"]
+  );
 
   window.set_highlight(-1);
   window.invoke_focus_menu();
@@ -327,18 +340,18 @@ pub(super) fn recent_states() {
   );
   key(window.window(), Key::UpArrow);
   key(window.window(), Key::UpArrow);
-  assert_eq!(window.get_highlight(), 3, "Up wraps to the folder row");
+  assert_eq!(window.get_highlight(), 4, "Up wraps to the last folder row");
   assert_eq!(window.get_part(), 0, "moving rows returns to open");
   key(window.window(), Key::Tab);
   assert_eq!(window.get_part(), 0, "the folder row has no actions");
   key(window.window(), Key::Return);
-  assert_eq!(folders.get(), 2);
+  assert_eq!(folders.borrow_mut().pop().as_deref(), Some("video"));
   key(window.window(), Key::LeftArrow);
   key(window.window(), Key::Escape);
   assert_eq!(backs.get(), 2, "Left and Escape return to the menu");
 
   window.set_rows(ModelRc::new(VecModel::from(Vec::<TrayRecentRow>::new())));
-  let empty = 4.0 + 36.0 + 9.0 + 2.0 * 32.0 + 4.0;
+  let empty = 4.0 + 36.0 + 9.0 + 3.0 * 32.0 + 4.0;
   window.set_menu_height(empty);
   window.set_highlight(-1);
   key(window.window(), Key::DownArrow);
@@ -350,9 +363,9 @@ pub(super) fn recent_states() {
   key(window.window(), Key::Return);
   assert_eq!(show_alls.get(), 2);
   key(window.window(), Key::DownArrow);
-  assert_eq!(window.get_highlight(), 1, "then the folder row");
+  assert_eq!(window.get_highlight(), 1, "then the first folder row");
   key(window.window(), Key::Return);
-  assert_eq!(folders.get(), 3);
+  assert_eq!(folders.borrow_mut().pop().as_deref(), Some("image"));
   assert!(acts.borrow().is_empty());
   window
     .window()
@@ -502,14 +515,25 @@ pub(super) fn recent_captures_window() {
   )));
   window.set_window_title("History".into());
   window.set_count_label("2 captures".into());
-  window.set_folder_name("Flinch".into());
+  window.set_folders(ModelRc::new(VecModel::from(vec![
+    RecentFolder {
+      label: "Screenshots".into(),
+      kind: "image".into(),
+    },
+    RecentFolder {
+      label: "Videos".into(),
+      kind: "video".into(),
+    },
+  ])));
+  window.set_preview_key("Space".into());
+  window.set_preview_label("Preview".into());
   window.set_open_label("Open".into());
   window.set_copy_label("Copy".into());
   window.set_show_label("Show in Folder".into());
   window.set_pin_label("Pin to Screen".into());
-  window.set_remove_label("Remove from List".into());
   window.set_delete_label("Delete".into());
-  window.set_peek_hint("← → Browse · Enter Open · Esc Close".into());
+  window.set_peek_hint("← → Browse · Enter Open · Esc Back".into());
+  window.set_back_label("Back".into());
   window.set_search_placeholder("Search captures".into());
   let (width, height) = (window.get_panel_width(), window.get_panel_height());
   window
@@ -525,10 +549,13 @@ pub(super) fn recent_captures_window() {
   let peeks = Rc::new(RefCell::new(Vec::new()));
   let received = peeks.clone();
   window.on_peek_requested(move |index| received.borrow_mut().push(index));
-  // The panel starts after the 8 px padding, the 170 px sidebar and 8 px of spacing, below the
+  let folders = Rc::new(RefCell::new(Vec::new()));
+  let received = folders.clone();
+  window.on_folder(move |kind| received.borrow_mut().push(kind.to_string()));
+  // The panel starts after the 8 px padding, the 186 px sidebar and 8 px of spacing, below the
   // 34 px header and 8 px of spacing; tiles sit 16 px in and 8 px down. The picture is inset 6 px,
   // and the buttons are 28 px wide in a pill 5 px from the picture's top right corner.
-  let (left, top) = (8.0 + 170.0 + 8.0 + 16.0, 8.0 + 34.0 + 8.0 + 8.0 + 28.0);
+  let (left, top) = (8.0 + 186.0 + 8.0 + 16.0, 8.0 + 34.0 + 8.0 + 8.0 + 28.0);
   let pill = |tile_x: f32, buttons: f32| left + tile_x + 146.0 - 6.0 - 5.0 - (buttons * 28.0 + 4.0);
   let button_y = top + 6.0 + 5.0 + 2.0 + 14.0;
   // The screenshot's pill: pin, copy, show, delete.
@@ -612,6 +639,113 @@ pub(super) fn recent_captures_window() {
     window.window().is_visible(),
     "leaving the field keeps the window"
   );
+  // A click anywhere beside the field leaves it: the page, the sidebar's empty part, the footer
+  // and the title bar. Space then previews instead of typing.
+  let control_f = || {
+    let control: slint::SharedString = slint::platform::Key::Control.into();
+    window
+      .window()
+      .dispatch_event(slint::platform::WindowEvent::KeyPressed {
+        text: control.clone(),
+      });
+    key("f".into());
+    window
+      .window()
+      .dispatch_event(slint::platform::WindowEvent::KeyReleased { text: control });
+  };
+  for (place, x, y) in [
+    ("page", left + 400.0, top + 300.0),
+    ("sidebar", 100.0, 400.0),
+    ("footer", 60.0, height - 16.0),
+    ("title bar", 250.0, 25.0),
+  ] {
+    control_f();
+    key("a".into());
+    assert_eq!(window.get_query(), "a", "{place}");
+    hover(window.window(), x, y);
+    crate::interaction_check::click(window.window(), x, y);
+    key(" ".into());
+    assert_eq!(window.get_query(), "a", "{place}: the field kept the focus");
+    assert!(window.get_peeking(), "{place}");
+    key(slint::platform::Key::Escape.into());
+    window.set_query("".into());
+  }
+  // Space previews the capture under the pointer, even with another one chosen.
+  window.set_selected(0);
+  hover(window.window(), left + 156.0 + 70.0, top + 110.0);
+  key(" ".into());
+  assert!(window.get_peeking());
+  assert_eq!(window.get_selected(), 1);
+  key(slint::platform::Key::Escape.into());
+  // An icon names itself after a rest; from one to the next the name changes at once, above the
+  // button near the window's bottom edge, and it goes away with the pointer.
+  let tips = window.global::<crate::ui::Tips>();
+  hover(window.window(), left + 70.0, top + 40.0);
+  hover(window.window(), copy, button_y);
+  slint::platform::update_timers_and_animations();
+  assert!(!tips.get_shown(), "a passing pointer shows nothing");
+  skip(600);
+  assert!(tips.get_shown());
+  assert_eq!(tips.get_text(), "Copy");
+  render(window.window(), width, height, "history-tip");
+  hover(window.window(), copy + 28.0, button_y);
+  slint::platform::update_timers_and_animations();
+  assert_eq!(tips.get_text(), "Show in Folder");
+  hover(window.window(), left + 400.0, top + 300.0);
+  skip(600);
+  assert!(!tips.get_shown());
+  window.set_selected(0);
+  key(" ".into());
+  render(window.window(), width, height, "history-quick-look");
+  // Its bar sits at the top of the page: the way back on the left, the actions on the right.
+  let bar = 50.0 + 12.0 + 17.0;
+  let end = width - 8.0 - 12.0 - 17.0;
+  for (x, name) in [
+    (left + 13.0, "Back"),
+    (end - 126.0, "Copy"),
+    (end - 84.0, "Show in Folder"),
+    (end - 42.0, "Pin to Screen"),
+    (end, "Delete"),
+  ] {
+    hover(window.window(), x, bar);
+    skip(600);
+    assert_eq!(tips.get_text(), name);
+    assert!(tips.get_shown(), "{name}");
+    render(window.window(), width, height, "history-quick-look-tip");
+  }
+  // A button keeps the keys with the page: after Copy, the arrows still browse.
+  crate::interaction_check::click(window.window(), end - 126.0, bar);
+  assert_eq!(acts.borrow_mut().pop(), Some((0, "copy".to_string())));
+  key(slint::platform::Key::RightArrow.into());
+  assert_eq!(window.get_selected(), 1);
+  render(window.window(), width, height, "history-quick-look-video");
+  // The title bar's close button closes the window, not quick look; the arrow goes back.
+  let closes = Rc::new(Cell::new(0));
+  let received = closes.clone();
+  window.on_close_request(move || received.set(received.get() + 1));
+  crate::interaction_check::click(window.window(), width - 25.0, 25.0);
+  assert_eq!(closes.get(), 1);
+  assert!(window.get_peeking());
+  hover(window.window(), left + 13.0, bar);
+  skip(600);
+  assert!(tips.get_shown());
+  crate::interaction_check::click(window.window(), left + 13.0, bar);
+  skip(100);
+  assert!(!window.get_peeking());
+  assert!(!tips.get_shown(), "leaving quick look takes its tip along");
+  // Typing a search goes back to the grid.
+  key(" ".into());
+  assert!(window.get_peeking());
+  window.set_query("a".into());
+  slint::platform::update_timers_and_animations();
+  assert!(!window.get_peeking());
+  window.set_query("".into());
+  // Each save folder has its own link, from the right: Videos, then Screenshots.
+  for x in [width - 40.0, width - 140.0] {
+    hover(window.window(), x, height - 20.0);
+    crate::interaction_check::click(window.window(), x, height - 20.0);
+  }
+  assert_eq!(*folders.borrow(), ["video", "image"]);
   // The wheel scrolls a long list, no further than its end.
   window.set_query("".into());
   window.set_rows_height(2000.0);

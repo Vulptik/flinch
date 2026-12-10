@@ -691,7 +691,7 @@ fn detection_stage_timing() {
   println!("regions {} {:?}", found.len(), t.elapsed());
 }
 
-/// Copy Text's full read of a 640×200 selection, the fixture and a 2560×1440 screen of it.
+/// Scan Text's full read of a 640×200 selection, the fixture and a 2560×1440 screen of it.
 /// `cargo test --release --lib recognition_timing -- --ignored --nocapture`
 #[test]
 #[ignore = "timing measurement"]

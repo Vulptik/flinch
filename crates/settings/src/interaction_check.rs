@@ -40,7 +40,7 @@ pub const FIELDS: &[&str] = &[
   "capture-delay-index",
   "large-png-as-jpg",
   "filename",
-  "folder-index",
+  "keep-together",
   "subfolder",
 ];
 
@@ -133,7 +133,7 @@ pub(crate) fn click_shortcut_row(window: &SettingsWindow, y: f32) {
   unreveal(window, scrolled);
 }
 
-fn key(window: &slint::Window, text: slint::SharedString) {
+pub(crate) fn key(window: &slint::Window, text: slint::SharedString) {
   window.dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
   window.dispatch_event(WindowEvent::KeyReleased { text });
 }
@@ -189,11 +189,48 @@ pub(crate) const FOOTER_ACTIONS: [(&str, f32, f32); 1] = [("github", 610.0, 670.
 pub(crate) const ABOUT_ACTIONS: [(&str, f32, f32); 6] = [
   ("feedback", 275.0, 118.0),
   ("bug", 400.0, 158.0),
-  ("copy-diagnostics", 570.0, 249.0),
-  ("logs", 606.0, 249.0),
+  ("copy-diagnostics", 562.0, 249.0),
+  ("logs", 598.0, 249.0),
   ("rate", 400.0, 523.0),
   ("privacy", 400.0, 198.0),
 ];
+
+/// The Files page's pickers in page points: field, click position and the template or mode it saves.
+/// The subfolder choices show with One Folder, where the filename choices sit lower.
+pub(crate) const FILES_CHOICES: [(&str, f32, f32, &str); 9] = [
+  ("keep-together", 517.0, 232.0, "system_folders"),
+  ("keep-together", 309.0, 232.0, "single_folder"),
+  ("subfolder", 263.0, FILES_CHOICES_Y.0, ""),
+  ("subfolder", 363.0, FILES_CHOICES_Y.0, "%YEAR%"),
+  ("subfolder", 463.0, FILES_CHOICES_Y.0, "%YEAR%-%MONTH%"),
+  (
+    "subfolder",
+    563.0,
+    FILES_CHOICES_Y.0,
+    "%YEAR%-%MONTH%-%DAY%",
+  ),
+  ("filename", 280.0, FILES_CHOICES_Y.1, "%DATETIME%"),
+  ("filename", 413.0, FILES_CHOICES_Y.1, "%DATETIME%_%APP%"),
+  (
+    "filename",
+    546.0,
+    FILES_CHOICES_Y.1,
+    "%DATETIME%_%APP%_%TYPE%",
+  ),
+];
+const FILES_CHOICES_Y: (f32, f32) = (406.0, 486.0);
+/// The template fields: the subfolder's with One Folder, the filename's with Two Folders.
+pub(crate) const SUBFOLDER_Y: f32 = 451.0;
+pub(crate) const FILENAME_Y: f32 = 508.0;
+
+/// What a Files choice saves.
+pub(crate) fn files_edit(field: &str, value: &str) -> PreferenceEdit {
+  match field {
+    "filename" => PreferenceEdit::Filename(value.into()),
+    "subfolder" => PreferenceEdit::Subfolder(value.into()),
+    _ => PreferenceEdit::SaveLocation(value.into()),
+  }
+}
 
 pub fn run(window: &SettingsWindow) -> Result<usize, String> {
   // Coordinate fixtures verify input and persistence with settled layouts; the timed
@@ -281,10 +318,10 @@ pub fn run(window: &SettingsWindow) -> Result<usize, String> {
     (
       "gif-duration-index",
       3,
-      343.5,
+      329.5,
       vec![GifDuration(10), GifDuration(20), GifDuration(30)],
     ),
-    ("gif-fps-index", 3, 402.5, vec![GifFps(15), GifFps(30)]),
+    ("gif-fps-index", 3, 388.5, vec![GifFps(15), GifFps(30)]),
     (
       "capture-delay-index",
       7,
@@ -311,15 +348,6 @@ pub fn run(window: &SettingsWindow) -> Result<usize, String> {
       4,
       178.5,
       vec![VideoFps(30), VideoFps(60)],
-    ),
-    (
-      "folder-index",
-      5,
-      131.0,
-      vec![
-        SaveLocation("system_folders".into()),
-        SaveLocation("single_folder".into()),
-      ],
     ),
     (
       "microphone-index",
@@ -366,6 +394,8 @@ pub fn run(window: &SettingsWindow) -> Result<usize, String> {
       filename_preview: "fixture".into(),
       screenshots_path: "fixture".into(),
       videos_path: "fixture".into(),
+      together_name: "fixture".into(),
+      together_parent: "fixture".into(),
       channel: "installer".into(),
     };
     ui::apply_snapshot(window, &snapshot, &presentation)?;
@@ -401,6 +431,11 @@ pub fn run(window: &SettingsWindow) -> Result<usize, String> {
     count += 10;
     for (field, page, y, choices) in &dropdowns {
       covered.insert(*field);
+      let mut snapshot = snapshot.clone();
+      if *field == "screenshot-quality-index" {
+        // A plain PNG has no quality to choose.
+        snapshot.screenshot_format = "jpg".into();
+      }
       ui::apply_snapshot(window, &snapshot, &presentation)?;
       window.global::<Interaction>().set_editable(true);
       window.set_page(*page);
@@ -415,18 +450,12 @@ pub fn run(window: &SettingsWindow) -> Result<usize, String> {
       for (index, expected) in choices.iter().enumerate() {
         for keyboard in [false, true] {
           let position_picker = *field == "notification-position-index";
-          let folder_picker = *field == "folder-index";
           let mut scrolled = 0.0;
           if position_picker {
             let x = [361.0, 257.0, 569.0, 465.0][index];
             click_content(window.window(), x, *y);
             if keyboard {
               expect(&edits, expected.clone(), "Position picker focus click")?;
-            }
-          } else if folder_picker {
-            click_content(window.window(), 500.0, *y + index as f32 * 66.0);
-            if keyboard {
-              expect(&edits, expected.clone(), "Folder picker focus click")?;
             }
           } else {
             scrolled = reveal(window, *y);
@@ -436,9 +465,9 @@ pub fn run(window: &SettingsWindow) -> Result<usize, String> {
             .window()
             .take_snapshot()
             .map_err(|error| error.to_string())?;
-          if (position_picker || folder_picker) && keyboard {
+          if position_picker && keyboard {
             key(window.window(), "\n".into());
-          } else if position_picker || folder_picker {
+          } else if position_picker {
             // The visual option was clicked above.
           } else if keyboard {
             for _ in 0..choices.len() {
@@ -504,7 +533,6 @@ pub fn run(window: &SettingsWindow) -> Result<usize, String> {
             GifFps(value) => restored.gif_fps = *value,
             VideoQuality(value) => restored.video_quality = value.clone(),
             VideoFps(value) => restored.video_fps = *value,
-            SaveLocation(value) => restored.save_location_mode = value.clone(),
             Microphone(choice) => {
               restored.microphone_device = choice.as_ref().map(|choice| choice.id.clone());
               restored.microphone_name = choice.as_ref().map(|choice| choice.name.clone());
@@ -520,6 +548,8 @@ pub fn run(window: &SettingsWindow) -> Result<usize, String> {
               filename_preview: "fixture".into(),
               screenshots_path: "fixture".into(),
               videos_path: "fixture".into(),
+              together_name: "fixture".into(),
+              together_parent: "fixture".into(),
               channel: "installer".into(),
             },
           )?;
@@ -550,14 +580,14 @@ pub fn run(window: &SettingsWindow) -> Result<usize, String> {
       ("download-update", 0, 260.0, 288.0),
       ("import", 0, 313.0, 429.0),
       ("export", 0, 513.0, 429.0),
-      ("open-screenshots", 5, 300.0, 269.0),
-      ("open-videos", 5, 300.0, 321.0),
-      ("pick-folder-together", 5, 551.0, 263.0),
-      ("pick-folder-screenshots", 5, 551.0, 269.0),
-      ("pick-folder-videos", 5, 551.0, 321.0),
-      ("reset-folder-together", 5, 598.0, 263.0),
-      ("reset-folder-screenshots", 5, 598.0, 269.0),
-      ("reset-folder-videos", 5, 598.0, 321.0),
+      ("open-screenshots", 5, 300.0, 316.0),
+      ("open-videos", 5, 300.0, 373.0),
+      ("pick-folder-together", 5, 556.0, 316.0),
+      ("pick-folder-screenshots", 5, 556.0, 316.0),
+      ("pick-folder-videos", 5, 556.0, 373.0),
+      ("reset-folder-together", 5, 486.0, 316.0),
+      ("reset-folder-screenshots", 5, 486.0, 316.0),
+      ("reset-folder-videos", 5, 486.0, 373.0),
       // Linux only: the fixture shows it on every platform.
       ("screencast-forget", 4, 566.0, 616.0),
     ]
@@ -581,7 +611,7 @@ pub fn run(window: &SettingsWindow) -> Result<usize, String> {
       );
       window
         .global::<SettingsState>()
-        .set_folder_index(i32::from(action.ends_with("-together")));
+        .set_keep_together(action.ends_with("-together"));
       window
         .global::<Interaction>()
         .set_linux(action == "screencast-forget");
@@ -752,19 +782,19 @@ pub fn run(window: &SettingsWindow) -> Result<usize, String> {
       (
         "large-png-as-jpg",
         3,
-        235.0,
+        173.0,
         LargePngAsJpg(!snapshot.screenshot_large_png_as_jpg),
       ),
       (
         "gif-cursor",
         3,
-        452.0,
+        438.0,
         GifShowCursor(!snapshot.gif_show_cursor),
       ),
       (
         "gif-clicks",
         3,
-        501.0,
+        487.0,
         GifShowClicks(!snapshot.gif_show_clicks),
       ),
       (
@@ -819,124 +849,71 @@ pub fn run(window: &SettingsWindow) -> Result<usize, String> {
       )?;
       count += 2;
     }
-    ui::apply_snapshot(window, &snapshot, &presentation)?;
     window.set_page(5);
-    window
-      .global::<SettingsState>()
-      .set_filename_customization_expanded(false);
-    window
-      .global::<SettingsState>()
-      .set_subfolder_customization_expanded(false);
-    window
-      .window()
-      .take_snapshot()
-      .map_err(|error| error.to_string())?;
-    click_content(window.window(), 540.0, 354.0);
-    if !window
-      .global::<SettingsState>()
-      .get_filename_customization_expanded()
-    {
-      return Err(format!("{locale}: Files customization did not open"));
+    let mut ready_made = snapshot.clone();
+    ready_made.filename_template = Some(DEFAULT_FILENAME_TEMPLATE.into());
+    ready_made.single_folder_subfolder_template = Some(DEFAULT_SUBFOLDER_TEMPLATE.into());
+    for (field, x, y, value) in FILES_CHOICES {
+      covered.insert(field);
+      ui::apply_snapshot(window, &ready_made, &presentation)?;
+      for keyboard in [false, true] {
+        window
+          .window()
+          .take_snapshot()
+          .map_err(|error| error.to_string())?;
+        if keyboard {
+          key(window.window(), "\n".into());
+        } else {
+          click_content(window.window(), x, y);
+        }
+        expect(
+          &edits,
+          files_edit(field, value),
+          &format!("{locale}/{field}/{value}/keyboard={keyboard}"),
+        )?;
+        count += 1;
+      }
     }
-    key(window.window(), "\n".into());
-    if window
-      .global::<SettingsState>()
-      .get_filename_customization_expanded()
-    {
-      return Err(format!(
-        "{locale}: Files customization did not close with keyboard"
-      ));
-    }
-    key(window.window(), "\n".into());
-    if !window
-      .global::<SettingsState>()
-      .get_filename_customization_expanded()
-      || !edits.borrow().is_empty()
-    {
-      return Err(format!(
-        "{locale}: Files customization changed preferences or failed to reopen"
-      ));
-    }
-    count += 3;
-    click_content(window.window(), 602.0, 354.0);
-    if std::mem::take(&mut *actions.borrow_mut()) != ["reset-filename"] {
-      return Err(format!("{locale}: Filename header reset did not activate"));
-    }
-    covered_actions.insert("reset-filename");
-    key(window.window(), "\n".into());
-    if std::mem::take(&mut *actions.borrow_mut()) != ["reset-filename"] {
-      return Err(format!(
-        "{locale}: Filename header reset did not activate with keyboard"
-      ));
-    }
-    count += 2;
-    window
-      .global::<SettingsState>()
-      .set_filename_customization_expanded(false);
-    window
-      .global::<SettingsState>()
-      .set_subfolder_customization_expanded(false);
-    window
-      .window()
-      .take_snapshot()
-      .map_err(|error| error.to_string())?;
-    click_content(window.window(), 534.0, 301.0);
-    if !window
-      .global::<SettingsState>()
-      .get_subfolder_customization_expanded()
-      || window
+    for (action, y) in [
+      ("reset-filename", FILENAME_Y),
+      ("reset-subfolder", SUBFOLDER_Y),
+    ] {
+      ui::apply_snapshot(window, &snapshot, &presentation)?;
+      window
         .global::<SettingsState>()
-        .get_filename_customization_expanded()
-    {
-      return Err(format!(
-        "{locale}: Subfolder customization did not open independently"
-      ));
-    }
-    key(window.window(), "\n".into());
-    if window
-      .global::<SettingsState>()
-      .get_subfolder_customization_expanded()
-    {
-      return Err(format!(
-        "{locale}: Subfolder customization did not close with keyboard"
-      ));
-    }
-    key(window.window(), "\n".into());
-    if !window
-      .global::<SettingsState>()
-      .get_subfolder_customization_expanded()
-      || !edits.borrow().is_empty()
-    {
-      return Err(format!(
-        "{locale}: Subfolder customization changed preferences or failed to reopen"
-      ));
-    }
-    count += 3;
-    click_content(window.window(), 598.0, 301.0);
-    if std::mem::take(&mut *actions.borrow_mut()) != ["reset-subfolder"] {
-      return Err(format!("{locale}: Subfolder header reset did not activate"));
-    }
-    covered_actions.insert("reset-subfolder");
-    key(window.window(), "\n".into());
-    if std::mem::take(&mut *actions.borrow_mut()) != ["reset-subfolder"] {
-      return Err(format!(
-        "{locale}: Subfolder header reset did not activate with keyboard"
-      ));
-    }
-    count += 2;
-    // At their defaults there is nothing to reset, so the controls stay inert.
-    {
-      let state = window.global::<SettingsState>();
-      state.set_filename_customization_expanded(false);
-      state.set_subfolder_customization_expanded(false);
-      state.set_filename(DEFAULT_FILENAME_TEMPLATE.into());
-      state.set_subfolder(DEFAULT_SUBFOLDER_TEMPLATE.into());
+        .set_keep_together(action == "reset-subfolder");
       window
         .window()
         .take_snapshot()
         .map_err(|error| error.to_string())?;
-      for (x, y) in [(602.0, 354.0), (598.0, 301.0)] {
-        click_content(window.window(), x, y);
+      click_content(window.window(), 602.0, y);
+      if std::mem::take(&mut *actions.borrow_mut()) != [action] {
+        return Err(format!("{locale}: {action} did not activate"));
+      }
+      covered_actions.insert(action);
+      key(window.window(), "\n".into());
+      if std::mem::take(&mut *actions.borrow_mut()) != [action] {
+        return Err(format!("{locale}: {action} did not activate with keyboard"));
+      }
+      count += 2;
+    }
+    // At their defaults there is nothing to reset, so the controls stay inert.
+    {
+      let state = window.global::<SettingsState>();
+      state.set_filename(DEFAULT_FILENAME_TEMPLATE.into());
+      state.set_subfolder(DEFAULT_SUBFOLDER_TEMPLATE.into());
+      state.set_templates_open(true);
+      window
+        .window()
+        .take_snapshot()
+        .map_err(|error| error.to_string())?;
+      for (together, y) in [(false, FILENAME_Y), (true, SUBFOLDER_Y)] {
+        state.set_keep_together(together);
+        window
+          .window()
+          .take_snapshot()
+          .map_err(|error| error.to_string())?;
+        click_content(window.window(), 602.0, y);
       }
       if !actions.borrow().is_empty() {
         return Err(format!("{locale}: reset at a default value dispatched"));
@@ -954,26 +931,23 @@ pub fn run(window: &SettingsWindow) -> Result<usize, String> {
       if png.as_bytes() == webp.as_bytes() {
         return Err(format!("{locale}: filename preview ignored the format"));
       }
+      state.set_templates_open(false);
       count += 2;
     }
     for (field, y, expected) in [
-      ("filename", 437.0, Filename("fixturex".into())),
-      ("subfolder", 347.0, Subfolder("fixturex".into())),
+      ("filename", FILENAME_Y, Filename("fixturex".into())),
+      ("subfolder", SUBFOLDER_Y, Subfolder("fixturex".into())),
     ] {
-      covered.insert(field);
       ui::apply_snapshot(window, &snapshot, &presentation)?;
       window.set_page(5);
       window
         .global::<SettingsState>()
-        .set_filename_customization_expanded(field == "filename");
-      window
-        .global::<SettingsState>()
-        .set_subfolder_customization_expanded(field == "subfolder");
+        .set_keep_together(field == "subfolder");
       window
         .window()
         .take_snapshot()
         .map_err(|error| error.to_string())?;
-      click_content(window.window(), 380.0, y);
+      click_content(window.window(), 500.0, y);
       key(window.window(), Key::End.into());
       key(window.window(), "x".into());
       expect(&edits, expected, &format!("{locale}/{field}: typing"))?;
@@ -1036,12 +1010,12 @@ pub fn run(window: &SettingsWindow) -> Result<usize, String> {
       }
       count += 1;
       window.window().dispatch_event(WindowEvent::PointerMoved {
-        position: content_point(550.0, y),
+        position: content_point(570.0, y),
       });
       window
         .window()
         .dispatch_event(WindowEvent::PointerReleased {
-          position: content_point(550.0, y),
+          position: content_point(570.0, y),
           button: PointerEventButton::Left,
         });
       if field == "filename"

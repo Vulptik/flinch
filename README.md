@@ -56,7 +56,7 @@ Linux (x64) on a Wayland desktop. From [GitHub Releases](https://github.com/Vulp
 - **Capture and Edit** with pen, arrows, shapes, blur, text and numbered markers; drawings stay
   editable, with undo and redo
 - **Video and GIF recording** with pause and resume and optional system audio
-- **Copy Text** reads the text in a selected area, offline
+- **Scan Text** reads the text in a selected area, offline
 - **Color Picker** copies a pixel's color as HEX
 - **Magnifier** for pixel-accurate selections
 - **Tray menu** with your last five captures
@@ -69,7 +69,7 @@ Linux (x64) on a Wayland desktop. From [GitHub Releases](https://github.com/Vulp
 | Area screenshot | <kbd>Ctrl</kbd> + <kbd>PrtSc</kbd> | <kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>2</kbd> | <kbd>Ctrl</kbd> + <kbd>PrtSc</kbd> |
 | Full-screen screenshot | <kbd>Shift</kbd> + <kbd>PrtSc</kbd> | <kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>1</kbd> | <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>PrtSc</kbd> |
 | Active-window screenshot | <kbd>Alt</kbd> + <kbd>PrtSc</kbd> | <kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>7</kbd> | <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>PrtSc</kbd> |
-| Capture and Edit, video, GIF, Copy Text, Color Picker | Unassigned; set them under **Settings → Hotkeys** | | |
+| Capture and Edit, video, GIF, Scan Text, Color Picker | Unassigned; set them under **Settings → Hotkeys** | | |
 
 > [!TIP]
 > Hold <kbd>Alt</kbd> (<kbd>⌥</kbd> on macOS) as you release an area selection to jump straight into edit mode, then press <kbd>Enter</kbd> to capture.

@@ -1,6 +1,6 @@
 //! Capture Delay: an optional countdown before every capture.
 //!
-//! Freeze captures (screenshots, Capture and Edit, Copy Text, Color Picker) wait before the
+//! Freeze captures (screenshots, Capture and Edit, Scan Text, Color Picker) wait before the
 //! desktop is frozen, so a menu or tooltip opened during the wait is in the frame. GIFs and
 //! videos wait after their area is picked, so recording starts when the user is ready.
 //!

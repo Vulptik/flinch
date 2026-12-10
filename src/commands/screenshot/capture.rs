@@ -291,7 +291,7 @@ pub async fn take_copy_text(app: AppHandle) -> Result<(), String> {
   }
 }
 
-/// The guard covers the desktop capture only, as for Copy Text.
+/// The guard covers the desktop capture only, as for Scan Text.
 pub async fn take_color_pick(app: AppHandle) -> Result<(), String> {
   check_debounce("Pick color")?;
   let guard = ScreenshotGuard::acquire()?;

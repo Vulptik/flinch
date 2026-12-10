@@ -160,14 +160,14 @@ pub(crate) fn choice_width(choices: &[&str], mut measure: impl FnMut(&str) -> f3
     .fold(CHOICE_MIN_WIDTH, f32::max)
 }
 
-pub(crate) fn recent_height(captures: usize) -> f32 {
+pub(crate) fn recent_height(captures: usize, folders: usize) -> f32 {
   let list = if captures == 0 {
     RECENT_EMPTY
   } else {
     captures as f32 * RECENT_ROW
   };
-  // Show All, then Open Captures Folder.
-  2.0 * PADDING + list + SEPARATOR + 2.0 * ROW
+  // Show All, then a row per save folder.
+  2.0 * PADDING + list + SEPARATOR + (1 + folders) as f32 * ROW
 }
 
 /// Physical pixels for a logical length at a monitor scale.
@@ -350,8 +350,8 @@ mod tests {
       (8.0f32 + 20.0 + 16.0 + 10.0 + 302.0 + 10.0 + 12.0).ceil(),
       "a submenu row leaves room for its chevron"
     );
-    assert_eq!(recent_height(0), 8.0 + 36.0 + 9.0 + 2.0 * 32.0);
-    assert_eq!(recent_height(5), 8.0 + 5.0 * 52.0 + 9.0 + 2.0 * 32.0);
+    assert_eq!(recent_height(0, 1), 8.0 + 36.0 + 9.0 + 2.0 * 32.0);
+    assert_eq!(recent_height(5, 2), 8.0 + 5.0 * 52.0 + 9.0 + 3.0 * 32.0);
     assert_eq!(choice_height(4), 8.0 + 4.0 * 32.0);
     assert_eq!(
       choice_width(&["Off", "10 seconds"], measure),

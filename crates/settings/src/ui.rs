@@ -30,6 +30,8 @@ pub struct Presentation {
   pub subfolder_preview: String,
   pub screenshots_path: String,
   pub videos_path: String,
+  pub together_name: String,
+  pub together_parent: String,
   pub channel: String,
 }
 
@@ -149,11 +151,12 @@ fn read_edit(window: &SettingsWindow, field: &str) -> Result<PreferenceEdit, Str
       CaptureDelay(selection(&[0, 3, 5, 10], state.get_capture_delay_index())?)
     },
     "large-png-as-jpg" => LargePngAsJpg(state.get_large_png_as_jpg()),
-    "folder-index" => SaveLocation(
-      selection(
-        &["system_folders", "single_folder"],
-        state.get_folder_index(),
-      )?
+    "keep-together" => SaveLocation(
+      if state.get_keep_together() {
+        "single_folder"
+      } else {
+        "system_folders"
+      }
       .to_owned(),
     ),
     "filename" => Filename(state.get_filename().to_string()),
@@ -323,10 +326,12 @@ pub fn apply_snapshot(
   );
   state.set_filename_default(crate::edit::DEFAULT_FILENAME_TEMPLATE.into());
   state.set_subfolder_default(crate::edit::DEFAULT_SUBFOLDER_TEMPLATE.into());
-  state.set_folder_index(index(
-    &["system_folders", "single_folder"],
-    &snapshot.save_location_mode.as_str(),
-  )?);
+  state.set_keep_together(
+    index(
+      &["system_folders", "single_folder"],
+      &snapshot.save_location_mode.as_str(),
+    )? == 1,
+  );
   state.set_together_folder_custom(snapshot.custom_single_folder.is_some());
   state.set_screenshots_folder_custom(snapshot.custom_screenshots_folder.is_some());
   state.set_videos_folder_custom(snapshot.custom_videos_folder.is_some());
@@ -373,6 +378,8 @@ pub fn apply_snapshot(
   state.set_subfolder_preview(presentation.subfolder_preview.clone().into());
   state.set_screenshots_path(presentation.screenshots_path.clone().into());
   state.set_videos_path(presentation.videos_path.clone().into());
+  state.set_together_name(presentation.together_name.clone().into());
+  state.set_together_parent(presentation.together_parent.clone().into());
   state.set_channel(presentation.channel.clone().into());
   Ok(())
 }

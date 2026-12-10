@@ -48,13 +48,15 @@ fn build_ui() -> Result<(), Box<dyn std::error::Error>> {
     "screenshots_image",
     "videos_recording",
     "tools_options",
+    "ocr_recognized",
     "screenshots_gif_recording",
     "hotkeys_screenshots",
     "hotkeys_videos",
     "about_support",
     "about_diagnostics",
     "about_more",
-    "system_save_location",
+    "files_folder",
+    "files_new_subfolder",
   ] {
     let values = catalogs
       .iter()

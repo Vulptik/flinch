@@ -1,4 +1,4 @@
-//! Explicit offscreen export of the Copy Text panel: the production recognizer reads a capture
+//! Explicit offscreen export of the Scan Text panel: the production recognizer reads a capture
 //! and the production panel shows its reading state, then the recognized lines, on the headless
 //! platform. No native window, clipboard, foreground change or preference write is involved.
 use super::*;
@@ -23,7 +23,7 @@ fn save(window: &TextPanelWindow, path: &std::path::Path) {
 }
 
 #[test]
-#[ignore = "explicit Copy Text panel frame export"]
+#[ignore = "explicit Scan Text panel frame export"]
 fn render_copy_text_panel() {
   crate::app::headless::run(|| {
     let input =

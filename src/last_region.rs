@@ -1,4 +1,4 @@
-//! Capture Last Region: the last area picked for a screenshot, Capture & Edit, Copy Text, video
+//! Capture Last Region: the last area picked for a screenshot, Capture & Edit, Scan Text, video
 //! or GIF, so one shortcut can screenshot it again without the overlay.
 //!
 //! Kept in `last-region.json` beside the settings so it survives restarts. The area is stored in

@@ -1711,6 +1711,7 @@ dependencies = [
  "serde_json",
  "slint",
  "slint-build",
+ "tracing",
  "windows",
  "winresource",
 ]

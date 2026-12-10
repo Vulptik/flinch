@@ -136,7 +136,7 @@ fn presenter_scenarios() {
   every_slot_shows_its_inline_error();
 }
 
-/// Errors for the newest settings (Capture and Edit, Magnifier, Copy Text, Pick Color) used to
+/// Errors for the newest settings (Capture and Edit, Magnifier, Scan Text, Pick Color) used to
 /// be dropped because only the first 30 slots were read.
 fn every_slot_shows_its_inline_error() {
   use flinch_settings::edit::{SLOT_COUNT, ShortcutAction};

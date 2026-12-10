@@ -109,6 +109,26 @@ fn text_panel_scenario() {
   copied(first, Ok(()));
   assert!(!window.get_copied());
 
+  // Scanning another area hides the panel; cancelled, it comes back with its text.
+  assert_eq!(step_aside(), Some(second));
+  assert!(!window.window().is_visible());
+  assert!(!second_cancel.load(Ordering::Acquire));
+  come_back(second);
+  assert!(window.window().is_visible());
+  assert_eq!(window.get_text().as_str(), "Fresh");
+  // Once another area is read, the panel already shows it and the old job does nothing.
+  step_aside();
+  let second_cancel = Arc::new(AtomicBool::new(false));
+  open(&app, second_cancel.clone()).unwrap();
+  drain();
+  assert!(window.window().is_visible());
+  assert!(window.get_reading());
+  window.invoke_close_request();
+  come_back(second);
+  assert!(!window.window().is_visible(), "a closed panel stays closed");
+  open(&app, second_cancel.clone()).unwrap();
+  drain();
+
   // Close and the window's own close both hide and cancel without forgetting the window.
   window.invoke_close_request();
   assert!(!window.window().is_visible());

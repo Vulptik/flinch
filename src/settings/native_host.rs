@@ -371,20 +371,17 @@ fn refresh(window: &SettingsWindow, config: &Config) -> Result<(), String> {
       .unwrap_or_default()
       .to_owned(),
   );
+  let folders = super::shown_folders(config);
   let presentation = Presentation {
     subfolder_preview: subfolder_preview(config),
     locale: config.language.clone(),
     filename_preview: crate::commands::config::preview_filename(
       config.effective_filename_template().to_owned(),
     )?,
-    screenshots_path: config
-      .resolve_capture_path(CaptureType::Screenshot)
-      .to_string_lossy()
-      .into_owned(),
-    videos_path: config
-      .resolve_capture_path(CaptureType::Video)
-      .to_string_lossy()
-      .into_owned(),
+    screenshots_path: folders.screenshots,
+    videos_path: folders.videos,
+    together_name: folders.together_name,
+    together_parent: folders.together_parent,
     #[cfg(not(windows))]
     channel: crate::app::desktop_entry::channel().into(),
     #[cfg(windows)]
@@ -648,20 +645,11 @@ fn receive_edit(generation: u64, edit: Result<PreferenceEdit, String>) {
       Config::try_from((Config::current(&controller.borrow().app), edit.clone()))
     {
       let state = window.global::<SettingsState>();
-      state.set_screenshots_path(
-        candidate
-          .resolve_capture_path(CaptureType::Screenshot)
-          .to_string_lossy()
-          .as_ref()
-          .into(),
-      );
-      state.set_videos_path(
-        candidate
-          .resolve_capture_path(CaptureType::Video)
-          .to_string_lossy()
-          .as_ref()
-          .into(),
-      );
+      let folders = super::shown_folders(&candidate);
+      state.set_screenshots_path(folders.screenshots.into());
+      state.set_videos_path(folders.videos.into());
+      state.set_together_name(folders.together_name.into());
+      state.set_together_parent(folders.together_parent.into());
       state.set_together_folder_custom(candidate.custom_single_folder.is_some());
       state.set_screenshots_folder_custom(candidate.custom_screenshots_folder.is_some());
       state.set_videos_folder_custom(candidate.custom_videos_folder.is_some());

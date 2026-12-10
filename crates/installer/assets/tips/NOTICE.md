@@ -21,7 +21,7 @@ The clip and still are distributed with Flinch under the GNU General Public Lice
 (GPL-3.0); the full text is in the repository's LICENSE file. Xonotic's source code is available
 from https://xonotic.org and https://gitlab.com/xonotic.
 
-## GIF and Copy Text
+## GIF and Scan Text
 
 The GIF clip shows a scene made for Flinch's promotional material in Blender (blender.org). The
-Copy Text clip shows a pricing page for a fictional product, made for the same material.
+Scan Text clip shows a pricing page for a fictional product, made for the same material.

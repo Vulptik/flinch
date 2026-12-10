@@ -1,12 +1,51 @@
+/// Attempts at compositor attributes before a window keeps its plain frame until it is next focused.
+const COMPOSITOR_ATTEMPTS: u32 = 5;
+/// An animating window redraws every frame, so attempts are spaced out.
+const COMPOSITOR_RETRY_GAP: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// How far one window's native frame has come. A window without an entry is new.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Frame {
+  Ready,
+  /// The compositor refused its attributes; the window works with a plain frame meanwhile.
+  Plain {
+    attempts: u32,
+    last: std::time::Instant,
+  },
+}
+
+/// Whether a redraw at `now` should configure the frame.
+fn frame_due(frame: Option<Frame>, now: std::time::Instant) -> bool {
+  match frame {
+    None => true,
+    Some(Frame::Ready) => false,
+    Some(Frame::Plain { attempts, last }) => {
+      attempts < COMPOSITOR_ATTEMPTS && now.saturating_duration_since(last) >= COMPOSITOR_RETRY_GAP
+    },
+  }
+}
+
+/// The frame state after one more refused attempt.
+fn frame_refused(frame: Option<Frame>, now: std::time::Instant) -> Frame {
+  let attempts = match frame {
+    Some(Frame::Plain { attempts, .. }) => attempts.saturating_add(1),
+    _ => 1,
+  };
+  Frame::Plain {
+    attempts,
+    last: now,
+  }
+}
+
 pub struct ChromeHandler {
-  initialized: std::collections::HashSet<slint::winit_030::winit::window::WindowId>,
+  frames: std::collections::HashMap<slint::winit_030::winit::window::WindowId, Frame>,
   failure: std::rc::Rc<std::cell::RefCell<Option<String>>>,
 }
 
 impl ChromeHandler {
   pub fn new(failure: std::rc::Rc<std::cell::RefCell<Option<String>>>) -> Self {
     Self {
-      initialized: std::collections::HashSet::new(),
+      frames: std::collections::HashMap::new(),
       failure,
     }
   }
@@ -26,10 +65,18 @@ impl slint::winit_030::CustomApplicationHandler for ChromeHandler {
       event,
       WindowEvent::ScaleFactorChanged { .. } | WindowEvent::Destroyed
     ) {
-      self.initialized.remove(&window_id);
+      self.frames.remove(&window_id);
     }
+    // Coming back to a window that kept its plain frame gives the compositor a fresh chance.
+    if matches!(event, WindowEvent::Focused(true))
+      && matches!(self.frames.get(&window_id), Some(Frame::Plain { .. }))
+    {
+      self.frames.remove(&window_id);
+    }
+    let now = std::time::Instant::now();
+    let frame = self.frames.get(&window_id).copied();
     if matches!(event, WindowEvent::RedrawRequested)
-      && !self.initialized.contains(&window_id)
+      && frame_due(frame, now)
       && let Some(window) = winit_window
       && !window.is_decorated()
     {
@@ -37,8 +84,15 @@ impl slint::winit_030::CustomApplicationHandler for ChromeHandler {
       // attributes once before paint, and again after DPI changes. No sleeps,
       // polling loops or cross-thread HWND access are involved.
       match configure_chrome(window) {
-        Ok(()) => {
-          self.initialized.insert(window_id);
+        Ok(None) => {
+          self.frames.insert(window_id, Frame::Ready);
+        },
+        // Rounded corners, border and shadow are cosmetic, and the compositor can be briefly
+        // unavailable (a graphics driver reset), so this never closes the app.
+        Ok(Some(error)) => {
+          let refused = frame_refused(frame, now);
+          tracing::warn!(%error, state = ?refused, "Compositor refused window frame attributes");
+          self.frames.insert(window_id, refused);
         },
         Err(error) => {
           *self.failure.borrow_mut() = Some(error.to_string());
@@ -50,10 +104,11 @@ impl slint::winit_030::CustomApplicationHandler for ChromeHandler {
   }
 }
 
+/// Sets the window's native frame. `Some` carries a compositor error the window can live with.
 #[cfg(windows)]
 fn configure_chrome(
   window: &slint::winit_030::winit::window::Window,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<Option<String>, Box<dyn std::error::Error>> {
   use raw_window_handle::{HasWindowHandle, RawWindowHandle};
   let RawWindowHandle::Win32(handle) = window.window_handle()?.as_raw() else {
     return Err("Slint did not create a Windows HWND".into());
@@ -66,21 +121,16 @@ fn configure_chrome(
 #[cfg(windows)]
 fn configure_hwnd(
   hwnd: windows::Win32::Foundation::HWND,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<Option<String>, Box<dyn std::error::Error>> {
   use windows::Win32::{
     Foundation::{SetLastError, WIN32_ERROR},
-    Graphics::Dwm::{
-      DWMWA_BORDER_COLOR, DWMWA_NCRENDERING_POLICY, DWMWA_WINDOW_CORNER_PREFERENCE,
-      DwmExtendFrameIntoClientArea, DwmSetWindowAttribute,
-    },
     UI::WindowsAndMessaging::{
       GWL_STYLE, GetWindowLongPtrW, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
       SWP_NOZORDER, SetWindowLongPtrW, SetWindowPos,
     },
   };
   // SAFETY: The component is alive and its HWND is only accessed on the Slint
-  // owning thread. Attribute pointers refer to initialized stack values for
-  // the duration of each synchronous call. Styles preserve existing bits.
+  // owning thread. Styles preserve existing bits.
   unsafe {
     let style = GetWindowLongPtrW(hwnd, GWL_STYLE);
     if style == 0 {
@@ -99,6 +149,25 @@ fn configure_hwnd(
       0,
       SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOZORDER,
     )?;
+  }
+  Ok(
+    apply_compositor_attributes(hwnd)
+      .err()
+      .map(|error| error.to_string()),
+  )
+}
+
+#[cfg(windows)]
+fn apply_compositor_attributes(
+  hwnd: windows::Win32::Foundation::HWND,
+) -> windows::core::Result<()> {
+  use windows::Win32::Graphics::Dwm::{
+    DWMWA_BORDER_COLOR, DWMWA_NCRENDERING_POLICY, DWMWA_WINDOW_CORNER_PREFERENCE,
+    DwmExtendFrameIntoClientArea, DwmSetWindowAttribute,
+  };
+  // SAFETY: The HWND is only accessed on its owning thread. Attribute pointers refer to
+  // initialized stack values for the duration of each synchronous call.
+  unsafe {
     let enabled = 2i32;
     DwmSetWindowAttribute(hwnd, DWMWA_NCRENDERING_POLICY, &enabled as *const _ as _, 4)?;
     let rounded = 2i32;
@@ -109,9 +178,9 @@ fn configure_hwnd(
       4,
     ) {
       // These two attributes were introduced in Windows 11. Windows 10
-      // intentionally retains square corners; other failures remain fatal.
+      // intentionally retains square corners; the caller handles other failures.
       if error.code() != windows::core::HRESULT(0x80070057u32 as i32) {
-        return Err(error.into());
+        return Err(error);
       }
       eprintln!(
         "Windows compositor does not support rounded window corners; using square corners."
@@ -122,7 +191,7 @@ fn configure_hwnd(
       DwmSetWindowAttribute(hwnd, DWMWA_BORDER_COLOR, &no_border as *const _ as _, 4)
     {
       if error.code() != windows::core::HRESULT(0x80070057u32 as i32) {
-        return Err(error.into());
+        return Err(error);
       }
       eprintln!("Windows compositor does not support window border-color control.");
     }
@@ -174,7 +243,7 @@ mod quiet_tests {
       assert!(!IsWindowVisible(hwnd).as_bool());
       DestroyWindow(hwnd).unwrap();
     }
-    result.unwrap();
+    assert_eq!(result.unwrap(), None);
     assert!(
       configure_hwnd(hwnd).is_err(),
       "destroyed windows must not be accepted"
@@ -187,6 +256,30 @@ mod quiet_tests {
 #[cfg(not(windows))]
 pub fn configure_chrome(
   _: &slint::winit_030::winit::window::Window,
-) -> Result<(), Box<dyn std::error::Error>> {
-  Ok(())
+) -> Result<Option<String>, Box<dyn std::error::Error>> {
+  Ok(None)
+}
+
+#[cfg(test)]
+mod frame_tests {
+  use super::*;
+
+  #[test]
+  fn a_refused_frame_retries_spaced_out_and_then_stops() {
+    let mut now = std::time::Instant::now();
+    let mut frame = None;
+    for attempt in 1..=COMPOSITOR_ATTEMPTS {
+      assert!(frame_due(frame, now), "attempt {attempt} is due");
+      frame = Some(frame_refused(frame, now));
+      assert!(!frame_due(frame, now), "the next frame must not retry");
+      now += COMPOSITOR_RETRY_GAP;
+    }
+    assert!(!frame_due(frame, now), "attempts are limited");
+  }
+
+  #[test]
+  fn a_ready_frame_is_left_alone() {
+    let now = std::time::Instant::now();
+    assert!(!frame_due(Some(Frame::Ready), now + COMPOSITOR_RETRY_GAP));
+  }
 }

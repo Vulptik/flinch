@@ -1379,7 +1379,7 @@ mod option_tests {
       ..SelectionOptions::default()
     };
     assert_eq!(edit_hint_for(&options, true), Some("Hold Alt to edit"));
-    // Copy Text, GIF and video selection have no editor for Alt to open.
+    // Scan Text, GIF and video selection have no editor for Alt to open.
     assert_eq!(edit_hint_for(&options, false), None);
     let capture_and_edit = SelectionOptions {
       hold_on_release: true,
@@ -1444,7 +1444,7 @@ mod lifecycle_tests {
   }
 }
 #[cfg(test)]
-/// A lens frame without an editor (video, GIF, Copy Text) over a frozen desktop, drawn whole and
+/// A lens frame without an editor (video, GIF, Scan Text) over a frozen desktop, drawn whole and
 /// clipped to its damage. Offscreen:
 /// `cargo test --release --lib selection_host::frame_cost_probe -- --ignored --nocapture`
 mod frame_cost_probe {

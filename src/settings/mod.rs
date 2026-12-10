@@ -37,6 +37,63 @@ pub(crate) mod text_panel;
 #[cfg(feature = "native-settings")]
 pub(crate) mod updates;
 
+/// What the Files page shows for a configuration's save folders.
+#[cfg(feature = "native-settings")]
+pub(crate) struct ShownFolders {
+  pub screenshots: String,
+  pub videos: String,
+  /// The shared folder's own name, and where that folder is.
+  pub together_name: String,
+  pub together_parent: String,
+}
+
+/// The folders as chosen, before any subfolder: that is a separate choice.
+#[cfg(feature = "native-settings")]
+pub(crate) fn shown_folders(config: &Config) -> ShownFolders {
+  use flinch_settings::edit::FolderTarget;
+  let home = dirs::home_dir();
+  let show = |target| short_path(&config.folder_root(target), home.as_deref());
+  let together = config.folder_root(FolderTarget::Together);
+  let single = matches!(config.save_location_mode, SaveLocationMode::SingleFolder);
+  ShownFolders {
+    screenshots: show(if single {
+      FolderTarget::Together
+    } else {
+      FolderTarget::Screenshots
+    }),
+    videos: show(if single {
+      FolderTarget::Together
+    } else {
+      FolderTarget::Videos
+    }),
+    together_name: together.file_name().map_or_else(
+      // A drive root has no name of its own.
+      || together.to_string_lossy().into_owned(),
+      |name| name.to_string_lossy().into_owned(),
+    ),
+    together_parent: together
+      .parent()
+      .map(|parent| short_path(parent, home.as_deref()))
+      .unwrap_or_default(),
+  }
+}
+
+/// A folder inside the user's own reads as "Documents › Flinch"; any other keeps its full path.
+#[cfg(feature = "native-settings")]
+fn short_path(path: &std::path::Path, home: Option<&std::path::Path>) -> String {
+  home
+    .and_then(|home| path.strip_prefix(home).ok())
+    .map(|inside| {
+      inside
+        .iter()
+        .map(|part| part.to_string_lossy())
+        .collect::<Vec<_>>()
+        .join(" › ")
+    })
+    .filter(|shown| !shown.is_empty())
+    .unwrap_or_else(|| path.to_string_lossy().into_owned())
+}
+
 /// Render the current drafts without consulting saved settings or suppressing invalid input.
 /// Validation and persistence remain separate; both previews share one timestamp.
 pub(crate) fn template_draft_previews(filename: &str, subfolder: &str) -> (String, String) {
@@ -293,6 +350,40 @@ impl From<&Config> for SettingsSnapshot {
 
 #[cfg(test)]
 mod tests {
+  #[cfg(feature = "native-settings")]
+  #[test]
+  fn folders_show_short_paths_without_the_subfolder() {
+    use std::path::Path;
+    let home = Path::new("/home/person");
+    let short = |path: &str| super::short_path(Path::new(path), Some(home));
+    assert_eq!(short("/home/person/Documents/Flinch"), "Documents › Flinch");
+    assert_eq!(short("/home/person"), "/home/person");
+    assert_eq!(short("/home/personal/Flinch"), "/home/personal/Flinch");
+    assert_eq!(super::short_path(home, None), "/home/person");
+
+    let mut config = crate::config::Config {
+      save_location_mode: crate::config::SaveLocationMode::SingleFolder,
+      custom_single_folder: Some("/captures/Shared".into()),
+      custom_screenshots_folder: Some("/captures/Shots".into()),
+      custom_videos_folder: Some("/captures/Clips".into()),
+      ..crate::config::Config::default()
+    };
+    let shown = super::shown_folders(&config);
+    assert_eq!(shown.screenshots, "/captures/Shared");
+    assert_eq!(shown.together_name, "Shared");
+    assert_eq!(shown.together_parent, "/captures");
+    config.save_location_mode = crate::config::SaveLocationMode::SystemFolders;
+    let shown = super::shown_folders(&config);
+    assert_eq!(shown.screenshots, "/captures/Shots");
+    assert_eq!(shown.videos, "/captures/Clips");
+    config.custom_single_folder = Some("/".into());
+    let root = super::shown_folders(&config);
+    assert_eq!(
+      (root.together_name.as_str(), root.together_parent.as_str()),
+      ("/", "")
+    );
+  }
+
   #[test]
   fn only_the_row_s_own_saved_combination_counts_as_unchanged() {
     use flinch_settings::edit::ShortcutAction;

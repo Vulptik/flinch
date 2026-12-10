@@ -27,7 +27,7 @@ use flinch_settings::slint::{
   },
 };
 use flinch_settings::ui::{
-  TrayChoiceWindow, TrayMenuRow, TrayMenuWindow, TrayRecentRow, TrayRecentWindow,
+  RecentFolder, TrayChoiceWindow, TrayMenuRow, TrayMenuWindow, TrayRecentRow, TrayRecentWindow,
 };
 use windows::Win32::Foundation::{HWND, POINT, RECT};
 
@@ -523,9 +523,9 @@ fn connect(menu: &Rc<RefCell<Menu>>, main: &TrayMenuWindow, recent: &TrayRecentW
     }
   });
   let weak = Rc::downgrade(menu);
-  recent.on_folder(move || {
+  recent.on_folder(move |id| {
     if let Some(menu) = weak.upgrade() {
-      act(&menu, "recent-folder".into());
+      act(&menu, format!("{}{id}", super::tray::FOLDER_ID));
     }
   });
   let weak = Rc::downgrade(menu);
@@ -609,7 +609,9 @@ fn fill(menu: &Rc<RefCell<Menu>>, app: &AppHandle, scale: f32) {
   let language = crate::i18n::get_lang(app);
   let labels = crate::i18n::tray(&language);
   let paused = crate::state::current_recording_session(app).map(|session| session.paused);
-  let delay = crate::config::Config::current(app).capture_delay;
+  let config = crate::config::Config::current(app);
+  let delay = config.capture_delay;
+  let folders = crate::recent_captures::save_folders(config.save_location_mode);
   let rows = layout::rows(labels, paused, delay);
   let captures = crate::recent_captures::menu_list(app);
   super::tray::remember_menu_recent(captures.clone());
@@ -649,7 +651,7 @@ fn fill(menu: &Rc<RefCell<Menu>>, app: &AppHandle, scale: f32) {
   )));
   state
     .recent
-    .set_menu_height(layout::recent_height(captures.len()));
+    .set_menu_height(layout::recent_height(captures.len(), folders.len()));
   if let Some(row) = state.submenu {
     state.main.set_submenu_row(row as i32);
   }
@@ -657,7 +659,15 @@ fn fill(menu: &Rc<RefCell<Menu>>, app: &AppHandle, scale: f32) {
   state.recent.set_copy_label(labels.recent_copy.into());
   state.recent.set_show_label(labels.recent_show.into());
   state.recent.set_pin_label(labels.pin.into());
-  state.recent.set_folder_label(labels.recent_folder.into());
+  state.recent.set_folders(ModelRc::new(VecModel::from(
+    folders
+      .iter()
+      .map(|(id, kind)| RecentFolder {
+        label: super::tray::folder_label(labels, *kind).into(),
+        kind: (*id).into(),
+      })
+      .collect::<Vec<_>>(),
+  )));
   state
     .recent
     .set_show_all_label(labels.recent_show_all.into());

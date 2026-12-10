@@ -27,7 +27,7 @@ fn probe_polish(
   window
     .global::<ui::SettingsState>()
     .set_filename_preview("Long capture filename preview\n".repeat(12).into());
-  window.global::<ui::SettingsState>().set_folder_index(1);
+  window.global::<ui::SettingsState>().set_keep_together(true);
   window.set_page(0);
   let weak = window.as_weak();
   let stage = Rc::new(Cell::new(0usize));
@@ -44,12 +44,8 @@ fn probe_polish(
         stage.set(current + 1);
         match current {
           0 => window.set_page(5),
-          1 => window
-            .global::<ui::SettingsState>()
-            .set_filename_customization_expanded(true),
-          2 => window
-            .global::<ui::SettingsState>()
-            .set_filename_customization_expanded(false),
+          // Settles the page change before the palette opens.
+          1 | 2 => {},
           3 => {
             // Ctrl+F opens the palette and Esc closes it, even before its field has focus.
             control_key(&window, "f");
@@ -88,22 +84,16 @@ fn probe_polish(
             }
           },
           6 => {
-            if !window
-              .global::<ui::SettingsState>()
-              .get_filename_customization_expanded()
-              || window.global::<ui::Interaction>().get_target_generation() == 0
-            {
-              return Err("Search did not expand and reveal its field".into());
+            if window.global::<ui::Interaction>().get_target_generation() == 0 {
+              return Err("Search did not reveal its field".into());
             }
-            let before = window.global::<ui::SettingsState>().get_filename();
+            // Search focuses the selected choice: Enter picks it again, closing the opened fields.
             window
-              .window()
-              .dispatch_event(WindowEvent::KeyPressed { text: "x".into() });
-            window
-              .window()
-              .dispatch_event(WindowEvent::KeyReleased { text: "x".into() });
-            if window.global::<ui::SettingsState>().get_filename() == before {
-              return Err("Search did not focus the filename input".into());
+              .global::<ui::SettingsState>()
+              .set_templates_open(true);
+            press(&window, "\n".into());
+            if window.global::<ui::SettingsState>().get_templates_open() {
+              return Err("Search did not focus the filename choices".into());
             }
           },
           7 => {
@@ -121,19 +111,18 @@ fn probe_polish(
             });
           },
           8 => {
-            if window.get_content_scroll_y() >= 0.0 {
-              return Err("Search did not scroll the lower field into view".into());
-            }
-            let before = window.global::<ui::SettingsState>().get_subfolder();
+            // Search focuses the selected choice: Enter picks it again, closing the opened fields.
             window
-              .window()
-              .dispatch_event(WindowEvent::KeyPressed { text: "x".into() });
-            window
-              .window()
-              .dispatch_event(WindowEvent::KeyReleased { text: "x".into() });
-            if window.global::<ui::SettingsState>().get_subfolder() == before {
-              return Err("Search did not focus the subfolder input".into());
+              .global::<ui::SettingsState>()
+              .set_templates_open(true);
+            press(&window, "\n".into());
+            if window.global::<ui::SettingsState>().get_templates_open() {
+              return Err("Search did not focus the subfolder choices".into());
             }
+            // Hotkeys is taller than the window, so it has a scrollbar to drag.
+            window.set_page(2);
+          },
+          9 => {
             let before_scroll = window.get_content_scroll_y();
             let position =
               slint::LogicalPosition::new(window.get_scroll_thumb_x(), window.get_scroll_thumb_y());
@@ -144,7 +133,7 @@ fn probe_polish(
               position,
               button: slint::platform::PointerEventButton::Left,
             });
-            let position = slint::LogicalPosition::new(position.x, position.y - 40.0);
+            let position = slint::LogicalPosition::new(position.x, position.y + 40.0);
             window
               .window()
               .dispatch_event(WindowEvent::PointerMoved { position });
@@ -154,15 +143,15 @@ fn probe_polish(
                 position,
                 button: slint::platform::PointerEventButton::Left,
               });
-            if window.get_content_scroll_y() <= before_scroll {
+            if window.get_content_scroll_y() >= before_scroll {
               return Err("Scrollbar drag did not move the page".into());
             }
           },
-          9 => {
+          10 => {
             window.global::<ui::Interaction>().set_motion_enabled(false);
             window.set_page(4);
           },
-          10 => {
+          11 => {
             window.hide()?;
             slint::quit_event_loop()?;
             return Ok(());
@@ -196,7 +185,7 @@ fn probe_polish(
     return Err(error.into());
   }
   println!(
-    "Settings polish: expansion, search palette keys, reveal/focus and reduced-motion navigation passed."
+    "Settings polish: search palette keys, reveal/focus and reduced-motion navigation passed."
   );
   Ok(())
 }
@@ -458,6 +447,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
       filename_preview: catalog.text("about_unavailable")?.to_owned(),
       screenshots_path: catalog.text("about_unavailable")?.to_owned(),
       videos_path: catalog.text("about_unavailable")?.to_owned(),
+      together_name: "Flinch".into(),
+      together_parent: "Documents".into(),
       channel: catalog.text("about_unavailable")?.to_owned(),
     },
   )?;
@@ -548,27 +539,20 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             .write_image_data(buffer.as_bytes())?;
           if section == flinch_settings::model::Section::Files {
             let state = window.global::<ui::SettingsState>();
-            let original_folder = state.get_folder_index();
+            let original_folder = state.get_keep_together();
             for folder in [0, 1] {
-              for expanded in [false, true] {
-                state.set_folder_index(folder);
-                state.set_filename_customization_expanded(expanded);
-                state.set_subfolder_customization_expanded(expanded);
-                let buffer = window.window().take_snapshot()?;
-                let file = File::create(directory.join(format!(
-                  "{locale}-files-folder-{folder}-expanded-{expanded}.png"
-                )))?;
-                let mut encoder = png::Encoder::new(file, buffer.width(), buffer.height());
-                encoder.set_color(png::ColorType::Rgba);
-                encoder.set_depth(png::BitDepth::Eight);
-                encoder
-                  .write_header()?
-                  .write_image_data(buffer.as_bytes())?;
-              }
+              state.set_keep_together(folder == 1);
+              let buffer = window.window().take_snapshot()?;
+              let file =
+                File::create(directory.join(format!("{locale}-files-folder-{folder}.png")))?;
+              let mut encoder = png::Encoder::new(file, buffer.width(), buffer.height());
+              encoder.set_color(png::ColorType::Rgba);
+              encoder.set_depth(png::BitDepth::Eight);
+              encoder
+                .write_header()?
+                .write_image_data(buffer.as_bytes())?;
             }
-            state.set_folder_index(original_folder);
-            state.set_filename_customization_expanded(false);
-            state.set_subfolder_customization_expanded(false);
+            state.set_keep_together(original_folder);
           }
           if section == flinch_settings::model::Section::Hotkeys {
             window

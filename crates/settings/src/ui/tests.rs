@@ -9,7 +9,21 @@ struct Headless;
 thread_local! {
   static SOFTWARE_WINDOW: RefCell<Option<Rc<MinimalSoftwareWindow>>> = const { RefCell::new(None) };
 }
+thread_local! {
+  static SKIPPED: Cell<std::time::Duration> = const { Cell::new(std::time::Duration::ZERO) };
+}
+/// Moves Slint's clock ahead, so timers and animations run without waiting for them.
+fn skip(milliseconds: u64) {
+  for _ in 0..milliseconds.div_ceil(10) {
+    SKIPPED.set(SKIPPED.get() + std::time::Duration::from_millis(10));
+    slint::platform::update_timers_and_animations();
+  }
+}
 impl Platform for Headless {
+  fn duration_since_start(&self) -> std::time::Duration {
+    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    START.get_or_init(std::time::Instant::now).elapsed() + SKIPPED.get()
+  }
   fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, PlatformError> {
     let adapter = MinimalSoftwareWindow::new(Default::default());
     SOFTWARE_WINDOW.with(|current| *current.borrow_mut() = Some(adapter.clone()));
@@ -96,6 +110,8 @@ fn presentation(locale: &str, channel: &str) -> Presentation {
     subfolder_preview: "2026-10".into(),
     screenshots_path: r"C:\isolated\pictures".into(),
     videos_path: r"C:\isolated\videos".into(),
+    together_name: "isolated".into(),
+    together_parent: r"C:\".into(),
   }
 }
 
@@ -110,6 +126,9 @@ fn headless_production_adapters_preserve_edits_errors_search_and_close_contracts
   search_and_templates();
   close_and_reset();
   hotkey_rows();
+  files_page();
+  sidebar_pages();
+  search_reveals();
   about_actions();
   text_panel_states();
   screenshot_toggles();
@@ -308,7 +327,7 @@ fn snapshot_and_edits() {
       ("copy-text-direct", CopyTextDirect(true)),
       ("large-png-as-jpg", LargePngAsJpg(true)),
       (
-        "folder-index",
+        "keep-together",
         SaveLocation(snapshot.save_location_mode.clone()),
       ),
       ("filename", Filename("%APP%_%DATE%".into())),
@@ -524,13 +543,13 @@ fn screenshot_toggles() {
       (
         3,
         "screenshots",
-        235.0,
+        173.0,
         LargePngAsJpg(!snapshot.screenshot_large_png_as_jpg),
       ),
       (
         3,
         "screenshots",
-        452.0,
+        383.0,
         GifShowCursor(!snapshot.gif_show_cursor),
       ),
       (
@@ -556,12 +575,281 @@ fn screenshot_toggles() {
       );
       edits.borrow_mut().clear();
     }
+    // The second row follows the format: the large-PNG switch, or the quality of a JPG or WebP.
+    let state = window.global::<SettingsState>();
+    window.set_page(3);
+    for (format, large, name) in [(0, false, "png"), (0, true, "png-large"), (1, false, "jpg")] {
+      state.set_format_index(format);
+      state.set_large_png_as_jpg(large);
+      render_errors(&window, &format!("{locale}-screenshots-{name}"));
+      crate::interaction_check::click_content(window.window(), 594.0, 173.0);
+      let edited = edits.borrow_mut().pop();
+      if format == 0 {
+        assert_eq!(edited, Some(Ok(LargePngAsJpg(!large))), "{locale} {name}");
+      } else {
+        // The quality list opened instead; its first option is Low.
+        let key = crate::interaction_check::key;
+        key(window.window(), slint::platform::Key::UpArrow.into());
+        key(window.window(), slint::platform::Key::UpArrow.into());
+        key(window.window(), "\n".into());
+        assert_eq!(edited, None, "{locale} {name}");
+        assert_eq!(
+          edits.borrow_mut().pop(),
+          Some(Ok(ScreenshotQuality(50))),
+          "{locale} {name}"
+        );
+      }
+    }
   }
   let state = window.global::<SettingsState>();
   let mut errors = vec![SharedString::default(); crate::edit::SLOT_COUNT];
   errors[31] = "magnifier failed".into();
   state.set_field_errors(Rc::new(VecModel::from(errors)).into());
   assert!(state.get_page_has_error().row_data(7).expect("Tools"));
+}
+
+/// Every sidebar item opens its own page.
+fn sidebar_pages() {
+  let window = SettingsWindow::new().expect("headless component");
+  window.window().set_size(slint::LogicalSize::new(
+    RENDER_WIDTH as f32,
+    RENDER_HEIGHT as f32,
+  ));
+  window.show().expect("offscreen component");
+  window.global::<Interaction>().set_motion_enabled(false);
+  apply_snapshot(&window, &defaults(), &presentation("en", "msix")).expect("snapshot");
+  for (page, y) in [
+    (1, 119.0),
+    (2, 161.0),
+    (3, 203.0),
+    (4, 245.0),
+    (5, 287.0),
+    (7, 329.0),
+    (6, 625.0),
+    (0, 77.0),
+  ] {
+    crate::interaction_check::click(window.window(), 100.0, y);
+    render_errors(&window, &format!("en-sidebar-{page}"));
+    assert_eq!(window.get_page(), page);
+  }
+  // Pointing at an item lights it without opening it.
+  let point = |y| {
+    window
+      .window()
+      .dispatch_event(slint::platform::WindowEvent::PointerMoved {
+        position: slint::LogicalPosition::new(100.0, y),
+      });
+  };
+  point(287.0);
+  render_errors(&window, "en-sidebar-hover");
+  assert_eq!(window.get_page(), 0);
+}
+
+/// Every search result lights its own row and brings it into view, then lets it go dark.
+fn search_reveals() {
+  let window = SettingsWindow::new().expect("headless component");
+  connect_search(&window).expect("search callbacks");
+  window.window().set_size(slint::LogicalSize::new(
+    RENDER_WIDTH as f32,
+    RENDER_HEIGHT as f32,
+  ));
+  window.show().expect("offscreen component");
+  let interaction = window.global::<Interaction>();
+  interaction.set_editable(true);
+  interaction.set_hotkeys_editable(true);
+  let mut snapshot = defaults();
+  snapshot.save_location_mode = "single_folder".into();
+  apply_snapshot(&window, &snapshot, &presentation("en", "msix")).expect("snapshot");
+  let state = window.global::<SettingsState>();
+  state.set_notifications(true);
+  state.set_microphone(true);
+  state.set_large_png_as_jpg(true);
+  state.set_format_index(0);
+  for motion in [false, true] {
+    interaction.set_motion_enabled(motion);
+    let mut spots = std::collections::BTreeMap::new();
+    for letter in ["a", "e", "i", "o"] {
+      window.invoke_search_request(letter.into());
+      for result in window.get_search_results().iter() {
+        let target = result.target.to_string();
+        if spots.contains_key(&target) {
+          continue;
+        }
+        let generation = interaction.get_target_generation();
+        window.set_search_expanded(true);
+        window.invoke_search_select(result);
+        render_errors(&window, "en-search-leaving");
+        skip(800);
+        assert!(!window.get_search_expanded(), "{target}");
+        assert!(
+          interaction.get_target_generation() > generation,
+          "{target}: nothing to reveal"
+        );
+        assert_eq!(interaction.get_glow(), 1.0, "{target}: not lit");
+        render_errors(&window, &format!("en-search-{target}-{motion}"));
+        spots.insert(target.clone(), window.get_content_scroll_y());
+        let revealed = interaction.get_target_generation();
+        skip(2500);
+        assert_eq!(
+          interaction.get_target_generation(),
+          revealed,
+          "{target}: revealed again, which would undo scrolling away"
+        );
+        assert_eq!(interaction.get_glow(), 0.0, "stays lit");
+        assert_eq!(interaction.get_highlight(), "");
+      }
+    }
+    assert!(spots.len() > 40, "only {} settings found", spots.len());
+    // Rows that share a label are told apart.
+    assert_ne!(spots["hotkey-screenshot-area"], spots["hotkey-video-area"]);
+  }
+  // A hidden setting lights the one that hides it.
+  let catalog = Catalog::load("en").expect("catalog");
+  let hidden = |query: &str, target: &str, shown: &str| {
+    window.invoke_search_request(query.into());
+    let result = window
+      .get_search_results()
+      .iter()
+      .find(|result| result.target == target)
+      .unwrap_or_else(|| panic!("{target}: not found"));
+    let generation = interaction.get_target_generation();
+    window.invoke_search_select(result);
+    // A painted frame builds the page's rows, as in the app.
+    render_errors(&window, "en-search-leaving");
+    skip(800);
+    assert_eq!(
+      interaction.get_highlight(),
+      catalog.text(shown).expect("label"),
+      "{target}"
+    );
+    assert!(
+      interaction.get_target_generation() > generation,
+      "{target}: nothing to reveal"
+    );
+    assert_eq!(interaction.get_glow(), 1.0, "{target}: not lit");
+    render_errors(&window, &format!("en-search-hidden-{target}"));
+    skip(2500);
+  };
+  state.set_large_png_as_jpg(false);
+  hidden("quality", "screenshot-quality", "screenshots_format");
+  state.set_format_index(1);
+  hidden("quality", "screenshot-quality", "screenshots_quality");
+  hidden("large", "large-png-as-jpg", "screenshots_format");
+  state.set_keep_together(false);
+  let subfolder = "files-single-folder-subfolder-template";
+  hidden("subfolder", subfolder, "system_save_location");
+  state.set_microphone(false);
+  hidden("microphone", "video-microphone", "videos_record_microphone");
+  state.set_notification_position_supported(false);
+  hidden("corner", "notifications-position", "notifications_test");
+  state.set_notifications(false);
+  for (query, target) in [
+    ("sound", "notifications-sound"),
+    ("duration", "notifications-duration"),
+    ("corner", "notifications-position"),
+    ("preview", "notifications-test"),
+  ] {
+    hidden(query, target, "notifications_enabled");
+  }
+}
+
+fn files_page() {
+  use crate::interaction_check::{
+    FILENAME_Y, FILES_CHOICES, SUBFOLDER_Y, click_content, files_edit,
+  };
+  let window = SettingsWindow::new().expect("headless component");
+  connect_search(&window).expect("template presentation callbacks");
+  window.window().set_size(slint::LogicalSize::new(
+    RENDER_WIDTH as f32,
+    RENDER_HEIGHT as f32,
+  ));
+  window.show().expect("offscreen component");
+  window.global::<Interaction>().set_motion_enabled(false);
+  window.global::<Interaction>().set_editable(true);
+  let actions = Rc::new(RefCell::new(Vec::new()));
+  let received = actions.clone();
+  let state = window.global::<SettingsState>();
+  state.on_action(move |action| received.borrow_mut().push(action.to_string()));
+  let edits = Rc::new(RefCell::new(Vec::new()));
+  let received = edits.clone();
+  connect_edits(&window, move |edit| received.borrow_mut().push(edit));
+  let mut snapshot = defaults();
+  snapshot.save_location_mode = "single_folder".into();
+  let mut shown = presentation("en", "msix");
+  shown.filename_preview = "2026-12-10_06-53-09-745_chrome_screenshot".into();
+  shown.subfolder_preview = "2026-12".into();
+  shown.together_name = "Flinch".into();
+  shown.together_parent = "Documents".into();
+  shown.screenshots_path = "Documents › Flinch".into();
+  shown.videos_path = "Videos › Flinch".into();
+  window.set_page(5);
+  for locale in LOCALES {
+    shown.locale = locale.into();
+    for custom in [false, true] {
+      let folder = custom.then(|| "fixture".to_string());
+      snapshot.custom_single_folder = folder.clone();
+      snapshot.custom_screenshots_folder = folder.clone();
+      snapshot.custom_videos_folder = folder;
+      apply_snapshot(&window, &snapshot, &shown).expect("snapshot");
+      render_errors(&window, &format!("{locale}-files-together-{custom}"));
+      for (kind, open, y, together) in [
+        ("together", "open-screenshots", 316.0, true),
+        ("screenshots", "open-screenshots", 316.0, false),
+        ("videos", "open-videos", 373.0, false),
+      ] {
+        state.set_keep_together(together);
+        render_errors(&window, &format!("{locale}-files-{kind}-{custom}"));
+        for x in [556.0, 300.0] {
+          click_content(window.window(), x, y);
+        }
+        let mut expected = vec![format!("pick-folder-{kind}"), open.to_string()];
+        if custom {
+          click_content(window.window(), 486.0, y);
+          expected.push(format!("reset-folder-{kind}"));
+        }
+        assert_eq!(*actions.borrow(), expected, "{locale}: {kind}");
+        actions.borrow_mut().clear();
+      }
+    }
+    // The card at the top opens the folder it names.
+    click_content(window.window(), 598.0, 104.0);
+    assert_eq!(*actions.borrow(), ["open-screenshots"], "{locale}: card");
+    actions.borrow_mut().clear();
+    // Every choice saves its template, and the selection follows the saved text.
+    for (field, x, y, value) in FILES_CHOICES {
+      apply_snapshot(&window, &snapshot, &shown).expect("snapshot");
+      assert_eq!(state.get_subfolder_preset(), 2, "{locale}: Monthly");
+      assert_eq!(state.get_filename_preset(), 2, "{locale}: all parts");
+      render_errors(&window, &format!("{locale}-files"));
+      click_content(window.window(), x, y);
+      assert_eq!(
+        edits.borrow_mut().pop(),
+        Some(Ok(files_edit(field, value))),
+        "{locale}: {field} {value}"
+      );
+    }
+    // Custom… only opens the fields, holding the current templates; a save keeps them open.
+    apply_snapshot(&window, &snapshot, &shown).expect("snapshot");
+    render_errors(&window, &format!("{locale}-files"));
+    click_content(window.window(), 600.0, 526.0);
+    assert!(state.get_templates_open(), "{locale}: Custom…");
+    assert!(edits.borrow().is_empty(), "{locale}: Custom… saves nothing");
+    apply_snapshot(&window, &snapshot, &shown).expect("snapshot");
+    assert!(state.get_filename_open() && state.get_subfolder_open());
+    render_errors(&window, &format!("{locale}-files-custom"));
+    state.set_templates_open(false);
+    assert!(!state.get_filename_open() && !state.get_subfolder_open());
+    // A template of your own opens its field by itself, with a reset beside it.
+    state.set_filename("%DATE%_%APP%".into());
+    state.set_subfolder("Captures-%YEAR%".into());
+    render_errors(&window, &format!("{locale}-files-edited"));
+    click_content(window.window(), 602.0, SUBFOLDER_Y);
+    state.set_keep_together(false);
+    render_errors(&window, &format!("{locale}-files-edited-two"));
+    click_content(window.window(), 602.0, FILENAME_Y);
+    assert_eq!(*actions.borrow(), ["reset-subfolder", "reset-filename"]);
+    actions.borrow_mut().clear();
+  }
 }
 
 fn hotkey_rows() {
@@ -726,12 +1014,18 @@ fn text_panel_states() {
   let closes = Rc::new(Cell::new(0));
   let received = closes.clone();
   window.on_close_request(move || received.set(received.get() + 1));
+  let scans = Rc::new(Cell::new(0));
+  let received = scans.clone();
+  window.on_scan_request(move || received.set(received.get() + 1));
   let copy_button = (480.0, 354.0);
+  let scan_button = (40.0, 354.0);
   for (index, locale) in LOCALES.iter().enumerate() {
     window.set_language_index(index as i32);
     window.set_reading(true);
     window.set_text("".into());
     render_text_panel(&window, &format!("{locale}-text-reading"));
+    crate::interaction_check::click(window.window(), scan_button.0, scan_button.1);
+    assert_eq!(scans.take(), 0, "{locale}: nothing to scan again yet");
     crate::interaction_check::click(window.window(), copy_button.0, copy_button.1);
     window.set_reading(false);
     for (notice, name) in [
@@ -742,6 +1036,8 @@ fn text_panel_states() {
     ] {
       window.set_notice(notice);
       render_text_panel(&window, &format!("{locale}-text-{name}"));
+      crate::interaction_check::click(window.window(), scan_button.0, scan_button.1);
+      assert_eq!(scans.take(), 1, "{locale}: scan again after {name}");
       crate::interaction_check::click(window.window(), copy_button.0, copy_button.1);
     }
     assert!(copies.borrow().is_empty(), "{locale}: copied without text");
@@ -763,6 +1059,8 @@ fn text_panel_states() {
     render_text_panel(&window, &format!("{locale}-text-copy-failed"));
     window.set_notice(TextPanelNotice::None);
   }
+  crate::interaction_check::click(window.window(), 453.0, 25.0);
+  assert_eq!(closes.get(), 0, "minimize does not close");
   crate::interaction_check::click(window.window(), 495.0, 25.0);
   assert_eq!(closes.get(), 1, "close button");
   window

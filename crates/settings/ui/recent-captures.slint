@@ -1,4 +1,4 @@
-import { Typography, Interaction, Icon, ClickSurface, SmallButton, NavItem, WindowHeader } from "widgets.slint";
+import { Typography, Interaction, Icon, ClickSurface, KeyHint, SmallButton, NavItem, WindowHeader, Tips, TipSource, TipLayer } from "widgets.slint";
 import { Palette } from "std-widgets.slint";
 
 // One capture in the grid, placed by the host (`recent_window::layout`). `details` is the footer's
@@ -8,6 +8,8 @@ export struct RecentTile { name: string, time: string, kind: string, details: st
 export struct RecentHeading { label: string, y: length }
 // A type in the sidebar and how many captures it holds.
 export struct RecentFilter { label: string, count: string }
+// A save folder in the footer. `kind` is what it holds, as for tiles, or empty for everything.
+export struct RecentFolder { label: string, kind: string }
 
 component KindIcon inherits Icon {
     in property <string> kind;
@@ -15,18 +17,18 @@ component KindIcon inherits Icon {
 }
 
 // Every capture Flinch saved, newest first: browse it by type, search it by name, look at one
-// larger, open, copy, pin, show in its folder, delete it or take it off the list. The host fills
+// larger, open, copy, pin, show in its folder, or delete it. The host fills
 // the grid; the window only draws and reports what was chosen.
 export component RecentCapturesWindow inherits Window {
     init => { Palette.color-scheme = ColorScheme.dark; Interaction.editable = true; }
     icon: @image-url("assets/logo.svg");
     in property <string> window-title;
-    title: root.window-title;
-    out property <length> panel-width: 840px;
+    title: "Flinch – " + root.window-title;
+    out property <length> panel-width: 856px;
     out property <length> panel-height: 600px;
-    // Grid geometry the host lays tiles out with: the panel beside the 170 px sidebar, less its
+    // Grid geometry the host lays tiles out with: the panel beside the 186 px sidebar, less its
     // 16 px sides.
-    out property <length> grid-width: root.panel-width - 16px - 170px - 8px - 32px;
+    out property <length> grid-width: root.panel-width - 16px - 186px - 8px - 32px;
     out property <length> tile-width: 146px;
     // A tile: 6 px padding around the 82 px picture, then the name and time.
     out property <length> tile-height: 136px;
@@ -52,14 +54,17 @@ export component RecentCapturesWindow inherits Window {
     in property <string> copy-label;
     in property <string> show-label;
     in property <string> pin-label;
-    in property <string> remove-label;
     in property <string> delete-label;
     in property <string> folder-label;
-    // The captures folder's own name, shown in the footer; its accessible label is folder-label.
-    in property <string> folder-name;
+    // Where captures are saved: one folder by its own name, or screenshots and videos apart.
+    in property <[RecentFolder]> folders;
+    // The key that opens quick look, and what it does.
+    in property <string> preview-key;
+    in property <string> preview-label;
     in property <string> minimize-label;
     in property <string> close-label;
     in property <string> peek-hint;
+    in property <string> back-label;
     // The footer's line when no capture is pointed at or selected: how many are listed.
     in property <string> count-label;
     in property <[RecentFilter]> filters;
@@ -89,7 +94,7 @@ export component RecentCapturesWindow inherits Window {
     callback peek-requested(int);
     // The tile above or below a tile, by position: days start their own rows.
     pure callback neighbor(int, bool) -> int;
-    callback folder();
+    callback folder(string);
     callback close-request();
     public function focus-grid() { keys.focus(); }
 
@@ -107,8 +112,9 @@ export component RecentCapturesWindow inherits Window {
     function jump-to-top() { root.smooth = false; root.scroll-to(0px); }
     changed max-scroll => { if root.scroll-target > root.max-scroll { root.smooth = false; root.scroll-to(root.max-scroll); } }
 
-    changed peeking => { if !root.peeking { root.peek-requested(-1); } }
-    changed query => { root.selected = -1; root.jump-to-top(); root.search-changed(root.query); }
+    changed scroll-y => { Tips.dismiss(); }
+    changed peeking => { Tips.dismiss(); if !root.peeking { root.peek-requested(-1); } }
+    changed query => { root.peeking = false; root.selected = -1; root.jump-to-top(); root.search-changed(root.query); }
 
     function select(index: int) {
         if root.tiles.length == 0 { return; }
@@ -133,7 +139,9 @@ export component RecentCapturesWindow inherits Window {
         }
     }
 
+    // The tile under the pointer, until the keyboard takes over; then the chosen one.
     function peek() {
+        if root.hovered >= 0 && !Interaction.keyboard-mode { root.selected = root.hovered; }
         if root.selected < 0 && root.tiles.length > 0 { root.selected = 0; }
         if root.selected >= 0 && root.selected < root.tiles.length {
             root.peeking = true;
@@ -189,7 +197,7 @@ export component RecentCapturesWindow inherits Window {
             VerticalLayout {
                 padding: 8px; spacing: 8px;
                 header := WindowHeader {
-                    title: root.window-title;
+                    subtitle: root.window-title;
                     inline-search: true;
                     search-placeholder: root.search-placeholder;
                     query <=> root.query;
@@ -207,10 +215,15 @@ export component RecentCapturesWindow inherits Window {
                     spacing: 8px;
                     // The types, each with how many captures it holds.
                     VerticalLayout {
-                        width: 170px; padding: 8px; spacing: 6px; alignment: start;
+                        width: 186px; padding: 8px; spacing: 6px; alignment: start;
                         for item[index] in root.filters: NavItem {
                             label: item.label; badge: item.count;
                             icon: index == 0 ? @image-url("assets/history.svg") : index == 1 ? @image-url("assets/image.svg") : index == 2 ? @image-url("assets/video.svg") : @image-url("assets/film.svg");
+                            // As in Settings: time winds back, the shutter blinks, the camera pans, the film steps.
+                            gesture-turn: index == 0 ? -60deg : 0deg;
+                            gesture-dim: index == 1 ? 1.3 : 0;
+                            gesture-x: index == 2 ? 6px : 0px;
+                            gesture-y: index == 3 ? 4px : 0px;
                             selected: root.filter == index;
                             accessible-role: tab;
                             activated => { root.filter = index; root.selected = -1; root.peeking = false; root.jump-to-top(); root.filter-chosen(index); keys.focus(); }
@@ -225,6 +238,7 @@ export component RecentCapturesWindow inherits Window {
                             // instead of jumping; a touchpad's small steps follow at once.
                             viewport := TouchArea {
                                 vertical-stretch: 1;
+                                clicked => { keys.focus(); }
                                 scroll-event(event) => {
                                     root.smooth = Math.abs(event.delta-y) >= 40px;
                                     root.scroll-to(root.scroll-target - event.delta-y);
@@ -256,7 +270,7 @@ export component RecentCapturesWindow inherits Window {
                                     animate entrance { duration: Interaction.motion-enabled ? (root.query == "" ? 240ms : 120ms) : 0ms; delay: Interaction.motion-enabled && root.query == "" ? Math.min(index, 12) * 16ms : 0ms; easing: ease-out; }
                                             private property <bool> lit: root.hovered == index || (Interaction.keyboard-mode && self.chosen);
                                             private property <bool> pinnable: tile.kind == "image";
-                                            // Chosen reads as the sidebar's chosen row: a red tint and a quiet red edge.
+                                            // Chosen: a red tint and a quiet red edge.
                                             border-radius: 10px;
                                             background: open-hit.pressed ? (self.chosen ? #d92f2f40 : #ffffff18) : self.chosen ? (self.lit ? #d92f2f30 : #d92f2f24) : self.lit ? #ffffff0c : transparent;
                                             border-width: self.chosen ? 1px : 0px; border-color: #ef4b4b59;
@@ -331,6 +345,7 @@ export component RecentCapturesWindow inherits Window {
                                                             mouse-cursor: pointer;
                                                             clicked => { root.selected = index; keys.focus(); root.act(index, action); }
                                                         }
+                                                        TipSource { text: action-button.accessible-label; hovered: button-hit.has-hover; pressed: button-hit.pressed; }
                                                         Icon {
                                                             x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
                                                             width: 15px; height: 15px;
@@ -367,75 +382,83 @@ export component RecentCapturesWindow inherits Window {
                                 }
                             }
                         }
+
+                        // Quick look: the chosen capture large, as a page of its own in place of the grid.
+                        // The title bar, the types and the footer stay. Space, Esc or the arrow at its top
+                        // goes back; the arrow keys move through the list.
+                        if root.peeking && root.selected >= 0 && root.selected < root.tiles.length: peek-layer := Rectangle {
+                            private property <RecentTile> tile: root.tiles[root.selected];
+                            private property <float> entrance: 0;
+                            init => { self.entrance = 1; }
+                            opacity: self.entrance;
+                            animate entrance { duration: Interaction.motion-enabled ? 160ms : 0ms; easing: ease-out; }
+                            background: #222225; border-radius: 12px;
+                            // Keeps clicks and the wheel off the grid underneath.
+                            TouchArea { clicked => { keys.focus(); } scroll-event(event) => { accept } }
+                            HorizontalLayout {
+                                x: 12px; y: 12px; width: parent.width - 24px; height: 34px; spacing: 8px;
+                                peek-back := ClickSurface {
+                                    width: 34px; height: 34px; border-radius: 8px;
+                                    background: self.pressed ? #ffffff17 : self.hovered ? #ffffff0f : #ffffff00;
+                                    tip: root.back-label;
+                                    activated => { root.peeking = false; keys.focus(); }
+                                    Icon { x: 8px; y: 8px; width: 18px; height: 18px; source: @image-url("assets/chevron-left.svg"); colorize: peek-back.hovered ? #f1f1f2 : #a8a8ae; }
+                                }
+                                VerticalLayout {
+                                    alignment: center; horizontal-stretch: 1; min-width: 0px;
+                                    Text { height: 18px; text: peek-layer.tile.name; color: #f1f1f2; font-size: 14px; font-weight: 500; vertical-alignment: center; overflow: elide; min-width: 0px; }
+                                    Text { height: 15px; text: peek-layer.tile.time; color: #92929c; font-size: 12px; vertical-alignment: center; overflow: elide; min-width: 0px; }
+                                }
+                                // Open by name; the rest as the tiles' icons.
+                                SmallButton { label: root.open-label; activated => { keys.focus(); root.act(root.selected, "open"); } }
+                                SmallButton { show-icon: true; icon: @image-url("assets/copy.svg"); tip: root.copy-label; activated => { keys.focus(); root.act(root.selected, "copy"); } }
+                                SmallButton { show-icon: true; icon: @image-url("assets/folder-open.svg"); tip: root.show-label; activated => { keys.focus(); root.act(root.selected, "show"); } }
+                                if peek-layer.tile.kind == "image": SmallButton { show-icon: true; icon: @image-url("assets/pin.svg"); tip: root.pin-label; activated => { keys.focus(); root.act(root.selected, "pin"); } }
+                                SmallButton { show-icon: true; danger: true; icon: @image-url("assets/trash.svg"); tip: root.delete-label; activated => { keys.focus(); root.act(root.selected, "delete"); } }
+                            }
+                            // The large picture; until it arrives, the tile's own preview stands in.
+                            large := Image {
+                                x: 16px; y: 58px; width: parent.width - 32px; height: parent.height - 58px - 16px;
+                                source: root.peek-has-image ? root.peek-image : peek-layer.tile.preview; image-fit: contain;
+                            }
+                            if peek-layer.tile.kind == "video": play := ClickSurface {
+                                x: (parent.width - self.width) / 2; y: large.y + (large.height - self.height) / 2;
+                                width: 64px; height: 64px; border-radius: 32px;
+                                background: self.hovered ? #000000d0 : #000000a0;
+                                tip: root.open-label;
+                                activated => { keys.focus(); root.act(root.selected, "open"); }
+                                Icon { x: 22px; y: 20px; width: 24px; height: 24px; source: @image-url("assets/play.svg"); colorize: #f1f1f2; }
+                            }
+                        }
                     }
                 }
 
-                // Footer: what is pointed at or chosen, and the captures folder.
+                // Footer: what is pointed at or chosen, the key that shows it large, and the save folders.
                 HorizontalLayout {
                     height: 24px; padding-left: 18px; padding-right: 4px; spacing: 8px;
                     Text { text: root.footer-text; color: #92929c; font-size: 12px; vertical-alignment: center; overflow: elide; min-width: 0px; horizontal-stretch: 1; }
-                    folder-link := ClickSurface {
+                    // In the search field Space types a space, so the hint steps aside.
+                    if root.peeking && !header.search-focused: Text { text: root.peek-hint; color: #888892; font-size: 12px; vertical-alignment: center; }
+                    if root.tiles.length > 0 && !root.peeking && !header.search-focused: HorizontalLayout {
+                        horizontal-stretch: 0; alignment: end; spacing: 6px; padding-right: 8px;
+                        KeyHint { key: root.preview-key; }
+                        Text { text: root.preview-label; color: #888892; font-size: 12px; vertical-alignment: center; }
+                    }
+                    for target in root.folders: folder-link := ClickSurface {
                         width: folder-row.preferred-width + 16px; height: 24px; border-radius: 6px;
-                        accessible-label: root.folder-label;
-                        background: self.pressed ? #ffffff17 : self.hovered ? #ffffff0f : transparent;
-                        activated => { root.folder(); }
+                        accessible-label: root.folder-label + ": " + target.label;
+                        background: self.pressed ? #ffffff17 : self.hovered ? #ffffff0f : #ffffff00;
+                        activated => { keys.focus(); root.folder(target.kind); }
                         folder-row := HorizontalLayout {
                             x: 8px; width: self.preferred-width; height: parent.height; spacing: 6px;
                             VerticalLayout { alignment: center; Icon { width: 14px; height: 14px; source: @image-url("assets/folder-open.svg"); colorize: folder-link.hovered ? #f1f1f2 : #888892; } }
-                            Text { text: root.folder-name != "" ? root.folder-name : root.folder-label; color: folder-link.hovered ? #f1f1f2 : #888892; font-size: 12px; vertical-alignment: center; }
+                            Text { text: target.label; color: folder-link.hovered ? #f1f1f2 : #888892; font-size: 12px; vertical-alignment: center; }
                             VerticalLayout { alignment: center; Icon { width: 12px; height: 12px; source: @image-url("assets/arrow-up-right.svg"); colorize: folder-link.hovered ? #c8c8d0 : #74747e; } }
                         }
                     }
                 }
             }
         }
-
-        // Quick look: the chosen capture large over the window. Space or Esc closes it, the arrows
-        // move through the list.
-        if root.peeking && root.selected >= 0 && root.selected < root.tiles.length: peek-layer := Rectangle {
-            private property <RecentTile> tile: root.tiles[root.selected];
-            private property <float> entrance: 0;
-            init => { self.entrance = 1; }
-            opacity: self.entrance;
-            animate entrance { duration: Interaction.motion-enabled ? 160ms : 0ms; easing: ease-out; }
-            background: #0e0e10f2;
-            border-radius: root.chrome-inset > 0 ? 12px : 0px;
-            TouchArea { clicked => { root.peeking = false; keys.focus(); } }
-            // macOS: the system's buttons sit on this line too (see `WindowHeader`), so the
-            // details start where the header's logo does.
-            Text { x: Interaction.native-frame ? 86px : 20px; y: 14px; width: parent.width - self.x - 60px; height: 22px; text: peek-layer.tile.details; color: #f1f1f2; font-size: 14px; font-weight: 500; vertical-alignment: center; overflow: elide; }
-            peek-close := ClickSurface {
-                x: parent.width - self.width - 12px; y: 8px; width: 34px; height: 34px; border-radius: 8px;
-                background: self.hovered ? #ffffff21 : transparent;
-                accessible-label: root.close-label;
-                activated => { root.peeking = false; keys.focus(); }
-                Icon { x: 10px; y: 10px; source: @image-url("assets/x.svg"); width: 14px; height: 14px; colorize: peek-close.hovered ? #f1f1f2 : #a8a8ae; }
-            }
-            // The large picture; until it arrives, the tile's own preview stands in.
-            Image {
-                x: 20px; y: 52px + (1 - peek-layer.entrance) * 12px; width: parent.width - 40px; height: parent.height - 52px - 72px;
-                source: root.peek-has-image ? root.peek-image : peek-layer.tile.preview; image-fit: contain;
-            }
-            if peek-layer.tile.kind == "video": play := ClickSurface {
-                x: (parent.width - self.width) / 2; y: 52px + (parent.height - 52px - 72px - self.height) / 2;
-                width: 64px; height: 64px; border-radius: 32px;
-                background: self.hovered ? #000000d0 : #000000a0;
-                accessible-label: root.open-label;
-                activated => { root.act(root.selected, "open"); }
-                Icon { x: 22px; y: 20px; width: 24px; height: 24px; source: @image-url("assets/play.svg"); colorize: #f1f1f2; }
-            }
-            HorizontalLayout {
-                x: 20px; y: parent.height - 56px; width: parent.width - 40px; height: 34px;
-                spacing: 8px; alignment: center;
-                // Open by name; the rest as the tiles' icons, named for assistive technology.
-                SmallButton { label: root.open-label; activated => { root.act(root.selected, "open"); } }
-                SmallButton { show-icon: true; icon: @image-url("assets/copy.svg"); accessible-label: root.copy-label; activated => { root.act(root.selected, "copy"); } }
-                SmallButton { show-icon: true; icon: @image-url("assets/folder-open.svg"); accessible-label: root.show-label; activated => { root.act(root.selected, "show"); } }
-                if peek-layer.tile.kind == "image": SmallButton { show-icon: true; icon: @image-url("assets/pin.svg"); accessible-label: root.pin-label; activated => { root.act(root.selected, "pin"); } }
-                SmallButton { show-icon: true; icon: @image-url("assets/minus.svg"); accessible-label: root.remove-label; activated => { root.act(root.selected, "remove"); } }
-                SmallButton { show-icon: true; danger: true; icon: @image-url("assets/trash.svg"); accessible-label: root.delete-label; activated => { root.act(root.selected, "delete"); } }
-            }
-            Text { x: 20px; y: parent.height - 20px; width: parent.width - 40px; height: 16px; text: root.peek-hint; color: #74747e; font-size: 11px; horizontal-alignment: center; vertical-alignment: center; }
-        }
     }
+    TipLayer { margin: root.chrome-inset; }
 }

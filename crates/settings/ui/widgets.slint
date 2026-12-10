@@ -25,6 +25,25 @@ export global Interaction {
     in-out property <bool> keyboard-mode: false;
     in-out property <bool> editable: false;
     in-out property <string> highlight: "";
+    // Which setting was picked, for rows that share their label with another (Area, Fullscreen…).
+    in-out property <string> highlight-target: "";
+    // How brightly it is lit, from 0 to 1. The settings window animates it.
+    in-out property <float> glow: 0;
+}
+
+/// The light behind the setting picked in search. It fills its parent, and with `bleed` reaches
+/// past it on both sides, so a row lights up from edge to edge of the page.
+export component SearchGlow inherits Rectangle {
+    in property <string> label;
+    in property <string> target;
+    in property <length> bleed;
+    in property <length> radius: 8px;
+    Rectangle {
+        x: -root.bleed; width: root.width + 2 * root.bleed; height: root.height; border-radius: root.radius;
+        visible: self.opacity > 0;
+        opacity: Interaction.highlight != "" && Interaction.highlight == root.label && (root.target == "" || root.target == Interaction.highlight-target) ? Interaction.glow : 0;
+        background: #ffffff26;
+    }
 }
 
 // The one error color. A marker always accompanies it, so color is never the only cue.
@@ -45,11 +64,77 @@ export component ErrorMarker inherits Rectangle {
     Rectangle { x: 6px; y: 10px; width: 2px; height: 2px; border-radius: 1px; background: #ffffff; }
 }
 
+// The name of the icon under the pointer. Buttons offer theirs through `TipSource`; the window's
+// one `TipLayer` shows it.
+export global Tips {
+    in-out property <string> text;
+    // The button's center, top and height, in window coordinates.
+    in-out property <length> x;
+    in-out property <length> y;
+    in-out property <length> height;
+    in-out property <bool> wanted: false;
+    out property <bool> shown: false;
+    in-out property <int> offers: 0;
+    public function offer(text: string, x: length, y: length, height: length) {
+        root.text = text; root.x = x; root.y = y; root.height = height;
+        root.wanted = true; root.offers += 1;
+    }
+    // Only the button that is named can take its name back, whichever of two reports first.
+    public function withdraw(x: length, y: length) { if root.x == x && root.y == y { root.dismiss(); } }
+    public function reveal() { if root.wanted { root.shown = true; } }
+    public function dismiss() { root.wanted = false; root.shown = false; }
+}
+
+/// Fills a button that shows only an icon, and names it while the pointer rests there.
+export component TipSource inherits Rectangle {
+    in property <string> text;
+    in property <bool> hovered;
+    in property <bool> pressed;
+    private property <length> center: root.absolute-position.x + root.width / 2;
+    changed hovered => {
+        if root.hovered { Tips.offer(root.text, root.center, root.absolute-position.y, root.height); }
+        else { Tips.withdraw(root.center, root.absolute-position.y); }
+    }
+    changed pressed => { if root.pressed { Tips.dismiss(); } }
+}
+
+/// Goes last in a window, over everything: the tip under its button, or above it near the bottom.
+export component TipLayer inherits Rectangle {
+    // Keeps tips off the transparent margin around the window (Wayland).
+    in property <length> margin: 0px;
+    private property <float> progress: Tips.shown ? 1 : 0;
+    animate progress { duration: Interaction.motion-enabled ? 120ms : 0ms; easing: ease-out; }
+    private property <int> offers: Tips.offers;
+    // Rests before the first tip; from one button straight to the next, the name just changes.
+    changed offers => {
+        if root.progress > 0 { Tips.reveal(); } else { rest.start(); rest.restart(); }
+        expire.start(); expire.restart();
+    }
+    rest := Timer { interval: 450ms; running: false; triggered => { self.running = false; Tips.reveal(); } }
+    // Also clears a tip whose button went away under the pointer.
+    expire := Timer { interval: 6s; running: false; triggered => { self.running = false; Tips.dismiss(); } }
+    Rectangle {
+        private property <bool> below: Tips.y + Tips.height + 6px + self.height <= root.height - root.margin - 6px;
+        visible: root.progress > 0;
+        opacity: root.progress;
+        width: tip-text.preferred-width + 16px; height: 26px;
+        x: max(root.margin + 6px, min(root.width - root.margin - 6px - self.width, Tips.x - self.width / 2));
+        y: (self.below ? Tips.y + Tips.height + 6px : Tips.y - self.height - 6px) + (1 - root.progress) * (self.below ? -4px : 4px);
+        border-radius: 6px; border-width: 1px; border-color: #ffffff24; background: #2c2c32;
+        drop-shadow-blur: 10px; drop-shadow-offset-y: 3px; drop-shadow-color: #00000080;
+        tip-text := Text { x: 8px; height: parent.height; text: Tips.text; color: #f1f1f2; font-size: 12px; vertical-alignment: center; }
+    }
+}
+
 export component ClickSurface inherits Rectangle {
+    // Names a button that shows only an icon, for the pointer and for assistive technology.
+    in property <string> tip;
     in property <string> search-label;
     in property <bool> search-target: true;
     private property <int> search-generation: Interaction.search-generation;
-    changed search-generation => { if root.search-target && root.search-label != "" && Interaction.highlight == root.search-label { search-reveal.restart(); } }
+    // Throughout: start() as well as restart(), or a one-shot timer never learns it is running and
+    // keeps firing. A row built by a page change fires its timer once by itself.
+    changed search-generation => { if root.search-target && root.search-label != "" && Interaction.highlight == root.search-label { search-reveal.start(); search-reveal.restart(); } }
     search-reveal := Timer { interval: 220ms; triggered => { self.running = false; if root.search-target && root.enabled && Interaction.allow-search-focus && Interaction.highlight != "" && Interaction.highlight == root.search-label { root.focus(); Interaction.target-y = root.absolute-position.y; Interaction.target-generation += 1; } } }
     animate background { duration: Interaction.motion-enabled ? 120ms : 0ms; easing: ease-out; }
     animate border-color { duration: Interaction.motion-enabled ? 100ms : 0ms; easing: ease-out; }
@@ -60,7 +145,9 @@ export component ClickSurface inherits Rectangle {
     in property <bool> enabled: true;
     in property <color> focus-color: #ff6060;
     accessible-role: button;
+    accessible-label: root.tip;
     forward-focus: keys;
+    if root.tip != "": TipSource { text: root.tip; hovered: hit.has-hover; pressed: hit.pressed; }
     keys := FocusScope {
         enabled: root.enabled;
         key-pressed(event) => {
@@ -99,14 +186,42 @@ export component NavItem inherits ClickSurface {
     in property <bool> has-error;
     // A quiet number on the right, such as how many captures a filter holds.
     in property <string> badge;
+    // The selection shows in the red icon and the white, heavier label alone. Pointing at an item
+    // lights it the same way, over a neutral background.
+    private property <bool> lit: root.selected || root.hovered;
+    // The background, icon and label fade as one. Picking an item changes only the label's weight.
+    private property <duration> fade: Interaction.motion-enabled ? 120ms : 0ms;
+    // What the icon does, once, when its item is picked: a wave that dies out, turning the icon,
+    // moving it or dimming it. Half a swing goes out and back.
+    in property <angle> gesture-turn;
+    in property <length> gesture-x;
+    in property <length> gesture-y;
+    in property <float> gesture-dim;
+    in property <float> gesture-swings: 0.5;
+    private property <int> plays;
+    // Counts up, so a new pick never has to rewind: between picks the fraction, and the wave, are 0.
+    private property <float> played: root.plays;
+    animate played { duration: Interaction.motion-enabled ? 450ms : 0ms; easing: linear; }
+    private property <float> phase: mod(root.played, 1);
+    private property <float> wave: sin(root.phase * root.gesture-swings * 360deg) * (1 - root.phase);
+    changed selected => { if root.selected && Interaction.motion-enabled { root.plays += 1; } }
     height: 36px; border-radius: 8px;
     accessible-label: label;
-    background: self.pressed ? #d92f2f48 : selected ? (self.hovered ? #d92f2f3d : #d92f2f24) : (self.hovered ? #ffffff0f : transparent);
-    Icon { source: root.icon; x: 10px; y: 9.5px; colorize: root.selected ? #ff6060 : #666670; }
+    // Clear white, not `transparent`, so the fade never passes through gray.
+    background: self.pressed ? #ffffff17 : self.hovered ? #ffffff0f : #ffffff00;
+    Icon {
+        source: root.icon;
+        x: 10px + root.gesture-x * root.wave; y: 9.5px + root.gesture-y * root.wave;
+        transform-rotation: root.gesture-turn * root.wave;
+        opacity: 1 - root.gesture-dim * root.wave;
+        colorize: root.lit ? #ff6060 : #666670;
+        animate colorize { duration: root.fade; easing: ease-out; }
+    }
     Text {
         x: 37px; y: 0px; width: parent.width - (root.has-error ? 64px : root.badge != "" ? 42px + badge-text.preferred-width + 8px : 42px); height: parent.height;
         text: root.label;
-        color: root.selected ? #f1f1f2 : root.hovered ? #c8c8d0 : #888892;
+        color: root.lit ? #f1f1f2 : #888892;
+        animate color { duration: root.fade; easing: ease-out; }
         font-size: 14px; font-weight: root.selected ? 600 : 500; vertical-alignment: center; overflow: elide;
     }
     ErrorMarker { visible: root.has-error; x: parent.width - 24px; y: 11px; }
@@ -117,13 +232,13 @@ export component NavItem inherits ClickSurface {
     }
 }
 
-/// The top of Flinch's own windows: the logo and title, search, then minimize and close (on macOS the
+/// The top of Flinch's own windows: the logo, Flinch and which window this is, search, then minimize and close (on macOS the
 /// system's own buttons, at the left, stand in for these; see `Interaction.native-frame`). The rest
 /// of it moves the window. Search is a Ctrl+F button, or with `inline-search` a field that is
 /// always there, for windows that filter what they show as you type. Windows without search or
 /// minimize turn them off with `searchable` and `minimizable`.
 export component WindowHeader inherits Rectangle {
-    in property <string> title;
+    in property <string> subtitle;
     in property <bool> searchable: true;
     in property <bool> minimizable: true;
     in property <string> search-label;
@@ -141,7 +256,10 @@ export component WindowHeader inherits Rectangle {
     callback search-submitted();
     public function focus-search() { field-input.focus(); field-input.select-all(); }
     height: 34px;
-    WindowMoveArea {}
+    WindowMoveArea {
+        // A click beside the search field leaves it; a drag still moves the window.
+        TouchArea { enabled: root.search-focused; clicked => { root.search-left(); } }
+    }
     HorizontalLayout {
         spacing: 8px;
         Rectangle {
@@ -151,8 +269,13 @@ export component WindowHeader inherits Rectangle {
             title-row := HorizontalLayout {
                 height: parent.height;
                 padding-left: Interaction.native-frame ? 78px : 10px; spacing: 9px;
-                VerticalLayout { alignment: center; Image { source: @image-url("assets/logo.svg"); width: 26px; height: 26px; image-fit: contain; } }
-                Text { text: root.title; color: #f1f1f2; font-family: Typography.title-family; font-size: 18px; font-weight: 600; vertical-alignment: center; }
+                VerticalLayout { alignment: center; Image { source: @image-url("assets/logo.svg"); width: 28px; height: 28px; image-fit: contain; } }
+                // The window's name sits under Flinch, the two together as tall as the logo.
+                VerticalLayout {
+                    alignment: center;
+                    Text { height: 18px; text: "Flinch"; color: #f1f1f2; font-family: Typography.title-family; font-size: 15px; font-weight: 600; vertical-alignment: center; }
+                    Text { height: 14px; text: root.subtitle; color: #92929c; font-family: Typography.small-family; font-size: 11px; font-weight: 500; vertical-alignment: center; }
+                }
             }
         }
         Rectangle { horizontal-stretch: 1; }
@@ -176,7 +299,7 @@ export component WindowHeader inherits Rectangle {
                     enabled: root.inline-search;
                     width: parent.width; height: parent.height;
                     text <=> root.query; single-line: true; color: #f1f1f2; font-size: 13px; vertical-alignment: center;
-                    selection-background-color: #d92f2f66; accessible-label: root.search-label;
+                    selection-background-color: #d92f2f66; selection-foreground-color: #ffffff; accessible-label: root.search-label;
                 }
             }
             // Empty and not in use: the shortcut. With text: a button that clears it.
@@ -206,14 +329,14 @@ export component WindowHeader inherits Rectangle {
         if !Interaction.native-frame && root.minimizable: minimize-button := ClickSurface {
             width: 34px; height: 34px; border-radius: 8px;
             background: self.hovered ? #ffffff21 : transparent;
-            accessible-label: root.minimize-label;
+            tip: root.minimize-label;
             Icon { x: 10px; y: 10px; source: @image-url("assets/minus.svg"); width: 14px; height: 14px; colorize: minimize-button.hovered ? #f1f1f2 : #a8a8ae; }
             activated => { root.minimize(); }
         }
         if !Interaction.native-frame: close-button := ClickSurface {
             width: 34px; height: 34px; border-radius: 8px;
             background: self.hovered ? #ffffff21 : transparent;
-            accessible-label: root.close-label;
+            tip: root.close-label;
             Icon { x: 10px; y: 10px; source: @image-url("assets/x.svg"); width: 14px; height: 14px; colorize: close-button.hovered ? #f1f1f2 : #a8a8ae; }
             activated => { root.close(); }
         }
@@ -224,13 +347,14 @@ export component SectionHeader inherits Rectangle {
     in property <string> label;
     in property <string> search-label: label;
     private property <int> search-generation: Interaction.search-generation;
-    changed search-generation => { if Interaction.highlight != "" && Interaction.allow-search-focus && Interaction.highlight == root.search-label { reveal.restart(); } }
+    changed search-generation => { if Interaction.highlight != "" && Interaction.allow-search-focus && Interaction.highlight == root.search-label { reveal.start(); reveal.restart(); } }
     reveal := Timer { interval: 220ms; triggered => { self.running = false; if Interaction.highlight != "" && Interaction.allow-search-focus && Interaction.highlight == root.search-label { Interaction.target-y = root.absolute-position.y; Interaction.target-generation += 1; } } }
     height: 44px;
     Text {
         x: 8px; y: 18px; height: 18px; width: parent.width - 16px;
         text: root.label;
-        color: #92929c; font-size: 12px; font-weight: 600; letter-spacing: 1.6px;
+        color: Interaction.highlight != "" && Interaction.highlight == root.search-label ? #92929c.mix(#f1f1f2, 1 - Interaction.glow) : #92929c;
+        font-size: 12px; font-weight: 600; letter-spacing: 1.6px;
         vertical-alignment: center;
     }
 }
@@ -253,8 +377,10 @@ export component Card inherits Rectangle {
 export component GroupCard inherits Rectangle {
     in property <length> inset: 0px;
     in property <length> gap: 0px;
+    in property <string> search-label;
     background: #1c1c1f; border-radius: 10px; border-width: 1px; border-color: #ffffff12;
     vertical-stretch: 0;
+    if root.search-label != "": SearchGlow { label: root.search-label; radius: root.border-radius; }
     VerticalLayout {
         padding: root.inset; spacing: root.gap;
         @children
@@ -262,16 +388,6 @@ export component GroupCard inherits Rectangle {
 }
 
 export component Divider inherits Rectangle { height: 1px; background: #ffffff12; }
-
-export component Reveal inherits Rectangle {
-    in property <bool> expanded;
-    in property <length> spacing: 0px;
-    clip: true;
-    private property <length> reveal-height: expanded ? content.preferred-height : 0px;
-    min-height: reveal-height; max-height: reveal-height; preferred-height: reveal-height;
-    animate reveal-height { duration: Interaction.motion-enabled ? 180ms : 0ms; easing: ease-out; }
-    content := VerticalLayout { visible: root.expanded; width: parent.width; spacing: root.spacing; @children }
-}
 
 export component AccentSwitch inherits Rectangle {
     in property <bool> enabled: true;
@@ -350,7 +466,7 @@ export component RowLabel inherits VerticalLayout {
 
 export component ToggleRow inherits Rectangle {
     private property <int> search-generation: Interaction.search-generation;
-    changed search-generation => { if Interaction.highlight != "" && Interaction.allow-search-focus && Interaction.highlight == root.label { reveal.restart(); } }
+    changed search-generation => { if Interaction.highlight != "" && Interaction.allow-search-focus && Interaction.highlight == root.label { reveal.start(); reveal.restart(); } }
     reveal := Timer { interval: 220ms; triggered => { self.running = false; if Interaction.highlight != "" && Interaction.allow-search-focus && Interaction.highlight == root.label { switch-control.focus(); Interaction.target-y = root.absolute-position.y; Interaction.target-generation += 1; } } }
     in property <bool> enabled: true;
     in property <string> error;
@@ -360,12 +476,7 @@ export component ToggleRow inherits Rectangle {
     in-out property <bool> checked;
     private property <length> row-height: root.description == "" ? 48px : 62px;
     height: root.row-height + error-message.height;
-    border-radius: 8px;
-    border-width: Interaction.highlight == label ? 1px : 0px;
-    border-color: #ff60604d;
-    background: Interaction.highlight == label ? #ffffff06 : transparent;
-    animate background { duration: Interaction.motion-enabled ? 140ms : 0ms; }
-    animate border-color { duration: Interaction.motion-enabled ? 140ms : 0ms; }
+    SearchGlow { label: root.label; bleed: 8px; }
     HorizontalLayout {
         y: 0px; height: root.row-height;
         spacing: 16px;
@@ -465,7 +576,7 @@ export component SelectField inherits Rectangle {
 
 export component SelectRow inherits Rectangle {
     private property <int> search-generation: Interaction.search-generation;
-    changed search-generation => { if Interaction.highlight != "" && Interaction.allow-search-focus && Interaction.highlight == root.label { reveal.restart(); } }
+    changed search-generation => { if Interaction.highlight != "" && Interaction.allow-search-focus && Interaction.highlight == root.label { reveal.start(); reveal.restart(); } }
     reveal := Timer { interval: 220ms; triggered => { self.running = false; if Interaction.highlight != "" && Interaction.allow-search-focus && Interaction.highlight == root.label { select-control.focus(); Interaction.target-y = root.absolute-position.y; Interaction.target-generation += 1; } } }
     in property <string> error;
     callback edited;
@@ -481,11 +592,7 @@ export component SelectRow inherits Rectangle {
     in property <string> description;
     private property <length> row-height: root.description == "" && root.note == "" ? 54px : 62px;
     height: root.row-height + error-message.height;
-    border-radius: 8px;
-    border-width: Interaction.highlight == label ? 1px : 0px;
-    border-color: #ff60604d;
-    background: Interaction.highlight == label ? #ffffff06 : transparent;
-    animate background { duration: Interaction.motion-enabled ? 140ms : 0ms; }
+    SearchGlow { label: root.label; bleed: 8px; }
     HorizontalLayout {
         height: root.row-height;
         spacing: 16px;
@@ -493,6 +600,39 @@ export component SelectRow inherits Rectangle {
         select-control := SelectField { enabled: root.enabled; y: (root.row-height - self.height) / 2; width: min(root.control-width, root.width * 0.45); label: root.label; options: root.options; current-index <=> root.current-index; edited => { root.edited(); } }
     }
     error-message := InlineError { y: root.row-height; width: parent.width; horizontal-inset: 0px; message: root.error; }
+}
+
+/// A short fixed list with every choice in view. It only reports a click: the caller's value decides
+/// what is selected, and a value outside the list selects nothing.
+export component Segments inherits Rectangle {
+    in property <[string]> options;
+    in property <int> current;
+    in property <string> search-label;
+    callback picked(int);
+    height: 36px; border-radius: 9px; border-width: 1px; border-color: #ffffff12; background: #1c1c1f;
+    min-width: 0px; preferred-width: 0px; max-width: 65535px;
+    SearchGlow { label: root.search-label; radius: root.border-radius; }
+    for option[index] in root.options: ClickSurface {
+        x: 3px + index * self.width; y: 3px;
+        width: (root.width - 6px) / root.options.length; height: 30px; border-radius: 6px;
+        enabled: Interaction.editable;
+        search-label: root.search-label; search-target: index == max(0, min(root.current, root.options.length - 1));
+        accessible-label: option; accessible-checkable: true; accessible-checked: index == root.current;
+        background: index == root.current ? #ffffff1f : self.pressed ? #ffffff12 : self.hovered ? #ffffff0a : transparent;
+        activated => { root.picked(index); }
+        Text { x: 4px; width: parent.width - 8px; height: parent.height; text: option; color: index == root.current || parent.hovered ? #f1f1f2 : #a1a1ab; font-size: 13px; font-weight: index == root.current ? 500 : 400; horizontal-alignment: center; vertical-alignment: center; overflow: elide; }
+    }
+}
+
+/// A key drawn as a keycap, beside what it does.
+export component KeyHint inherits VerticalLayout {
+    in property <string> key;
+    alignment: center; horizontal-stretch: 0;
+    Rectangle {
+        width: key-text.preferred-width + 12px; height: 18px;
+        border-radius: 5px; border-width: 1px; border-color: #ffffff20; background: #2c2c32;
+        key-text := Text { x: 6px; height: parent.height; text: root.key; font-family: Typography.small-family; font-size: 11px; font-weight: 500; color: #a1a1ab; vertical-alignment: center; }
+    }
 }
 
 export component SmallButton inherits ClickSurface {
@@ -506,7 +646,7 @@ export component SmallButton inherits ClickSurface {
     preferred-width: root.label == "" ? 34px : label-metrics.preferred-width + 24px + (root.show-icon ? 24px : 0px);
     label-metrics := Text { visible: false; text: root.label; font-size: 14px; font-weight: 500; }
     height: 34px; border-radius: 8px;
-    accessible-label: label;
+    accessible-label: root.label != "" ? root.label : root.tip;
     background: primary ? (self.pressed ? #bb2525 : self.hovered ? #ee4545 : #d92f2f) : danger ? (self.pressed ? #d92f2f2e : self.hovered ? #d92f2f1f : transparent) : self.hovered ? #ffffff21 : #ffffff12;
     border-width: 1px; border-color: primary ? (self.hovered ? #ff6868 : #ef4b4b) : danger ? (self.hovered ? #d92f2fb0 : #d92f2f70) : #ffffff17;
     animate background { duration: Interaction.motion-enabled ? 120ms : 0ms; easing: ease-out; }
@@ -516,7 +656,7 @@ export component SmallButton inherits ClickSurface {
     }
     if root.label != "": HorizontalLayout {
         padding-left: 12px; padding-right: 12px; spacing: 8px;
-        if root.show-icon: Icon { y: (root.height - self.height) / 2; source: root.icon; width: 16px; height: 16px; }
+        if root.show-icon: Icon { y: (root.height - self.height) / 2; source: root.icon; width: 16px; height: 16px; colorize: root.primary ? #ffffff : root.hovered ? #f1f1f2 : #a8a8ae; }
         Text { text: root.label; color: root.danger ? #ff6b6b : #f1f1f2; font-size: 14px; font-weight: 500; vertical-alignment: center; horizontal-alignment: center; }
     }
 }
@@ -525,7 +665,7 @@ export component SmallButton inherits ClickSurface {
 /// in pages.slint, where the interaction inventory reads it.
 export component ButtonRow inherits Rectangle {
     private property <int> search-generation: Interaction.search-generation;
-    changed search-generation => { if Interaction.highlight != "" && Interaction.allow-search-focus && Interaction.highlight == root.label { reveal.restart(); } }
+    changed search-generation => { if Interaction.highlight != "" && Interaction.allow-search-focus && Interaction.highlight == root.label { reveal.start(); reveal.restart(); } }
     reveal := Timer { interval: 220ms; triggered => { self.running = false; if Interaction.highlight != "" && Interaction.allow-search-focus && Interaction.highlight == root.label { button.focus(); Interaction.target-y = root.absolute-position.y; Interaction.target-generation += 1; } } }
     in property <string> label;
     in property <string> description;
@@ -535,10 +675,7 @@ export component ButtonRow inherits Rectangle {
     callback activated;
     height: 62px;
     min-width: 0px; preferred-width: 0px; max-width: 65535px;
-    border-radius: 8px;
-    border-width: Interaction.highlight == label ? 1px : 0px;
-    border-color: #ff60604d;
-    background: Interaction.highlight == label ? #ffffff06 : transparent;
+    SearchGlow { label: root.label; bleed: 8px; }
     HorizontalLayout {
         spacing: 16px;
         RowLabel { label: root.label; description: root.description; }
@@ -549,16 +686,17 @@ export component ButtonRow inherits Rectangle {
 /// A large button with an icon over its label, for a card's main actions.
 export component WideButton inherits ClickSurface {
     private property <int> search-generation: Interaction.search-generation;
-    changed search-generation => { if Interaction.highlight != "" && Interaction.allow-search-focus && Interaction.highlight == root.label { reveal.restart(); } }
+    changed search-generation => { if Interaction.highlight != "" && Interaction.allow-search-focus && Interaction.highlight == root.label { reveal.start(); reveal.restart(); } }
     reveal := Timer { interval: 220ms; triggered => { self.running = false; if Interaction.highlight != "" && Interaction.allow-search-focus && Interaction.highlight == root.label { root.focus(); Interaction.target-y = root.absolute-position.y; Interaction.target-generation += 1; } } }
     in property <string> label;
     in property <image> icon;
     enabled: Interaction.editable;
     height: 54px; border-radius: 8px; border-width: 1px;
     accessible-label: root.label;
-    border-color: Interaction.highlight == root.label ? #ff60604d : self.hovered ? #ffffff2e : #ffffff17;
+    border-color: self.hovered ? #ffffff2e : #ffffff17;
     background: self.pressed ? #ffffff1c : self.hovered ? #ffffff14 : #ffffff0a;
     animate background { duration: Interaction.motion-enabled ? 120ms : 0ms; easing: ease-out; }
+    SearchGlow { label: root.label; }
     HorizontalLayout {
         alignment: center; spacing: 12px;
         VerticalLayout { alignment: center; Icon { width: 20px; height: 20px; source: root.icon; colorize: root.hovered ? #f1f1f2 : #c8c8d0; } }
@@ -577,7 +715,7 @@ export global TemplateEditing {
 }
 export component TextField inherits Rectangle {
     private property <int> search-generation: Interaction.search-generation;
-    changed search-generation => { if Interaction.highlight != "" && Interaction.allow-search-focus && Interaction.highlight == root.label { reveal.restart(); } }
+    changed search-generation => { if Interaction.highlight != "" && Interaction.allow-search-focus && Interaction.highlight == root.label { reveal.start(); reveal.restart(); } }
     reveal := Timer { interval: 220ms; triggered => { self.running = false; if Interaction.highlight != "" && Interaction.allow-search-focus && Interaction.highlight == root.label { edit.focus(); Interaction.target-y = root.absolute-position.y; Interaction.target-generation += 1; } } }
     public function insert(token: string) {
         let result = TemplateEditing.insert-token(root.text, token, edit.anchor-position-byte-offset, edit.cursor-position-byte-offset, root.subfolder);
@@ -682,8 +820,11 @@ export component TextField inherits Rectangle {
 
 export component ShortcutRow inherits Rectangle {
     private property <int> search-generation: Interaction.search-generation;
-    changed search-generation => { if Interaction.highlight != "" && Interaction.allow-search-focus && Interaction.highlight == root.label { reveal.restart(); } }
-    reveal := Timer { interval: 220ms; triggered => { self.running = false; if Interaction.highlight != "" && Interaction.allow-search-focus && Interaction.highlight == root.label { capture-field.focus(); Interaction.target-y = root.absolute-position.y; Interaction.target-generation += 1; } } }
+    // Set where two rows share a label, so search reaches the one that was picked.
+    in property <string> target;
+    private property <bool> sought: Interaction.highlight != "" && Interaction.allow-search-focus && Interaction.highlight == root.label && (root.target == "" || root.target == Interaction.highlight-target);
+    changed search-generation => { if root.sought { reveal.start(); reveal.restart(); } }
+    reveal := Timer { interval: 220ms; triggered => { self.running = false; if root.sought { capture-field.focus(); Interaction.target-y = root.absolute-position.y; Interaction.target-generation += 1; } } }
     in property <string> error;
     in property <bool> conflicted;
     in property <bool> unconfirmed;
@@ -696,6 +837,7 @@ export component ShortcutRow inherits Rectangle {
     private property <length> row-height: root.description == "" ? 58px : 62px;
     height: root.row-height + error-message.height + capture-hint.height;
     min-width: 0px; preferred-width: 0px; max-width: 65535px;
+    SearchGlow { label: root.label; target: root.target; bleed: 8px; }
     HorizontalLayout {
         y: 0px; height: root.row-height;
         spacing: 12px;
@@ -739,7 +881,7 @@ export component ShortcutRow inherits Rectangle {
                 search-target: false;
                 x: parent.width - self.width - 7px; y: 7px; width: 26px; height: 26px; border-radius: 5px;
                 background: self.pressed ? #ffffff24 : self.hovered ? #ffffff1a : transparent;
-                accessible-label: Copy.shortcut_clear;
+                tip: Copy.shortcut_clear;
                 activated => { root.clear-request(); }
                 Icon { x: 5px; y: 5px; width: 16px; height: 16px; source: @image-url("assets/x.svg"); colorize: parent.hovered ? #f1f1f2 : #a1a1ab; }
             }

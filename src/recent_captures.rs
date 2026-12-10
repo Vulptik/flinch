@@ -167,7 +167,7 @@ pub fn preview_folder(app: &AppHandle) -> Option<PathBuf> {
   }
 }
 
-/// Drops one capture, for example after it was found missing or removed from the list. The file
+/// Drops one capture, for example after it was found missing or deleted. The file
 /// itself stays.
 pub fn forget(app: &AppHandle, path: &Path) {
   let forgotten = store_path(app).and_then(|store| {
@@ -367,17 +367,39 @@ async fn pin(app: &AppHandle, capture: &RecentCapture) -> Result<(), String> {
   Ok(())
 }
 
-/// The folder the newest capture's kind saves to now, including the current subfolder when one
+/// The save folders to offer, each by an id and the kind that saves there: one for everything, or
+/// screenshots (with GIFs) and videos apart.
+pub fn save_folders(
+  mode: crate::config::SaveLocationMode,
+) -> &'static [(&'static str, Option<CaptureKind>)] {
+  match mode {
+    crate::config::SaveLocationMode::SingleFolder => &[("", None)],
+    crate::config::SaveLocationMode::SystemFolders => &[
+      ("image", Some(CaptureKind::Screenshot)),
+      ("video", Some(CaptureKind::Recording)),
+    ],
+  }
+}
+
+/// The kind a folder id from [`save_folders`] stands for; None is the newest capture's.
+pub fn folder_kind(id: &str) -> Option<CaptureKind> {
+  match id {
+    "image" => Some(CaptureKind::Screenshot),
+    "video" => Some(CaptureKind::Recording),
+    _ => None,
+  }
+}
+
+/// The folder a kind of capture saves to now, including the current subfolder when one
 /// exists; the saving folder before any subfolder otherwise (no subfolder, or none created yet for
-/// this period). The screenshots folder when nothing is listed yet.
+/// this period). The screenshots folder without a kind, when nothing is listed yet.
 pub fn captures_folder(
   config: &crate::config::Config,
-  newest: Option<&RecentCapture>,
+  kind: Option<CaptureKind>,
   exists: impl Fn(&Path) -> bool,
 ) -> PathBuf {
   use crate::config::CaptureType;
   use flinch_settings::edit::FolderTarget;
-  let kind = newest.map(|capture| capture.kind);
   let current = config.resolve_capture_path(match kind {
     Some(CaptureKind::Recording) => CaptureType::Video,
     Some(CaptureKind::Gif) => CaptureType::Gif,
@@ -394,23 +416,23 @@ pub fn captures_folder(
   config.folder_root(target)
 }
 
-/// Opens the captures folder from the tray, reporting a folder that cannot be opened.
-pub async fn open_folder(app: AppHandle) {
-  let newest = list(&app).into_iter().next();
+/// Opens the folder `kind` saves to, or the newest capture's, reporting a folder that cannot be
+/// opened.
+pub async fn open_folder(app: AppHandle, kind: Option<CaptureKind>) {
+  let kind = kind.or_else(|| list(&app).first().map(|capture| capture.kind));
   let config = crate::config::Config::current(&app);
-  let folder = match crate::app::runtime::spawn_blocking(move || {
-    captures_folder(&config, newest.as_ref(), Path::is_dir)
-  })
-  .await
-  {
-    Ok(folder) => folder,
-    Err(error) => {
-      tracing::error!(%error, "Failed to resolve the captures folder");
-      let labels = crate::i18n::tray(&crate::i18n::get_lang(&app));
-      crate::notifications::show_error(&app, labels.recent, "recent_error_folder");
-      return;
-    },
-  };
+  let folder =
+    match crate::app::runtime::spawn_blocking(move || captures_folder(&config, kind, Path::is_dir))
+      .await
+    {
+      Ok(folder) => folder,
+      Err(error) => {
+        tracing::error!(%error, "Failed to resolve the captures folder");
+        let labels = crate::i18n::tray(&crate::i18n::get_lang(&app));
+        crate::notifications::show_error(&app, labels.recent, "recent_error_folder");
+        return;
+      },
+    };
   if let Err(error) = crate::app::platform::open_target(folder.to_string_lossy().into_owned()).await
   {
     tracing::error!(%error, folder = %folder.display(), "Failed to open the captures folder");
@@ -672,17 +694,17 @@ mod tests {
       PathBuf::from(r"C:Shots")
     );
     assert_eq!(
-      captures_folder(&config, Some(&gif), all),
+      captures_folder(&config, Some(gif.kind), all),
       PathBuf::from(r"C:Shots")
     );
     assert_eq!(
-      captures_folder(&config, Some(&recording), all),
+      captures_folder(&config, Some(recording.kind), all),
       PathBuf::from(r"C:Clips")
     );
     config.save_location_mode = crate::config::SaveLocationMode::SingleFolder;
     config.single_folder_subfolder_template = Some(String::new());
     assert_eq!(
-      captures_folder(&config, Some(&recording), all),
+      captures_folder(&config, Some(recording.kind), all),
       PathBuf::from(r"C:All")
     );
   }
@@ -699,13 +721,13 @@ mod tests {
     let subfolder = PathBuf::from(r"C:All").join("Captures");
     // The old behavior opened the root even with the subfolder in place.
     assert_eq!(
-      captures_folder(&config, Some(&shot), |path| path == subfolder),
+      captures_folder(&config, Some(shot.kind), |path| path == subfolder),
       subfolder
     );
     // A subfolder not created yet (a new month before its first capture) is not created
     // just to be opened; the root opens instead.
     assert_eq!(
-      captures_folder(&config, Some(&shot), |_| false),
+      captures_folder(&config, Some(shot.kind), |_| false),
       PathBuf::from(r"C:All")
     );
     let dated = crate::config::Config {

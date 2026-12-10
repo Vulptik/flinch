@@ -93,8 +93,8 @@ pub(super) fn use_native_menu(app: &AppHandle, show: bool) {
   let language = crate::i18n::get_lang(app);
   let paused = crate::state::current_recording_session(app).map(|session| session.paused);
   let recent = crate::recent_captures::menu_list(app);
-  let delay = crate::config::Config::current(app).capture_delay;
-  match build_menu(crate::i18n::tray(&language), paused, &recent, delay) {
+  let config = crate::config::Config::current(app);
+  match build_menu(crate::i18n::tray(&language), paused, &recent, &config) {
     Ok(menu) => TRAY.with(|slot| {
       if let Some(tray) = slot.borrow().as_ref() {
         tray.icon.set_menu(Some(Box::new(menu)));
@@ -114,8 +114,9 @@ fn build_menu(
   labels: &crate::i18n::TrayLabels,
   paused: Option<bool>,
   recent: &[crate::recent_captures::RecentCapture],
-  delay: u32,
+  config: &crate::config::Config,
 ) -> anyhow::Result<Menu> {
+  let delay = config.capture_delay;
   let menu = Menu::new();
   let screenshot = MenuItem::with_id("screenshot", labels.screenshot, true, None);
   let last_region = MenuItem::with_id("last-region", labels.last_region, true, None);
@@ -162,7 +163,7 @@ fn build_menu(
   menu.append_items(&[
     &PredefinedMenuItem::separator(),
     &delay_menu(labels, delay)?,
-    &recent_menu(labels, recent)?,
+    &recent_menu(labels, recent, config.save_location_mode)?,
     &PredefinedMenuItem::separator(),
     &MenuItem::with_id("hotkeys", labels.hotkeys, true, None),
     &MenuItem::with_id("settings", labels.settings, true, None),
@@ -204,12 +205,30 @@ fn delay_menu(labels: &crate::i18n::TrayLabels, delay: u32) -> anyhow::Result<Su
   Ok(submenu)
 }
 
+/// A save folder's row: this, then its id from `recent_captures::save_folders`.
+pub(super) const FOLDER_ID: &str = "recent-folder-";
+
+/// A save folder's row in the Recent Captures menus.
+#[cfg(windows)]
+pub(super) fn folder_label(
+  labels: &crate::i18n::TrayLabels,
+  kind: Option<crate::recent_captures::CaptureKind>,
+) -> &'static str {
+  use crate::recent_captures::CaptureKind;
+  match kind {
+    None => labels.recent_folder,
+    Some(CaptureKind::Recording) => labels.recent_folders[1],
+    Some(CaptureKind::Screenshot | CaptureKind::Gif) => labels.recent_folders[0],
+  }
+}
+
 /// GNOME's tray menus expand a submenu in place and barely nest one in another, so on Linux Recent
 /// Captures is one row that opens the Recent Captures window.
 #[cfg(not(windows))]
 fn recent_menu(
   labels: &crate::i18n::TrayLabels,
   _: &[crate::recent_captures::RecentCapture],
+  _: crate::config::SaveLocationMode,
 ) -> anyhow::Result<MenuItem> {
   Ok(MenuItem::with_id(
     "recent-window",
@@ -220,11 +239,12 @@ fn recent_menu(
 }
 
 /// One submenu per capture, file name on the left and time on the right, each with Open, Copy and
-/// Show in Folder; then Show All (the Recent Captures window) and the captures folder.
+/// Show in Folder; then Show All (the Recent Captures window) and the save folders.
 #[cfg(windows)]
 fn recent_menu(
   labels: &crate::i18n::TrayLabels,
   recent: &[crate::recent_captures::RecentCapture],
+  mode: crate::config::SaveLocationMode,
 ) -> anyhow::Result<Submenu> {
   let submenu = Submenu::new(labels.recent, true);
   if recent.is_empty() {
@@ -278,8 +298,15 @@ fn recent_menu(
   submenu.append_items(&[
     &PredefinedMenuItem::separator(),
     &MenuItem::with_id("recent-window", labels.recent_show_all, true, None),
-    &MenuItem::with_id("recent-folder", labels.recent_folder, true, None),
   ])?;
+  for (id, kind) in crate::recent_captures::save_folders(mode) {
+    submenu.append(&MenuItem::with_id(
+      format!("{FOLDER_ID}{id}"),
+      folder_label(labels, *kind),
+      true,
+      None,
+    ))?;
+  }
   Ok(submenu)
 }
 
@@ -388,10 +415,12 @@ fn dispatch_activated(app: AppHandle, id: &str, activation: Option<String>) {
   if capture_trigger(id).is_some_and(crate::capture_delay::intercept) {
     return;
   }
+  if let Some(folder) = id.strip_prefix(FOLDER_ID) {
+    let kind = crate::recent_captures::folder_kind(folder);
+    super::runtime::spawn(crate::recent_captures::open_folder(app, kind));
+    return;
+  }
   match id {
-    "recent-folder" => {
-      super::runtime::spawn(crate::recent_captures::open_folder(app));
-    },
     "recent-window" => {
       if let Err(error) = crate::settings::recent_window::open(&app, activation) {
         tracing::error!(%error, "Cannot open Recent Captures from tray");
@@ -490,8 +519,8 @@ pub fn update_tray_recording_state(app: &AppHandle) {
         // Publish only a complete menu; failures retain the previous one.
         if super::tray_menu::uses_native_menu() {
           let recent = crate::recent_captures::menu_list(&app);
-          let delay = crate::config::Config::current(&app).capture_delay;
-          match build_menu(t, session.map(|s| s.paused), &recent, delay) {
+          let config = crate::config::Config::current(&app);
+          match build_menu(t, session.map(|s| s.paused), &recent, &config) {
             Ok(menu) => {
               tray.icon.set_menu(Some(Box::new(menu)));
               remember_menu_recent(recent);
@@ -538,6 +567,7 @@ pub fn shutdown() {
 #[cfg(all(test, windows))]
 mod tests {
   use super::*;
+  use crate::config::SaveLocationMode;
   use windows::Win32::UI::WindowsAndMessaging::{
     GetMenuInfo, GetMenuItemInfoW, HMENU, MENUINFO, MENUITEMINFOW, MIIM_BITMAP, MIM_STYLE,
     MNS_CHECKORBMP,
@@ -613,7 +643,8 @@ mod tests {
       "settings",
       "hotkeys",
       "quit",
-      "recent-folder",
+      "recent-folder-",
+      "recent-folder-video",
       "delay-5",
     ] {
       assert_eq!(capture_trigger(id), None, "{id} is not a capture");
@@ -622,9 +653,14 @@ mod tests {
 
   #[test]
   fn native_menu_states_are_text_only_with_one_shared_gutter() {
+    let config = crate::config::Config {
+      capture_delay: 5,
+      ..Default::default()
+    };
     for language in ["en", "fr", "de", "es", "it"] {
       for paused in [None, Some(false), Some(true)] {
-        let menu = build_menu(crate::i18n::tray(language), paused, &[], 5).expect("native menu");
+        let menu =
+          build_menu(crate::i18n::tray(language), paused, &[], &config).expect("native menu");
         let items = menu.items();
         let separator = if paused.is_some() { 7 } else { 6 };
         assert_eq!(items.len(), separator + 7);
@@ -723,7 +759,7 @@ mod tests {
   fn recent_captures_list_each_capture_with_its_actions_and_clicks_find_what_was_shown() {
     use crate::recent_captures::{Action, CaptureKind, RecentCapture};
     let labels = crate::i18n::tray("en");
-    let empty = recent_menu(labels, &[]).expect("empty submenu");
+    let empty = recent_menu(labels, &[], SaveLocationMode::SingleFolder).expect("empty submenu");
     let items = empty.items();
     assert_eq!(items.len(), 4);
     let tray_icon::menu::MenuItemKind::MenuItem(placeholder) = &items[0] else {
@@ -742,7 +778,29 @@ mod tests {
         saved_at: 0,
       },
     ];
-    let listed = recent_menu(labels, &recent).expect("submenu");
+    // Two save folders: a row each, the last rows of the menu.
+    let apart = recent_menu(labels, &recent, SaveLocationMode::SystemFolders).expect("submenu");
+    let rows: Vec<_> = apart.items()[4..]
+      .iter()
+      .map(|item| match item {
+        tray_icon::menu::MenuItemKind::MenuItem(item) => (item.id().0.clone(), item.text()),
+        _ => panic!("expected a folder row"),
+      })
+      .collect();
+    assert_eq!(
+      rows,
+      [
+        (
+          "recent-folder-image".to_owned(),
+          labels.recent_folders[0].to_owned()
+        ),
+        (
+          "recent-folder-video".to_owned(),
+          labels.recent_folders[1].to_owned()
+        ),
+      ]
+    );
+    let listed = recent_menu(labels, &recent, SaveLocationMode::SingleFolder).expect("submenu");
     let items = listed.items();
     assert_eq!(items.len(), recent.len() + 3);
     let tray_icon::menu::MenuItemKind::Submenu(first) = &items[0] else {
@@ -779,7 +837,7 @@ mod tests {
     let tray_icon::menu::MenuItemKind::MenuItem(folder) = &items[4] else {
       panic!("expected the folder action")
     };
-    assert_eq!(folder.id().as_ref(), "recent-folder");
+    assert_eq!(folder.id().as_ref(), "recent-folder-");
 
     let _recent = MENU_RECENT_TEST_LOCK
       .lock()

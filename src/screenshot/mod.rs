@@ -34,7 +34,7 @@ pub struct CaptureResult {
   /// F3 pinned the selection instead of saving it: the image's top-left in virtual-screen
   /// pixels, where the pin opens.
   pub pin: Option<(i32, i32)>,
-  /// The smallest display scaling under the image, for Copy Text ([`crate::ocr::OcrLimits`]).
+  /// The smallest display scaling under the image, for Scan Text ([`crate::ocr::OcrLimits`]).
   pub text_scale: f32,
 }
 
@@ -71,7 +71,7 @@ pub struct Screenshot {
 }
 
 /// Screenshot entry points on Linux and macOS. Area captures use the Slint selection overlay and
-/// editor over the same single frozen capture, Copy Text included. Active window capture works on
+/// editor over the same single frozen capture, Scan Text included. Active window capture works on
 /// macOS; on Linux it is not ported yet and fails with an explicit error instead of opening anything.
 #[cfg(not(windows))]
 impl Screenshot {
@@ -128,7 +128,7 @@ impl Screenshot {
       .await
   }
 
-  /// Copy Text: the area picker over the same frozen capture, without the editor; the text is
+  /// Scan Text: the area picker over the same frozen capture, without the editor; the text is
   /// read from the picked area afterwards.
   pub async fn capture_for_text(&self, app: &AppHandle) -> Result<CaptureResult> {
     self
