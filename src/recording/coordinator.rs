@@ -141,7 +141,7 @@ impl RecordingCoordinator {
       crate::overlay::AreaRecordingResult,
       crate::recording_visibility::RecordingPresentationMode,
     ) -> RF,
-    RF: std::future::Future<Output = Result<std::path::PathBuf, String>>,
+    RF: std::future::Future<Output = Result<Option<std::path::PathBuf>, String>>,
   {
     let overlay_state = match app.try_state::<crate::state::OverlayActivityState>() {
       Some(state) => state,
@@ -219,7 +219,14 @@ impl RecordingCoordinator {
           return;
         }
         match start(app.clone(), result, presentation_mode).await {
-          Ok(output_path) => {
+          Ok(None) => {
+            tracing::debug!(
+              operation = "shortcut_handler",
+              shortcut_type = "record_area",
+              "Area recording cancelled as it started"
+            );
+          },
+          Ok(Some(output_path)) => {
             tracing::info!(
               operation = "shortcut_handler",
               shortcut_type = "record_area",

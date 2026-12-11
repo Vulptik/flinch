@@ -27,8 +27,26 @@ pub(crate) struct ScriptedSession;
 impl ScriptedSession {
   pub(crate) fn new() -> (VideoRecorder, Self) {
     let mut recorder = VideoRecorder::new(crate::video::config::VideoConfig::default());
-    recorder.scripted = Some(Hooks { inspect, write_gif });
+    recorder.scripted = Some(Hooks {
+      launch: || Ok(Box::new(Worker::default())),
+      inspect,
+      write_gif,
+    });
     (recorder, Self)
+  }
+
+  /// A recorder whose user declines the desktop's screen sharing dialog.
+  pub(crate) fn declining() -> VideoRecorder {
+    let (mut recorder, _) = Self::new();
+    if let Some(hooks) = &mut recorder.scripted {
+      hooks.launch = || {
+        Ok(Box::new(Worker(Mutex::new(State {
+          declines: true,
+          ..State::default()
+        }))))
+      };
+    }
+    recorder
   }
 
   /// Record two seconds before the next control, as the tests' timelines expect.
@@ -43,13 +61,14 @@ impl ScriptedSession {
 }
 
 pub(super) struct Hooks {
+  launch: fn() -> Result<Box<dyn Host>, EngineError>,
   pub(super) inspect: fn(&Path) -> Result<Inspection, EngineError>,
   pub(super) write_gif: fn(&Path, &Path, GifOptions) -> Result<(), String>,
 }
 
 impl Hooks {
   pub(super) fn launcher(&self) -> fn() -> Result<Box<dyn Host>, EngineError> {
-    || Ok(Box::new(Worker::default()) as Box<dyn Host>)
+    self.launch
   }
 }
 
@@ -75,6 +94,7 @@ pub(super) fn displays() -> Vec<crate::monitors::MonitorInfo> {
 struct Worker(Mutex<State>);
 #[derive(Default)]
 struct State {
+  declines: bool,
   spec: Option<SessionSpec>,
   recorded: Duration,
   since: Option<Instant>,
@@ -96,7 +116,15 @@ impl Host for Worker {
       .parent()
       .ok_or_else(|| EngineError::protocol("Scripted output has no folder"))?
       .to_path_buf();
-    self.state()?.spec = Some(spec);
+    let mut state = self.state()?;
+    if state.declines {
+      return Err(EngineError::new(
+        ErrorKind::Cancelled,
+        super::SCREEN_SHARE_STAGE,
+        "Screen sharing was not allowed",
+      ));
+    }
+    state.spec = Some(spec);
     Ok(directory)
   }
   fn start(&self) -> Result<(), EngineError> {

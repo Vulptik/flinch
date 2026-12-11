@@ -178,8 +178,10 @@ pub async fn show_gif_selection(
   let elapsed = match started {
     Ok(elapsed) => elapsed,
     Err(error) => {
-      tracing::error!(%error, "GIF recording startup failed");
-      show_recording_failure(&app);
+      if !crate::commands::video::stop::take_start_declined(&app) {
+        tracing::error!(%error, "GIF recording startup failed");
+        show_recording_failure(&app);
+      }
       discard(&app, config.presentation_mode, false).await;
       return Ok(None);
     },
@@ -318,6 +320,7 @@ impl Toolbar {
         shown: Some((controls, events)),
       },
       // Expected for a full-screen GIF: it is stopped from the tray or its shortcut.
+      #[cfg(target_os = "linux")]
       Err(error) if error.is::<crate::overlay::recording::FillsOutput>() => {
         tracing::info!(%error, "Full-screen GIF records without its toolbar");
         Self { shown: None }

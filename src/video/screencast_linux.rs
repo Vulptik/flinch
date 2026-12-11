@@ -2,6 +2,7 @@
 //! portal shows its picker the first time; its restore token, kept in its own file beside the
 //! configuration, lets later recordings start without it. The portal session stays open on its
 //! own thread until the recording's stream is dropped.
+use crate::video::controller::SCREEN_SHARE_STAGE;
 use flinch_video_engine::{EngineError, ErrorKind};
 use futures_util::StreamExt;
 use std::os::fd::OwnedFd;
@@ -43,7 +44,7 @@ pub(crate) struct ScreenStream {
 }
 
 fn portal_error(error: impl std::fmt::Display) -> EngineError {
-  EngineError::new(ErrorKind::Capability, "screen portal", error.to_string())
+  EngineError::new(ErrorKind::Capability, SCREEN_SHARE_STAGE, error.to_string())
 }
 
 fn token_path() -> Option<PathBuf> {
@@ -92,6 +93,10 @@ pub(crate) fn request(cursor: bool) -> Result<ScreenStream, EngineError> {
   let (answer, answered) = std::sync::mpsc::sync_channel(1);
   let (close, mut closed) = tokio::sync::oneshot::channel::<()>();
   let token = read_token();
+  tracing::info!(
+    saved_share = token.is_some(),
+    "Asking the desktop to share the screen"
+  );
   std::thread::Builder::new()
     .name("screen portal session".into())
     .spawn(move || {
@@ -153,7 +158,7 @@ pub(crate) fn request(cursor: bool) -> Result<ScreenStream, EngineError> {
           Err(_) => {
             let _ = answer.send(Err(EngineError::new(
               ErrorKind::Timeout,
-              "screen portal",
+              SCREEN_SHARE_STAGE,
               "The screen sharing picker was not answered in time",
             )));
           },
@@ -226,14 +231,15 @@ async fn open(cursor: bool, token: Option<String>) -> Result<Opened, EngineError
     Err(ashpd::Error::Response(ResponseError::Cancelled)) => {
       return Err(EngineError::new(
         ErrorKind::Cancelled,
-        "screen portal",
+        SCREEN_SHARE_STAGE,
         "Screen sharing was not allowed",
       ));
     },
     Err(error) => return Err(portal_error(error)),
   };
-  if let Some(token) = streams.restore_token() {
-    write_token(token);
+  match streams.restore_token() {
+    Some(token) => write_token(token),
+    None => tracing::info!("The desktop gave no saved share; it may ask again next time"),
   }
   let stream = streams
     .streams()

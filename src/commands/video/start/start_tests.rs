@@ -3,7 +3,7 @@ use super::*;
 #[tokio::test]
 async fn start_command_validates_mode_cancellation_and_failed_launch_without_capture() {
   for mode in ["area", "fullscreen", "active_window", "unknown"] {
-    for scenario in 0..5 {
+    for scenario in 0..6 {
       let app = AppHandle::isolated(
         crate::config::Config {
           language: "en".into(),
@@ -40,10 +40,11 @@ async fn start_command_validates_mode_cancellation_and_failed_launch_without_cap
               RecordingPresentationMode::FullUi
             }
           );
-          if scenario == 4 {
-            Err("encoder startup failed".into())
-          } else {
-            Ok("fixture.mp4".into())
+          match scenario {
+            4 => Err("encoder startup failed".into()),
+            // The user declined the desktop's screen sharing dialog.
+            5 => Ok(None),
+            _ => Ok(Some("fixture.mp4".into())),
           }
         },
       )
@@ -52,7 +53,7 @@ async fn start_command_validates_mode_cancellation_and_failed_launch_without_cap
         assert!(result.unwrap_err().contains("Invalid recording mode"));
       } else {
         match scenario {
-          0 => {
+          0 | 5 => {
             let value = result.unwrap();
             assert!(matches!(
               value.status,

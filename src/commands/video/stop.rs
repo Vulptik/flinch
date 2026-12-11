@@ -102,6 +102,15 @@ pub(super) fn notify_recording_failure(app: &AppHandle) {
   }
 }
 
+/// Whether the recording that just failed to start was declined by the user in the desktop's screen
+/// sharing dialog, which is a cancellation rather than a failure. Answers once per start.
+pub(crate) fn take_start_declined(app: &AppHandle) -> bool {
+  app
+    .try_state::<VideoRecorderState>()
+    .and_then(|state| state.0.try_lock().ok().map(|mut r| r.take_declined()))
+    .unwrap_or(false)
+}
+
 /// Body of a recording or GIF failure notification. A session where no capture backend can record,
 /// or whose microphone is blocked or missing, says so; every other failure points at the logs,
 /// which keep the full cause either way.

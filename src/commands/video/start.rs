@@ -29,7 +29,7 @@ pub(crate) async fn start_video_capture_session(
   source_app: Option<String>,
   mode: RecordingMode,
   presentation_mode: RecordingPresentationMode,
-) -> Result<PathBuf, String> {
+) -> Result<Option<PathBuf>, String> {
   validate_recording_request(width, height, fps)?;
   let prepared = prepare_video_capture_plan(app, x, y, width, height, fps, source_app, mode)?;
 
@@ -45,10 +45,13 @@ pub(crate) async fn start_video_capture_session(
       {
         super::stop::stop_video_recording(app.clone()).await?;
       }
-      Ok(path)
+      Ok(Some(path))
     },
     Err(error) => {
       cleanup_failed_video_start(app, &hud_runtime).await;
+      if super::stop::take_start_declined(app) {
+        return Ok(None);
+      }
       super::stop::notify_recording_failure(app);
       Err(error)
     },
@@ -237,7 +240,9 @@ pub async fn start_video_recording(
 mod start_tests;
 
 #[allow(clippy::too_many_arguments)]
-async fn start_video_recording_with<F: std::future::Future<Output = Result<PathBuf, String>>>(
+async fn start_video_recording_with<
+  F: std::future::Future<Output = Result<Option<PathBuf>, String>>,
+>(
   app: AppHandle,
   x: i32,
   y: i32,
@@ -292,14 +297,22 @@ async fn start_video_recording_with<F: std::future::Future<Output = Result<PathB
   } else {
     fps
   };
-  let output_path = start(
+  let Some(output_path) = start(
     app.clone(),
     (x, y, width, height),
     fps,
     recording_mode,
     presentation_mode,
   )
-  .await?;
+  .await?
+  else {
+    return Ok(crate::commands::video::RecordingStartResponse {
+      status: crate::commands::video::RecordingLifecycleStatus::Idle,
+      message: None,
+      path: None,
+      source_app: None,
+    });
+  };
 
   if should_show_recording_hud(recording_mode, presentation_mode) {
     tracing::info!(

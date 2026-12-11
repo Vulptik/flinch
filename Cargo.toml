@@ -120,8 +120,8 @@ flinch-blur = { path = "crates/blur" }
 mimalloc = "0.1.50"
 
 # Windows integration
-tray-icon = { version = "0.26.1", default-features = false }
-global-hotkey = "0.10.0" # Shortcuts on the platform owner thread
+tray-icon = { version = "0.28.0", default-features = false }
+global-hotkey = "0.11.0" # Shortcuts on the platform owner thread
 arboard = "3.7"          # Clipboard; vendored for Linux image+file copies, see [patch]
 dirs = "7.0.0"           # Known folders
 sys-locale = "0.3"       # Interface language detection
@@ -188,7 +188,7 @@ objc2-user-notifications = { version = "0.3.2", default-features = false, featur
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # Linux tray needs a backend; ksni is StatusNotifierItem over D-Bus, without GTK.
-tray-icon = { version = "0.26.1", default-features = false, features = ["ksni"] }
+tray-icon = { version = "0.28.0", default-features = false, features = ["ksni"] }
 # The tray's own ksni (same version line and features, so Cargo keeps one copy): its click
 # handlers hand out the desktop's XDG activation token, which raises a window on Wayland.
 ksni = { version = "0.3.6", default-features = false, features = ["async-io", "blocking"] }

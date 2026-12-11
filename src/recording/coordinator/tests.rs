@@ -34,7 +34,7 @@ async fn selection_claim_is_released_on_cancel_failure_and_before_recorder_start
     Arc,
     atomic::{AtomicUsize, Ordering},
   };
-  for scenario in 0..6 {
+  for scenario in 0..7 {
     let app = app();
     let calls = Arc::new(AtomicUsize::new(0));
     let select_calls = calls.clone();
@@ -83,10 +83,10 @@ async fn selection_claim_is_released_on_cancel_failure_and_before_recorder_start
         assert_eq!(region.source_app.as_deref(), Some("fixture"));
         assert_eq!(mode, RecordingPresentationMode::Silent);
         start_calls.fetch_add(10, Ordering::SeqCst);
-        if scenario == 4 {
-          Err("encoder unavailable".into())
-        } else {
-          Ok("fixture.mp4".into())
+        match scenario {
+          4 => Err("encoder unavailable".into()),
+          5 => Ok(None),
+          _ => Ok(Some("fixture.mp4".into())),
         }
       },
     )

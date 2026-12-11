@@ -629,7 +629,11 @@ fn inspector(
 }
 
 fn fail_start(recorder: &mut VideoRecorder, message: String, retained: bool) -> VideoError {
-  tracing::error!(error = %message, "Native recording did not start");
+  if recorder.start_failure == super::StartFailure::Declined {
+    tracing::info!(reason = %message, "Recording cancelled: screen sharing was declined");
+  } else {
+    tracing::error!(error = %message, "Native recording did not start");
+  }
   // A directory the engine reported as recoverable is named in the message and kept.
   if !retained && let Some(path) = recorder.runtime.temp_output_path.as_deref() {
     crate::capture_artifact::remove_recording_session_temp_dir(path, "native_start");

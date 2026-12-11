@@ -139,10 +139,7 @@ fn show(app: &AppHandle, activation: Option<String>) -> Result<(), String> {
   }
   window.window().set_minimized(false);
   window.show().map_err(|error| error.to_string())?;
-  #[cfg(target_os = "linux")]
-  super::activation::raise(window.window(), activation);
-  #[cfg(not(target_os = "linux"))]
-  let _ = activation;
+  placement::come_forward(&window, activation);
   #[cfg(target_os = "macos")]
   crate::app::platform::place_window_buttons(window.as_weak());
   window.invoke_focus_grid();
@@ -183,6 +180,20 @@ fn create(app: &AppHandle) -> Result<RecentCapturesWindow, String> {
   Ok(window)
 }
 
+/// Copy, Pin and Delete tooltips name their keys after the action, as the drawing toolbar does:
+/// "Copy (Ctrl+C)". macOS writes them as its menus do; Slint reads ⌘ as Ctrl there.
+fn key_tips(labels: &crate::i18n::TrayLabels) -> [String; 3] {
+  let (copy, delete) = if cfg!(target_os = "macos") {
+    ("⌘C", "⌦")
+  } else {
+    (labels.recent_copy_key, labels.recent_delete_key)
+  };
+  [
+    format!("{} ({copy})", labels.recent_copy),
+    format!("{} (P)", labels.pin),
+    format!("{} ({delete})", labels.recent_delete),
+  ]
+}
 fn set_labels(app: &AppHandle, window: &RecentCapturesWindow) {
   let language = crate::i18n::get_lang(app);
   let labels = crate::i18n::tray(&language);
@@ -196,6 +207,10 @@ fn set_labels(app: &AppHandle, window: &RecentCapturesWindow) {
   window.set_show_label(labels.recent_show.into());
   window.set_pin_label(labels.pin.into());
   window.set_delete_label(labels.recent_delete.into());
+  let [copy_tip, pin_tip, delete_tip] = key_tips(labels);
+  window.set_copy_tip(copy_tip.into());
+  window.set_pin_tip(pin_tip.into());
+  window.set_delete_tip(delete_tip.into());
   window.set_folder_label(labels.recent_folder.into());
   window.set_peek_hint(labels.recent_peek_hint.into());
   window.set_back_label(labels.recent_back.into());
@@ -883,6 +898,17 @@ mod tests {
       tile_width: 163.0,
       tile_height: 132.0,
     }
+  }
+
+  #[cfg(not(target_os = "macos"))]
+  #[test]
+  fn tooltips_name_each_action_key() {
+    assert_eq!(
+      key_tips(crate::i18n::tray("en")),
+      ["Copy (Ctrl+C)", "Pin to Screen (P)", "Delete (Del)"]
+    );
+    assert_eq!(key_tips(crate::i18n::tray("de"))[0], "Kopieren (Strg+C)");
+    assert_eq!(key_tips(crate::i18n::tray("fr"))[2], "Supprimer (Suppr)");
   }
 
   #[test]

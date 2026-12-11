@@ -405,6 +405,25 @@ pub(super) fn shutdown(runtime: &tokio::runtime::Runtime) {
   }
 }
 
+/// Brings a window that was just shown to the front with the keyboard, also when it was already open
+/// behind others. `activation` is the XDG activation token of the click that asked, which only
+/// Wayland needs.
+pub(super) fn come_forward<T: slint::ComponentHandle + 'static>(
+  window: &T,
+  activation: Option<String>,
+) {
+  #[cfg(target_os = "linux")]
+  super::activation::raise(window.window(), activation);
+  #[cfg(not(target_os = "linux"))]
+  let _ = activation;
+  #[cfg(windows)]
+  window
+    .window()
+    .with_winit_window(|native| native.focus_window());
+  #[cfg(target_os = "macos")]
+  crate::app::platform::bring_forward(window.as_weak());
+}
+
 #[cfg(test)]
 mod tests {
   use super::*;

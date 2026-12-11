@@ -47,7 +47,7 @@ pub fn setup_tray_icon(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>
   });
   super::tray_menu::schedule_prewarm(app);
   let menu_app = app.downgrade();
-  MenuEvent::set_event_handler(Some(move |event: MenuEvent| {
+  MenuEvent::set_event_handler(Some(std::sync::Arc::new(move |event: MenuEvent| {
     if let Some(app) = menu_app.upgrade() {
       let id = event.id.as_ref();
       // The click's activation token is only readable here, on the tray's own thread.
@@ -59,7 +59,7 @@ pub fn setup_tray_icon(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>
       let activation = None;
       dispatch_activated(app, id, activation);
     }
-  }));
+  })));
   let click_app = app.downgrade();
   TrayIconEvent::set_event_handler(Some(move |event| {
     let TrayIconEvent::Click {

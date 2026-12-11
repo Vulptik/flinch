@@ -655,6 +655,9 @@ fn search_reveals() {
   ));
   window.show().expect("offscreen component");
   let interaction = window.global::<Interaction>();
+  // As the app does: the search lists each platform's own rows and names.
+  interaction.set_macos(cfg!(target_os = "macos"));
+  interaction.set_linux(cfg!(target_os = "linux"));
   interaction.set_editable(true);
   interaction.set_hotkeys_editable(true);
   let mut snapshot = defaults();

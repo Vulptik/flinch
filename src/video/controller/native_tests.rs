@@ -379,6 +379,43 @@ fn only_an_engine_capture_unavailability_marks_the_start_failure_as_unavailable(
 }
 
 #[test]
+fn a_declined_screen_share_is_a_cancelled_start_read_once() {
+  let declined = EngineError::new(
+    ErrorKind::Cancelled,
+    super::SCREEN_SHARE_STAGE,
+    "Screen sharing was not allowed",
+  );
+  // A dialog that failed or went unanswered, and a cancellation elsewhere, are still failures.
+  let failed = EngineError::new(
+    ErrorKind::Capability,
+    super::SCREEN_SHARE_STAGE,
+    "no portal",
+  );
+  let unanswered = EngineError::new(ErrorKind::Timeout, super::SCREEN_SHARE_STAGE, "no answer");
+  let elsewhere = EngineError::new(ErrorKind::Cancelled, "encoder", "Owner disconnected");
+  let fixture = fixture();
+  let mut recorder = VideoRecorder::new(VideoConfig::default());
+  for (cause, expected) in [
+    (declined, true),
+    (failed, false),
+    (unanswered, false),
+    (elsewhere, false),
+  ] {
+    *fixture.script.prepare_error.lock().expect("slot") = Some(cause);
+    start(
+      &mut recorder,
+      &fixture,
+      CaptureConfig::fullscreen(640, 360, 30),
+    )
+    .expect_err("prepare refused");
+    assert_eq!(recorder.status(), RecordingStatus::Idle);
+    assert!(recorder.runtime.temp_output_path.is_none());
+    assert_eq!(recorder.take_declined(), expected);
+    assert!(!recorder.take_declined());
+  }
+}
+
+#[test]
 fn unsupported_plans_are_refused_before_any_worker_launches() {
   let fixture = fixture();
   let mut recorder = VideoRecorder::new(VideoConfig::default());

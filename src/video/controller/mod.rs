@@ -61,6 +61,9 @@ pub enum FinalizationStage {
   Saving,
 }
 
+/// The engine error stage of the desktop's screen sharing dialog. Cancelled there, the user said no.
+pub(crate) const SCREEN_SHARE_STAGE: &str = "screen portal";
+
 /// Why the last start failed, when the failure notification can say more than "see the logs".
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum StartFailure {
@@ -72,6 +75,9 @@ pub enum StartFailure {
   MicrophoneBlocked,
   /// The chosen microphone (or any, for the default) is not connected.
   MicrophoneMissing,
+  /// The user declined the desktop's screen sharing dialog: a cancelled start, with no
+  /// notification.
+  Declined,
 }
 impl StartFailure {
   pub fn of(error: &flinch_video_engine::EngineError) -> Self {
@@ -82,6 +88,10 @@ impl StartFailure {
       Self::MicrophoneBlocked
     } else if error.stage == MICROPHONE_MISSING_STAGE {
       Self::MicrophoneMissing
+    } else if error.kind == flinch_video_engine::ErrorKind::Cancelled
+      && error.stage == SCREEN_SHARE_STAGE
+    {
+      Self::Declined
     } else {
       Self::Other
     }
@@ -89,7 +99,7 @@ impl StartFailure {
   /// The notification body that explains it.
   pub fn body(self) -> &'static str {
     match self {
-      Self::Other => "notification_error_recording",
+      Self::Other | Self::Declined => "notification_error_recording",
       Self::CaptureUnavailable => "notification_error_capture_unavailable",
       Self::MicrophoneBlocked => "notification_error_microphone_blocked",
       Self::MicrophoneMissing => "notification_error_microphone_missing",
@@ -132,6 +142,15 @@ impl VideoRecorder {
   }
   pub fn start_failure(&self) -> StartFailure {
     self.start_failure
+  }
+  /// Whether the user declined the last start. Read once, so a later start that fails before it
+  /// reaches the engine is not taken for a declined one.
+  pub fn take_declined(&mut self) -> bool {
+    let declined = self.start_failure == StartFailure::Declined;
+    if declined {
+      self.start_failure = StartFailure::Other;
+    }
+    declined
   }
   pub fn finalization_progress(&self) -> Arc<AtomicU8> {
     self.finalization_stage.clone()

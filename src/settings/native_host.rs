@@ -285,21 +285,9 @@ fn show_on_owner_with<
   }
   window.window().set_minimized(false);
   window.show().map_err(|error| error.to_string())?;
-  #[cfg(target_os = "linux")]
-  super::activation::raise(window.window(), activation);
-  #[cfg(not(target_os = "linux"))]
-  {
-    use flinch_settings::slint::winit_030::WinitWindowAccessor;
-    let _ = activation;
-    window
-      .window()
-      .with_winit_window(|window| window.focus_window());
-  }
+  super::placement::come_forward(&window, activation);
   #[cfg(target_os = "macos")]
-  {
-    crate::app::platform::place_window_buttons(window.as_weak());
-    crate::app::platform::bring_forward(window.as_weak());
-  }
+  crate::app::platform::place_window_buttons(window.as_weak());
   Ok(())
 }
 
@@ -1559,6 +1547,7 @@ async fn perform_action(app: AppHandle, action: &str) -> Result<Option<Config>, 
     "screencast-forget" => {
       if !is_probe() {
         crate::video::screencast::forget_token()?;
+        tracing::info!("Saved screen share forgotten; the desktop asks again next time");
       }
     },
     "open-screenshots" | "open-videos" => {

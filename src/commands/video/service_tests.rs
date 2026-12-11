@@ -148,6 +148,42 @@ async fn synthetic_recording_commands_pause_resume_and_publish_only_a_valid_fina
 }
 
 #[tokio::test]
+async fn a_declined_screen_share_cancels_the_start_and_leaves_nothing_behind() {
+  use crate::video::{capture::CaptureConfig, config::VideoConfig};
+  let app = app();
+  let folder = tempfile::tempdir().unwrap();
+  let output = folder.path().join("declined.mp4");
+  *app.state::<VideoRecorderState>().inner().0.lock().unwrap() =
+    crate::video::controller::ScriptedSession::declining();
+  assert!(!stop::take_start_declined(&app));
+  let prepared = startup::PreparedVideoStart {
+    output_path: output.clone(),
+    temp_output_path: start::recording_temp_path(&output),
+    capture_config: CaptureConfig::area(0, 0, 64, 64, 30),
+    video_config: VideoConfig::default(),
+    gif_options: None,
+    active_kind: crate::state::ActiveRecordingKind::Video,
+  };
+  let temp = prepared.temp_output_path.clone();
+  startup::launch_video_recorder(
+    &app,
+    prepared,
+    crate::recording_visibility::RecordingPresentationMode::Silent,
+  )
+  .await
+  .unwrap_err();
+  assert!(stop::take_start_declined(&app));
+  assert!(!stop::take_start_declined(&app));
+  assert!(!output.exists());
+  assert!(!temp.parent().unwrap().exists());
+  assert!(crate::commands::current_recording_session(&app).is_none());
+  assert!(matches!(
+    status::get_recording_status(app.clone()).unwrap().status,
+    RecordingLifecycleStatus::Idle
+  ));
+}
+
+#[tokio::test]
 async fn rejected_start_requests_and_idle_stop_never_initialize_capture_or_publish_files() {
   let app = app();
   for (w, h, fps) in [

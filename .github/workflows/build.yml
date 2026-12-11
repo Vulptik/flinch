@@ -226,6 +226,32 @@ jobs:
       - name: Rust unit tests
         run: cargo xtask test:linux
 
+  macos:
+    # The release disk images build on the same runner.
+    runs-on: macos-15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Setup Rust
+        # Installs the exact Rust and components named in rust-toolchain.toml.
+        run: rustup toolchain install
+
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: . -> target
+          shared-key: macos
+          # Failing runs still save the build, so the next run does not compile from scratch.
+          cache-on-failure: true
+
+      - name: Format and Clippy
+        run: cargo xtask check:macos
+
+      # Tests that need a desktop session or the Screen Recording permission are ignored here.
+      - name: Rust unit tests
+        run: cargo xtask test:macos
+
   coverage:
     runs-on: windows-latest
     steps:

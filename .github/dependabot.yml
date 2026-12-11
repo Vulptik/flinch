@@ -26,3 +26,17 @@ updates:
       # by hand together with windows.
       - dependency-name: "windows-core"
       - dependency-name: "windows-numerics"
+      # These match the versions Slint and its winit backend build, so one copy ships; their major
+      # versions move by hand together with Slint.
+      - dependency-name: "parley"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "skia-safe"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "objc2*"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "wayland-*"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "wgpu"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "glutin"
+        update-types: ["version-update:semver-major"]

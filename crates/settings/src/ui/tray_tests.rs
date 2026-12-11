@@ -532,6 +532,9 @@ pub(super) fn recent_captures_window() {
   window.set_show_label("Show in Folder".into());
   window.set_pin_label("Pin to Screen".into());
   window.set_delete_label("Delete".into());
+  window.set_copy_tip("Copy (Ctrl+C)".into());
+  window.set_pin_tip("Pin to Screen (P)".into());
+  window.set_delete_tip("Delete (Del)".into());
   window.set_peek_hint("← → Browse · Enter Open · Esc Back".into());
   window.set_back_label("Back".into());
   window.set_search_placeholder("Search captures".into());
@@ -686,7 +689,7 @@ pub(super) fn recent_captures_window() {
   assert!(!tips.get_shown(), "a passing pointer shows nothing");
   skip(600);
   assert!(tips.get_shown());
-  assert_eq!(tips.get_text(), "Copy");
+  assert_eq!(tips.get_text(), "Copy (Ctrl+C)");
   render(window.window(), width, height, "history-tip");
   hover(window.window(), copy + 28.0, button_y);
   slint::platform::update_timers_and_animations();
@@ -702,10 +705,10 @@ pub(super) fn recent_captures_window() {
   let end = width - 8.0 - 12.0 - 17.0;
   for (x, name) in [
     (left + 13.0, "Back"),
-    (end - 126.0, "Copy"),
+    (end - 126.0, "Copy (Ctrl+C)"),
     (end - 84.0, "Show in Folder"),
-    (end - 42.0, "Pin to Screen"),
-    (end, "Delete"),
+    (end - 42.0, "Pin to Screen (P)"),
+    (end, "Delete (Del)"),
   ] {
     hover(window.window(), x, bar);
     skip(600);

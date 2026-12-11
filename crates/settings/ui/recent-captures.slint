@@ -55,6 +55,10 @@ export component RecentCapturesWindow inherits Window {
     in property <string> show-label;
     in property <string> pin-label;
     in property <string> delete-label;
+    // The action names with their keys, for tooltips: "Copy (Ctrl+C)".
+    in property <string> copy-tip;
+    in property <string> pin-tip;
+    in property <string> delete-tip;
     in property <string> folder-label;
     // Where captures are saved: one folder by its own name, or screenshots and videos apart.
     in property <[RecentFolder]> folders;
@@ -345,7 +349,7 @@ export component RecentCapturesWindow inherits Window {
                                                             mouse-cursor: pointer;
                                                             clicked => { root.selected = index; keys.focus(); root.act(index, action); }
                                                         }
-                                                        TipSource { text: action-button.accessible-label; hovered: button-hit.has-hover; pressed: button-hit.pressed; }
+                                                        TipSource { text: slot == 0 ? root.pin-tip : slot == 1 ? root.copy-tip : slot == 2 ? root.show-label : root.delete-tip; hovered: button-hit.has-hover; pressed: button-hit.pressed; }
                                                         Icon {
                                                             x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
                                                             width: 15px; height: 15px;
@@ -411,10 +415,10 @@ export component RecentCapturesWindow inherits Window {
                                 }
                                 // Open by name; the rest as the tiles' icons.
                                 SmallButton { label: root.open-label; activated => { keys.focus(); root.act(root.selected, "open"); } }
-                                SmallButton { show-icon: true; icon: @image-url("assets/copy.svg"); tip: root.copy-label; activated => { keys.focus(); root.act(root.selected, "copy"); } }
+                                SmallButton { show-icon: true; icon: @image-url("assets/copy.svg"); tip: root.copy-tip; accessible-label: root.copy-label; activated => { keys.focus(); root.act(root.selected, "copy"); } }
                                 SmallButton { show-icon: true; icon: @image-url("assets/folder-open.svg"); tip: root.show-label; activated => { keys.focus(); root.act(root.selected, "show"); } }
-                                if peek-layer.tile.kind == "image": SmallButton { show-icon: true; icon: @image-url("assets/pin.svg"); tip: root.pin-label; activated => { keys.focus(); root.act(root.selected, "pin"); } }
-                                SmallButton { show-icon: true; danger: true; icon: @image-url("assets/trash.svg"); tip: root.delete-label; activated => { keys.focus(); root.act(root.selected, "delete"); } }
+                                if peek-layer.tile.kind == "image": SmallButton { show-icon: true; icon: @image-url("assets/pin.svg"); tip: root.pin-tip; accessible-label: root.pin-label; activated => { keys.focus(); root.act(root.selected, "pin"); } }
+                                SmallButton { show-icon: true; danger: true; icon: @image-url("assets/trash.svg"); tip: root.delete-tip; accessible-label: root.delete-label; activated => { keys.focus(); root.act(root.selected, "delete"); } }
                             }
                             // The large picture; until it arrives, the tile's own preview stands in.
                             large := Image {
