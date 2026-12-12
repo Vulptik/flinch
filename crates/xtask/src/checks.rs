@@ -349,8 +349,36 @@ pub fn installer() -> Result<()> {
   Ok(())
 }
 
+/// The Flatpak builds offline from a pinned skia-binaries download, so it must name the
+/// skia-bindings release in Cargo.lock; a skia-safe bump that misses it fails only in CI.
+fn flatpak_skia(lock: &str, manifest: &str) -> Result<()> {
+  let locked = re(r#"(?m)^name = "skia-bindings"\r?\nversion = "([^"]+)""#)?
+    .captures(lock)
+    .context("Cargo.lock has no skia-bindings")?[1]
+    .to_owned();
+  let pinned: Vec<_> = re(r"skia-binaries/releases/download/([^/\s]+)/")?
+    .captures_iter(manifest)
+    .map(|found| found[1].to_owned())
+    .collect();
+  ensure!(
+    !pinned.is_empty(),
+    "The Flatpak manifest pins no skia-binaries download"
+  );
+  for version in pinned {
+    ensure!(
+      version == locked,
+      "The Flatpak manifest downloads skia-binaries {version}, but Cargo.lock has skia-bindings {locked}: update its url and sha256 (the file name is in the failing build log)"
+    );
+  }
+  Ok(())
+}
+
 fn packaging() -> Result<()> {
   let version = version()?;
+  flatpak_skia(
+    &read("Cargo.lock")?,
+    &read("packaging/flatpak/dev.vulptik.Flinch.yml")?,
+  )?;
   for file in ["crates/settings/Cargo.toml", "crates/installer/Cargo.toml"] {
     require(&read(file)?, &[&format!("version = \"{version}\"")], file)?;
   }
@@ -757,6 +785,26 @@ pub fn contracts() -> Result<()> {
     "Config, localization, native host, packaging, artifacts, workflow and installer contracts passed"
   );
   Ok(())
+}
+
+#[cfg(test)]
+mod flatpak_skia_tests {
+  use super::flatpak_skia;
+
+  #[test]
+  fn flatpak_skia_binaries_follow_cargo_lock() {
+    let lock = "[[package]]\nname = \"skia-bindings\"\nversion = \"0.157.0\"\n";
+    let url = |version: &str| {
+      format!(
+        "url: https://github.com/rust-skia/skia-binaries/releases/download/{version}/skia-binaries-key.tar.gz"
+      )
+    };
+    assert!(flatpak_skia(lock, &url("0.157.0")).is_ok());
+    assert!(flatpak_skia(&lock.replace('\n', "\r\n"), &url("0.157.0")).is_ok());
+    assert!(flatpak_skia(lock, &url("0.153.3")).is_err());
+    assert!(flatpak_skia(lock, "no download").is_err());
+    assert!(flatpak_skia("", &url("0.157.0")).is_err());
+  }
 }
 
 #[cfg(test)]
