@@ -76,10 +76,10 @@ modules:
       - type: dir
         path: ../../target/flatpak-vendor
         dest: cargo-vendor
-      # skia-bindings 0.153.3 with Slint's features; update with skia-safe.
+      # skia-bindings 0.157.0 with Slint's features; update with skia-safe.
       - type: file
-        url: https://github.com/rust-skia/skia-binaries/releases/download/0.153.3/skia-binaries-b7f043e0b1e2a850e702-x86_64-unknown-linux-gnu-ganesh-gl-jpegd-jpege-pdf-vulkan.tar.gz
-        sha256: 9ebe4c448cc9f789bad241cbd11739cdf759e27db5719c23a7635e096d5807b3
+        url: https://github.com/rust-skia/skia-binaries/releases/download/0.157.0/skia-binaries-30669978c3f39a73e8a7-x86_64-unknown-linux-gnu-ganesh-gl-jpegd-jpege-pdf-vulkan.tar.gz
+        sha256: 6e3dbc01dd725d31598513f24a3eb4cdd161eaf7530d355839f4447f01f94fbc
         dest: skia
       - type: inline
         dest: .cargo

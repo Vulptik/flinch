@@ -321,6 +321,10 @@ impl DiagnosticLines {
 #[allow(clippy::expect_used)]
 mod tests {
   use super::*;
+  /// A cold Windows PowerShell on a fresh CI runner can take tens of seconds to start; waits
+  /// return on the first event, so only a failure pays this bound. Fixtures outlive it.
+  #[cfg(windows)]
+  const FIXTURE_START: Duration = Duration::from_secs(120);
   #[cfg(windows)]
   fn powershell() -> std::path::PathBuf {
     std::path::PathBuf::from(std::env::var_os("SystemRoot").expect("Windows root"))
@@ -352,16 +356,15 @@ mod tests {
   #[cfg(windows)]
   #[test]
   fn excessive_worker_stderr_never_blocks_controls_and_its_losses_are_counted() {
-    let script = "[Console]::Error.Write(('x' * 1048576)); [Console]::Out.WriteLine('{\"version\":1,\"session\":\"\",\"event\":{\"event\":\"hello\"}}'); Start-Sleep -Seconds 20";
+    let script = "[Console]::Error.Write(('x' * 1048576)); [Console]::Out.WriteLine('{\"version\":1,\"session\":\"\",\"event\":{\"event\":\"hello\"}}'); Start-Sleep -Seconds 180";
     let mut worker = WorkerProcess::spawn_arguments(
       &powershell(),
       &["-NoProfile", "-NonInteractive", "-Command", script],
     )
     .expect("owned noisy fixture");
-    // A blocked stderr pipe never delivers hello, so the bound only covers a slow PowerShell
-    // start under coverage on a shared runner; the child stays alive for 20 s.
+    // A blocked stderr pipe never delivers hello, so any finite bound tells the two apart.
     let hello = worker
-      .receive(Duration::from_secs(15))
+      .receive(FIXTURE_START)
       .expect("bounded event")
       .expect("hello after stderr pressure");
     assert!(matches!(hello.event, crate::protocol::Event::Hello));
@@ -373,14 +376,14 @@ mod tests {
   #[cfg(windows)]
   #[test]
   fn owned_job_and_protocol_have_bounded_failure_and_cleanup() {
-    let script = "[Console]::Out.WriteLine('{\"version\":1,\"session\":\"\",\"event\":{\"event\":\"hello\"}}'); Start-Sleep -Seconds 20";
+    let script = "[Console]::Out.WriteLine('{\"version\":1,\"session\":\"\",\"event\":{\"event\":\"hello\"}}'); Start-Sleep -Seconds 180";
     let mut worker = WorkerProcess::spawn_arguments(
       &powershell(),
       &["-NoProfile", "-NonInteractive", "-Command", script],
     )
     .expect("owned fixture child");
     let hello = worker
-      .receive(Duration::from_secs(5))
+      .receive(FIXTURE_START)
       .expect("bounded fixture event")
       .expect("hello");
     assert!(matches!(hello.event, crate::protocol::Event::Hello));
@@ -397,8 +400,8 @@ mod tests {
       ],
     )
     .expect("invalid fixture");
-    assert!(invalid.receive(Duration::from_secs(5)).is_err());
-    invalid.wait(Duration::from_secs(2)).expect("fixture exit");
+    assert!(invalid.receive(FIXTURE_START).is_err());
+    invalid.wait(FIXTURE_START).expect("fixture exit");
     assert!(
       WorkerProcess::spawn(std::path::Path::new("Z:/missing-flinch-video-worker.exe")).is_err()
     );
