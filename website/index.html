@@ -57,7 +57,7 @@
         "license": "https://www.gnu.org/licenses/gpl-3.0.html",
         "url": "https://vulptik.github.io/flinch/",
         "codeRepository": "https://github.com/Vulptik/flinch",
-        "downloadUrl": "https://apps.microsoft.com/detail/9MVHXWLW9N69",
+        "downloadUrl": ["https://apps.microsoft.com/detail/9MVHXWLW9N69", "https://github.com/Vulptik/flinch/releases"],
         "author": { "@type": "Organization", "name": "Vulptik", "url": "https://vulptik.dev" }
       }
     </script>
@@ -83,7 +83,7 @@
               and Linux.
             </p>
             <div class="mt-8 flex flex-wrap items-center gap-x-5 gap-y-3">
-              <div class="inline-flex flex-wrap items-start justify-center gap-4">
+              <div class="inline-flex flex-wrap items-start justify-center gap-4" data-platform="windows">
                 <div class="inline-flex flex-col items-center gap-2">
                   <a
                     href="https://github.com/Vulptik/flinch/releases"
@@ -126,8 +126,58 @@
                   >
                 </div>
               </div>
+              <div class="inline-flex flex-wrap items-start justify-center gap-4" data-platform="mac" hidden>
+                <div class="inline-flex flex-col items-center gap-2">
+                  <a href="https://github.com/Vulptik/flinch/releases" data-asset="mac-arm64" class="inline-flex h-[55px] w-[200px] items-center gap-3 rounded-md border border-zinc-600 bg-[#1f1f22] px-4 text-left transition-colors hover:border-zinc-400">
+                    <img src="brand-logo.svg" alt="" width="30" height="30" />
+                    <span class="leading-tight">
+                      <span class="block text-[11px] text-zinc-300">Download for</span>
+                      <span class="block text-lg font-semibold text-white">Apple Silicon</span>
+                    </span>
+                  </a>
+                  <span class="text-xs text-zinc-400" data-asset-size="mac-arm64" hidden></span>
+                </div>
+                <div class="inline-flex flex-col items-center gap-2">
+                  <a href="https://github.com/Vulptik/flinch/releases" data-asset="mac-x86_64" class="inline-flex h-[55px] w-[200px] items-center gap-3 rounded-md border border-zinc-600 bg-[#1f1f22] px-4 text-left transition-colors hover:border-zinc-400">
+                    <img src="brand-logo.svg" alt="" width="30" height="30" />
+                    <span class="leading-tight">
+                      <span class="block text-[11px] text-zinc-300">Download for</span>
+                      <span class="block text-lg font-semibold text-white">Intel Mac</span>
+                    </span>
+                  </a>
+                  <span class="text-xs text-zinc-400" data-asset-size="mac-x86_64" hidden></span>
+                </div>
+              </div>
+              <div class="inline-flex flex-wrap items-start justify-center gap-4" data-platform="linux" hidden>
+                <div class="inline-flex flex-col items-center gap-2">
+                  <a href="https://github.com/Vulptik/flinch/releases" data-asset="linux-deb" class="inline-flex h-[55px] w-[200px] items-center gap-3 rounded-md border border-zinc-600 bg-[#1f1f22] px-4 text-left transition-colors hover:border-zinc-400">
+                    <img src="brand-logo.svg" alt="" width="30" height="30" />
+                    <span class="leading-tight">
+                      <span class="block text-[11px] text-zinc-300">Download the</span>
+                      <span class="block text-lg font-semibold text-white">.deb Package</span>
+                    </span>
+                  </a>
+                  <span class="text-xs text-zinc-400" data-asset-size="linux-deb" hidden></span>
+                </div>
+                <div class="inline-flex flex-col items-center gap-2">
+                  <a href="https://github.com/Vulptik/flinch/releases" data-asset="linux-rpm" class="inline-flex h-[55px] w-[200px] items-center gap-3 rounded-md border border-zinc-600 bg-[#1f1f22] px-4 text-left transition-colors hover:border-zinc-400">
+                    <img src="brand-logo.svg" alt="" width="30" height="30" />
+                    <span class="leading-tight">
+                      <span class="block text-[11px] text-zinc-300">Download the</span>
+                      <span class="block text-lg font-semibold text-white">.rpm Package</span>
+                    </span>
+                  </a>
+                  <span class="text-xs text-zinc-400" data-asset-size="linux-rpm" hidden></span>
+                </div>
+              </div>
               <span class="text-xs text-zinc-500" data-version>v1.2.1</span>
             </div>
+            <p class="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-zinc-400 mt-4" data-platform-switch>
+              <span>Also for</span>
+              <a href="https://github.com/Vulptik/flinch/releases" data-show="windows" hidden class="text-link text-zinc-300">Windows</a>
+              <a href="https://github.com/Vulptik/flinch/releases" data-show="mac" class="text-link text-zinc-300">macOS</a>
+              <a href="https://github.com/Vulptik/flinch/releases" data-show="linux" class="text-link text-zinc-300">Linux</a>
+            </p>
           </div>
           <!-- The installer's strike-in (crates/installer/src/motion.rs); site.js animates it. -->
           <svg
@@ -235,7 +285,7 @@
               away.
             </h2>
             <p class="mt-5 max-w-xl text-lg leading-relaxed text-zinc-400">
-              Flinch waits in the system tray until you need it. These are the defaults.
+              Flinch waits in the tray, or the menu bar on a Mac, until you need it. These are the defaults.
             </p>
           </div>
           <div class="reveal mt-12" style="--reveal-delay: 0.1s">
@@ -287,7 +337,7 @@
                   <span class="deck-body">
                     <span class="overflow-hidden">
                       <span class="block pt-2 text-sm leading-relaxed text-zinc-400"
-                        >Hold Alt as you let go, then add arrows, boxes, text and numbered markers
+                        >Hold <span data-alt-key>Alt</span> as you let go, then add arrows, boxes, text and numbered markers
                         before saving.</span
                       >
                     </span>
@@ -513,7 +563,7 @@
               </li>
               <li class="border-t border-zinc-800 pt-4">
                 <h3 class="font-semibold">HDR support</h3>
-                <p class="mt-1.5 text-sm leading-relaxed text-zinc-400">Works on HDR screens too.</p>
+                <p class="mt-1.5 text-sm leading-relaxed text-zinc-400">Works on HDR screens in Windows too.</p>
               </li>
               <li class="border-t border-zinc-800 pt-4">
                 <h3 class="font-semibold">Privacy first</h3>
@@ -540,7 +590,7 @@
               >.
             </h2>
             <p class="mt-5 max-w-md text-lg leading-relaxed text-zinc-400">
-              One small settings window. Press Ctrl+F to find anything.
+              One small settings window. Press <span data-find-key>Ctrl+F</span> to find anything.
             </p>
           </div>
           <div class="reveal" style="--reveal-delay: 0.1s">
@@ -595,7 +645,7 @@
             <span class="block">Ready to capture your</span>
             <span class="ready-word" aria-hidden="true">clip.</span>
           </h2>
-          <div class="inline-flex flex-wrap items-start justify-center gap-4">
+          <div class="inline-flex flex-wrap items-start justify-center gap-4" data-platform="windows">
             <div class="inline-flex flex-col items-center gap-2">
               <a
                 href="https://github.com/Vulptik/flinch/releases"
@@ -639,11 +689,56 @@
               >
             </div>
           </div>
+          <div class="inline-flex flex-wrap items-start justify-center gap-4" data-platform="mac" hidden>
+            <div class="inline-flex flex-col items-center gap-2">
+              <a href="https://github.com/Vulptik/flinch/releases" data-asset="mac-arm64" class="inline-flex h-[55px] w-[200px] items-center gap-3 rounded-md border border-zinc-600 bg-[#1f1f22] px-4 text-left transition-colors hover:border-zinc-400">
+                <img src="brand-logo.svg" alt="" width="30" height="30" loading="lazy" />
+                <span class="leading-tight">
+                  <span class="block text-[11px] text-zinc-300">Download for</span>
+                  <span class="block text-lg font-semibold text-white">Apple Silicon</span>
+                </span>
+              </a>
+              <span class="text-xs text-zinc-400" data-asset-size="mac-arm64" hidden></span>
+            </div>
+            <div class="inline-flex flex-col items-center gap-2">
+              <a href="https://github.com/Vulptik/flinch/releases" data-asset="mac-x86_64" class="inline-flex h-[55px] w-[200px] items-center gap-3 rounded-md border border-zinc-600 bg-[#1f1f22] px-4 text-left transition-colors hover:border-zinc-400">
+                <img src="brand-logo.svg" alt="" width="30" height="30" loading="lazy" />
+                <span class="leading-tight">
+                  <span class="block text-[11px] text-zinc-300">Download for</span>
+                  <span class="block text-lg font-semibold text-white">Intel Mac</span>
+                </span>
+              </a>
+              <span class="text-xs text-zinc-400" data-asset-size="mac-x86_64" hidden></span>
+            </div>
+          </div>
+          <div class="inline-flex flex-wrap items-start justify-center gap-4" data-platform="linux" hidden>
+            <div class="inline-flex flex-col items-center gap-2">
+              <a href="https://github.com/Vulptik/flinch/releases" data-asset="linux-deb" class="inline-flex h-[55px] w-[200px] items-center gap-3 rounded-md border border-zinc-600 bg-[#1f1f22] px-4 text-left transition-colors hover:border-zinc-400">
+                <img src="brand-logo.svg" alt="" width="30" height="30" loading="lazy" />
+                <span class="leading-tight">
+                  <span class="block text-[11px] text-zinc-300">Download the</span>
+                  <span class="block text-lg font-semibold text-white">.deb Package</span>
+                </span>
+              </a>
+              <span class="text-xs text-zinc-400" data-asset-size="linux-deb" hidden></span>
+            </div>
+            <div class="inline-flex flex-col items-center gap-2">
+              <a href="https://github.com/Vulptik/flinch/releases" data-asset="linux-rpm" class="inline-flex h-[55px] w-[200px] items-center gap-3 rounded-md border border-zinc-600 bg-[#1f1f22] px-4 text-left transition-colors hover:border-zinc-400">
+                <img src="brand-logo.svg" alt="" width="30" height="30" loading="lazy" />
+                <span class="leading-tight">
+                  <span class="block text-[11px] text-zinc-300">Download the</span>
+                  <span class="block text-lg font-semibold text-white">.rpm Package</span>
+                </span>
+              </a>
+              <span class="text-xs text-zinc-400" data-asset-size="linux-rpm" hidden></span>
+            </div>
+          </div>
           <!-- Resolves to the Store listing while it's the only winget match for "flinch". If
                another package ever matches, switch to
                "winget install --id 9MVHXWLW9N69 --source msstore", which can't be ambiguous. -->
           <p
             class="flex flex-wrap items-center justify-center gap-x-3 gap-y-1 text-xs text-zinc-400"
+            data-platform="windows"
           >
             <span>Or with winget</span>
             <code
@@ -660,35 +755,57 @@
             </button>
           </p>
           <div class="max-w-xl space-y-2 text-xs leading-relaxed text-zinc-400">
-            <p>
-              <span class="block">The Microsoft Store version is signed and updates automatically.</span>
-              <span class="block"
-                >Windows may warn about the direct installer because it isn’t code-signed.</span
+            <div class="space-y-2" data-platform="windows">
+              <p>
+                <span class="block">The Microsoft Store version is signed and updates automatically.</span>
+                <span class="block"
+                  >Windows may warn about the direct installer because it isn’t code-signed.</span
+                >
+              </p>
+              <p
+                class="flex flex-wrap items-center justify-center gap-x-3 gap-y-1"
+                data-installer-hash
+                hidden
               >
+                <span>SHA-256</span>
+                <code class="font-mono text-zinc-300" data-installer-hash-short></code>
+                <button
+                  type="button"
+                  data-copy=""
+                  aria-label="Copy SHA-256 checksum"
+                  class="text-link cursor-pointer text-zinc-300"
+                >
+                  <span aria-live="polite">Copy</span>
+                </button>
+              </p>
+            </div>
+            <p data-platform="mac" hidden>
+              <span class="block">For macOS 15 or later, on Apple silicon or Intel.</span>
               <span class="block"
-                >For macOS and Linux, get the .dmg, .deb, .rpm or Flatpak from
-                <a href="https://github.com/Vulptik/flinch/releases" class="text-link text-zinc-300"
-                  >GitHub Releases</a
+                >The first time, macOS asks before opening it: choose Open Anyway in System Settings
+                → Privacy &amp; Security.</span
+              >
+            </p>
+            <p data-platform="linux" hidden>
+              <span class="block">For 64-bit Linux on a Wayland desktop such as GNOME or KDE Plasma.</span>
+              <span class="block"
+                >Also as a
+                <a href="https://github.com/Vulptik/flinch/releases" data-asset="linux-flatpak" class="text-link text-zinc-300"
+                  >Flatpak</a
+                >
+                or a
+                <a href="https://github.com/Vulptik/flinch/releases" data-asset="linux-tarball" class="text-link text-zinc-300"
+                  >.tar.gz</a
                 >.</span
               >
             </p>
-            <p
-              class="flex flex-wrap items-center justify-center gap-x-3 gap-y-1"
-              data-installer-hash
-              hidden
-            >
-              <span>SHA-256</span>
-              <code class="font-mono text-zinc-300" data-installer-hash-short></code>
-              <button
-                type="button"
-                data-copy=""
-                aria-label="Copy SHA-256 checksum"
-                class="text-link cursor-pointer text-zinc-300"
-              >
-                <span aria-live="polite">Copy</span>
-              </button>
-            </p>
           </div>
+          <p class="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-zinc-400 justify-center" data-platform-switch>
+            <span>Also for</span>
+            <a href="https://github.com/Vulptik/flinch/releases" data-show="windows" hidden class="text-link text-zinc-300">Windows</a>
+            <a href="https://github.com/Vulptik/flinch/releases" data-show="mac" class="text-link text-zinc-300">macOS</a>
+            <a href="https://github.com/Vulptik/flinch/releases" data-show="linux" class="text-link text-zinc-300">Linux</a>
+          </p>
         </div>
       </section>
     </main>

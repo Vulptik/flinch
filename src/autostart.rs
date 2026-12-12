@@ -89,20 +89,29 @@ fn set_unpacked_startup(enable: bool, blocked: &str) -> anyhow::Result<()> {
   const NAME: &str = "flinch";
   let user = RegKey::predef(HKEY_CURRENT_USER);
   if enable {
-    match user.open_subkey_with_flags(APPROVED, KEY_READ) {
+    // Settings > Apps > Startup lists only entries that are in Run, so its switch can undo a
+    // block only while Flinch's entry is there. Without one, the approval value is a leftover
+    // that nothing would show the user: it goes, and the entry below is enabled.
+    let registered = match user.open_subkey_with_flags(RUN, KEY_READ) {
       Ok(key) => match key.get_raw_value(NAME) {
-        Ok(value) => {
-          anyhow::ensure!(
-            value.bytes.len() >= 4,
-            "Windows startup approval data is incomplete"
-          );
-          let status = u32::from_le_bytes([
-            value.bytes[0],
-            value.bytes[1],
-            value.bytes[2],
-            value.bytes[3],
-          ]);
-          anyhow::ensure!(matches!(status, 2 | 6), "{blocked}");
+        Ok(_) => true,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+        Err(error) => return Err(error.into()),
+      },
+      Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+      Err(error) => return Err(error.into()),
+    };
+    match user.open_subkey_with_flags(APPROVED, KEY_READ | KEY_SET_VALUE) {
+      Ok(key) => match key.get_raw_value(NAME) {
+        Ok(value) => match approval(&value.bytes, registered) {
+          Approval::Allowed => {},
+          Approval::Blocked => anyhow::bail!("{blocked}"),
+          Approval::Incomplete => anyhow::bail!("Windows startup approval data is incomplete"),
+          Approval::Leftover => match key.delete_value(NAME) {
+            Ok(()) => tracing::info!("Cleared a leftover Windows startup block"),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {},
+            Err(error) => return Err(error.into()),
+          },
         },
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {},
         Err(error) => return Err(error.into()),
@@ -310,6 +319,35 @@ mod linux_tests {
   }
 }
 
+/// What Windows' startup approval value means for an enable request.
+#[cfg(all(windows, not(feature = "msix")))]
+#[derive(Debug, PartialEq, Eq)]
+enum Approval {
+  Allowed,
+  /// Disabled in Task Manager or Settings while the entry is listed there; only the user undoes it.
+  Blocked,
+  /// Disabled, or unreadable, with no entry left for Windows to list.
+  Leftover,
+  /// Too short to read while the entry is listed.
+  Incomplete,
+}
+
+/// `bytes` is the approval value: a little-endian status (2 or 6 enabled, other values disabled)
+/// and the time it changed. `registered` is whether Flinch's Run entry exists.
+#[cfg(all(windows, not(feature = "msix")))]
+fn approval(bytes: &[u8], registered: bool) -> Approval {
+  let status = match bytes.first_chunk::<4>() {
+    Some(status) => u32::from_le_bytes(*status),
+    None if registered => return Approval::Incomplete,
+    None => return Approval::Leftover,
+  };
+  match (matches!(status, 2 | 6), registered) {
+    (true, _) => Approval::Allowed,
+    (false, true) => Approval::Blocked,
+    (false, false) => Approval::Leftover,
+  }
+}
+
 #[cfg(all(windows, not(feature = "msix")))]
 fn startup_command(executable: &std::path::Path) -> anyhow::Result<String> {
   let path = executable
@@ -339,6 +377,18 @@ mod unpacked_tests {
     ] {
       assert!(startup_command(std::path::Path::new(path)).is_err());
     }
+  }
+
+  #[test]
+  fn only_a_listed_entry_keeps_a_startup_block() {
+    let enabled = [2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    let disabled = [3, 0, 0, 0, 0x39, 0x31, 0x31, 0xa6, 0xdb, 0x6d, 0xdd, 0x01];
+    assert_eq!(approval(&enabled, true), Approval::Allowed);
+    assert_eq!(approval(&[6, 0, 0, 0], false), Approval::Allowed);
+    assert_eq!(approval(&disabled, true), Approval::Blocked);
+    assert_eq!(approval(&disabled, false), Approval::Leftover);
+    assert_eq!(approval(&[3, 0], true), Approval::Incomplete);
+    assert_eq!(approval(&[], false), Approval::Leftover);
   }
 }
 

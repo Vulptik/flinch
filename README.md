@@ -52,14 +52,19 @@ Linux (x64) on a Wayland desktop. From [GitHub Releases](https://github.com/Vulp
 ## Features
 
 - **Screenshots** of an area, the full screen or the active window, saved as PNG, JPG or WebP or
-  copied to the clipboard
-- **Capture and Edit** with pen, arrows, shapes, blur, text and numbered markers; drawings stay
-  editable, with undo and redo
-- **Video and GIF recording** with pause and resume and optional system audio
+  copied to the clipboard; **Capture Last Region** shoots the same area again in one press
+- **Capture and Edit** with pen, highlighter, arrows, shapes, blur, text and numbered markers;
+  **Redact All Text** blurs every line of text at once, and drawings stay editable, with undo
+  and redo
+- **Pin to Screen** keeps a screenshot in view above your other windows
+- **Video and GIF recording** with pause and resume, system sound and your microphone;
+  **Show Clicks** marks where you click (Windows and macOS)
 - **Scan Text** reads the text in a selected area, offline
 - **Color Picker** copies a pixel's color as HEX
 - **Magnifier** for pixel-accurate selections
-- **Tray menu** with your last five captures
+- **History** of your last 100 captures to search, preview, copy, pin or delete, with the latest
+  five in the tray menu
+- **Capture Delay** of 3, 5 or 10 seconds before every capture
 - Global shortcuts, filename and subfolder templates, launch at startup
 
 ## Shortcuts

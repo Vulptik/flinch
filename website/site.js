@@ -5,6 +5,43 @@
   const reducedMotion = () => motionQuery.matches;
   const onMotionChange = (listener) => motionQuery.addEventListener("change", listener);
 
+  /**
+   * The desktop system the visitor browses from, or null for phones, tablets, Chromebooks and
+   * anything unknown, which keep the Windows defaults the page is written with.
+   */
+  function visitorPlatform(userAgent = navigator.userAgent, touchPoints = navigator.maxTouchPoints) {
+    if (/Windows NT/i.test(userAgent)) return "windows";
+    if (/Android|CrOS|iPhone|iPad|iPod/i.test(userAgent)) return null;
+    // iPadOS asks for desktop pages as a Mac; only a Mac has no touch screen.
+    if (/Macintosh/i.test(userAgent)) return touchPoints > 1 ? null : "mac";
+    if (/Linux|X11/i.test(userAgent)) return "linux";
+    return null;
+  }
+  const platform = visitorPlatform();
+
+  /** Shows one system's download buttons and notes, and offers the other two. */
+  function showDownloads(choice) {
+    for (const block of document.querySelectorAll("[data-platform]")) {
+      block.hidden = block.dataset.platform !== choice;
+    }
+    for (const link of document.querySelectorAll("[data-show]")) {
+      link.hidden = link.dataset.show === choice;
+    }
+  }
+  if (platform) showDownloads(platform);
+  document.addEventListener("click", (event) => {
+    const link = event.target instanceof Element && event.target.closest("[data-show]");
+    if (!link) return;
+    event.preventDefault();
+    showDownloads(link.dataset.show);
+  });
+
+  // The page names Windows keys; a Mac gets its own.
+  if (platform === "mac") {
+    for (const label of document.querySelectorAll("[data-find-key]")) label.textContent = "⌘F";
+    for (const label of document.querySelectorAll("[data-alt-key]")) label.textContent = "Option";
+  }
+
   /** Calls `update(true)` while the element intersects the viewport and the tab is visible. */
   function watchOnScreen(element, update) {
     let visible = false;
@@ -255,6 +292,36 @@
     const CYCLE_MS = 4200;
     const rows = [...deck.querySelectorAll("[data-row]")];
     const scene = deck.querySelector("[data-scene]");
+    // Each system's default shortcuts (src/config/defaults.rs); the page is written with Windows'.
+    const DECK_KEYS = {
+      mac: {
+        area: ["⇧", "⌘", "2"],
+        annotate: ["Hold", "⌥"],
+        full: ["⇧", "⌘", "1"],
+        window: ["⇧", "⌘", "7"],
+      },
+      linux: {
+        area: ["Ctrl", "PrtSc"],
+        annotate: ["Hold", "Alt"],
+        full: ["Ctrl", "Shift", "PrtSc"],
+        window: ["Ctrl", "Alt", "PrtSc"],
+      },
+    };
+    const layout = DECK_KEYS[platform];
+    if (layout) {
+      for (const row of rows) {
+        const holder = row.querySelector(".deck-key").parentElement;
+        holder.replaceChildren(
+          ...layout[row.dataset.row].map((label, index) => {
+            const key = document.createElement("kbd");
+            key.className = label === "Hold" ? "deck-key deck-word" : "deck-key";
+            key.style.animationDelay = `${120 + index * 140}ms`;
+            key.textContent = label;
+            return key;
+          }),
+        );
+      }
+    }
     const keys = [...deck.querySelectorAll(".deck-key")];
     const ROW_ON = ["border-zinc-700", "bg-[#18181b]"];
     const ROW_OFF = ["border-transparent", "hover:border-zinc-800", "hover:bg-[#151517]"];
@@ -305,23 +372,40 @@
         else delete key.dataset.pressed;
       }
     };
-    const keyName = (event) =>
-      event.key === "Control" ? "Ctrl" : event.key === "PrintScreen" ? "PrtSc" : event.key;
+    // Modifier keys by the label their keycap shows.
+    const MODIFIERS =
+      platform === "mac"
+        ? { Shift: "⇧", Meta: "⌘", Alt: "⌥" }
+        : { Control: "Ctrl", Alt: "Alt", Shift: "Shift" };
+    // A Mac shortcut ends on a digit; with Shift held `key` is a symbol, so the code names it.
+    const MAC_DIGITS = { Digit2: 0, Digit1: 2, Digit7: 3 };
+    // Which row PrtSc picks: Windows tells them apart by one modifier, Linux keeps Ctrl on all.
+    const printRow = (event) => {
+      if (platform === "linux") {
+        if (!event.ctrlKey) return null;
+        return event.shiftKey ? 2 : event.altKey ? 3 : 0;
+      }
+      return event.ctrlKey ? 0 : event.altKey ? 3 : event.shiftKey ? 2 : null;
+    };
     window.addEventListener("keydown", (event) => {
       if (!onScreen) return;
-      const key = keyName(event);
-      if (key !== "Ctrl" && key !== "Alt" && key !== "Shift") return;
+      // macOS sends no keyup for a key pressed while ⌘ is down, so a Mac shortcut acts here.
+      if (platform === "mac" && event.metaKey && event.shiftKey && event.code in MAC_DIGITS) {
+        select(MAC_DIGITS[event.code]);
+        return;
+      }
+      const key = MODIFIERS[event.key];
+      if (!key) return;
       pressed.add(key);
       paintPressed();
     });
     window.addEventListener("keyup", (event) => {
-      const key = keyName(event);
-      if (key === "PrtSc") {
-        if (!onScreen || (!event.ctrlKey && !event.altKey && !event.shiftKey)) return;
-        select(event.ctrlKey ? 0 : event.altKey ? 3 : 2);
+      if (event.key === "PrintScreen" && platform !== "mac") {
+        const row = printRow(event);
+        if (onScreen && row !== null) select(row);
         return;
       }
-      if (pressed.delete(key)) paintPressed();
+      if (pressed.delete(MODIFIERS[event.key])) paintPressed();
     });
     window.addEventListener("blur", () => {
       pressed.clear();
@@ -468,11 +552,23 @@
     for (const link of document.querySelectorAll("[data-store-browser]")) link.hidden = false;
   }
 
-  // The Installer button always opens GitHub Releases. Once the latest release carries an
-  // installer, its size, checksum and version are added; until then the button stands alone.
-  if (document.querySelector("[data-installer-size]")) void describeLatestInstaller();
+  // Every download button opens GitHub Releases until the latest release is known. Then the
+  // Windows installer gains its size, checksum and version, and the macOS and Linux buttons
+  // link straight to their file, with its size.
+  if (document.querySelector("[data-installer-size]")) void describeLatestRelease();
 
-  async function describeLatestInstaller() {
+  // The files a release carries, by the name the release workflow gives them.
+  const ASSETS = {
+    "mac-arm64": /^Flinch-\d+\.\d+\.\d+-arm64\.dmg$/,
+    "mac-x86_64": /^Flinch-\d+\.\d+\.\d+-x86_64\.dmg$/,
+    "linux-deb": /^flinch_\d+\.\d+\.\d+_amd64\.deb$/,
+    "linux-rpm": /^flinch-\d+\.\d+\.\d+-\d+\.x86_64\.rpm$/,
+    "linux-flatpak": /^flinch-\d+\.\d+\.\d+\.flatpak$/,
+    "linux-tarball": /^flinch-\d+\.\d+\.\d+-x86_64\.tar\.gz$/,
+  };
+  const megabytes = (bytes) => `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+
+  async function describeLatestRelease() {
     let release;
     try {
       const response = await fetch("https://api.github.com/repos/Vulptik/flinch/releases/latest", {
@@ -483,38 +579,51 @@
       if (!response.ok) throw new Error(`GitHub answered HTTP ${response.status}`);
       release = await response.json();
     } catch (error) {
-      console.warn("Couldn't look up the latest Flinch installer:", error);
+      console.warn("Couldn't look up the latest Flinch release:", error);
       return;
     }
     const prefix = "https://github.com/Vulptik/flinch/releases/download/";
-    const installer = (Array.isArray(release.assets) ? release.assets : []).find(
+    const assets = (Array.isArray(release.assets) ? release.assets : []).filter(
       (asset) =>
-        /^Flinch_\d+\.\d+\.\d+_x64-setup\.exe$/.test(asset.name) &&
         asset.state === "uploaded" &&
         typeof asset.browser_download_url === "string" &&
         asset.browser_download_url.startsWith(prefix),
     );
-    if (!installer) {
-      console.warn(`Release ${release.tag_name} has no installer asset.`);
-      return;
-    }
-    const digest = typeof installer.digest === "string" ? installer.digest : "";
-    const sha256 = /^sha256:[0-9a-f]{64}$/.test(digest) ? digest.slice("sha256:".length) : null;
-    const size = `${(installer.size / 1024 / 1024).toFixed(1)} MB`;
+    const find = (pattern) => assets.find((asset) => pattern.test(asset.name));
 
-    for (const label of document.querySelectorAll("[data-installer-size]")) {
-      label.textContent = size;
-      label.hidden = false;
+    const installer = find(/^Flinch_\d+\.\d+\.\d+_x64-setup\.exe$/);
+    if (installer) {
+      const digest = typeof installer.digest === "string" ? installer.digest : "";
+      const sha256 = /^sha256:[0-9a-f]{64}$/.test(digest) ? digest.slice("sha256:".length) : null;
+      for (const label of document.querySelectorAll("[data-installer-size]")) {
+        label.textContent = megabytes(installer.size);
+        label.hidden = false;
+      }
+      if (sha256) {
+        for (const row of document.querySelectorAll("[data-installer-hash]")) {
+          const code = row.querySelector("[data-installer-hash-short]");
+          code.textContent = `${sha256.slice(0, 12)}…${sha256.slice(-12)}`;
+          code.title = sha256;
+          row.querySelector("[data-copy]").dataset.copy = sha256;
+          row.hidden = false;
+        }
+      }
+    } else {
+      console.warn(`Release ${release.tag_name} has no installer asset.`);
     }
-    if (sha256) {
-      for (const row of document.querySelectorAll("[data-installer-hash]")) {
-        const code = row.querySelector("[data-installer-hash-short]");
-        code.textContent = `${sha256.slice(0, 12)}…${sha256.slice(-12)}`;
-        code.title = sha256;
-        row.querySelector("[data-copy]").dataset.copy = sha256;
-        row.hidden = false;
+
+    for (const [key, pattern] of Object.entries(ASSETS)) {
+      const asset = find(pattern);
+      if (!asset) continue;
+      for (const link of document.querySelectorAll(`[data-asset="${key}"]`)) {
+        link.href = asset.browser_download_url;
+      }
+      for (const label of document.querySelectorAll(`[data-asset-size="${key}"]`)) {
+        label.textContent = megabytes(asset.size);
+        label.hidden = false;
       }
     }
+
     if (/^v\d+\.\d+\.\d+$/.test(release.tag_name)) {
       for (const label of document.querySelectorAll("[data-version]")) {
         label.textContent = release.tag_name;
