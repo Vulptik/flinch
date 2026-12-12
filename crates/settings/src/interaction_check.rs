@@ -38,7 +38,7 @@ pub const FIELDS: &[&str] = &[
   "magnifier",
   "copy-text-direct",
   "capture-delay-index",
-  "large-png-as-jpg",
+  "large-png-index",
   "filename",
   "keep-together",
   "subfolder",
@@ -304,6 +304,12 @@ pub fn run(window: &SettingsWindow) -> Result<usize, String> {
         ScreenshotFormat("jpg".into()),
         ScreenshotFormat("webp".into()),
       ],
+    ),
+    (
+      "large-png-index",
+      3,
+      178.5,
+      vec![LargePngAsJpg(false), LargePngAsJpg(true)],
     ),
     (
       "screenshot-quality-index",
@@ -780,12 +786,6 @@ pub fn run(window: &SettingsWindow) -> Result<usize, String> {
         RecordMicrophone(!snapshot.record_microphone),
       ),
       (
-        "large-png-as-jpg",
-        3,
-        173.0,
-        LargePngAsJpg(!snapshot.screenshot_large_png_as_jpg),
-      ),
-      (
         "gif-cursor",
         3,
         438.0,
@@ -837,7 +837,6 @@ pub fn run(window: &SettingsWindow) -> Result<usize, String> {
         RecordMicrophone(value) => RecordMicrophone(!value),
         SelectionMagnifier(value) => SelectionMagnifier(!value),
         CopyTextDirect(value) => CopyTextDirect(!value),
-        LargePngAsJpg(value) => LargePngAsJpg(!value),
         _ => return Err("Unexpected toggle fixture".into()),
       };
       // The mouse click focused the real Switch. Space must save its reverse edit.

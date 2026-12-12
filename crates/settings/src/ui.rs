@@ -150,7 +150,7 @@ fn read_edit(window: &SettingsWindow, field: &str) -> Result<PreferenceEdit, Str
     "capture-delay-index" => {
       CaptureDelay(selection(&[0, 3, 5, 10], state.get_capture_delay_index())?)
     },
-    "large-png-as-jpg" => LargePngAsJpg(state.get_large_png_as_jpg()),
+    "large-png-index" => LargePngAsJpg(selection(&[false, true], state.get_large_png_index())?),
     "keep-together" => SaveLocation(
       if state.get_keep_together() {
         "single_folder"
@@ -306,7 +306,10 @@ pub fn apply_snapshot(
   state.set_magnifier(snapshot.selection_magnifier);
   state.set_copy_text_direct(snapshot.copy_text_direct);
   state.set_capture_delay_index(index(&[0, 3, 5, 10], &snapshot.capture_delay)?);
-  state.set_large_png_as_jpg(snapshot.screenshot_large_png_as_jpg);
+  state.set_large_png_index(index(
+    &[false, true],
+    &snapshot.screenshot_large_png_as_jpg,
+  )?);
   state.set_audio(snapshot.record_audio);
   state.set_updates(snapshot.check_for_updates);
   state.set_hardware(snapshot.video_hardware_encoding);

@@ -152,7 +152,8 @@ export global SettingsState {
     in-out property <bool> magnifier;
     in-out property <bool> copy-text-direct;
     in-out property <int> capture-delay-index;
-    in-out property <bool> large-png-as-jpg;
+    // Large PNGs: 0 keeps them PNG, 1 saves them as JPG.
+    in-out property <int> large-png-index;
     in-out property <bool> audio;
     in-out property <bool> hardware;
     in-out property <bool> confirming-reset;
@@ -220,7 +221,7 @@ export global SettingsState {
     in-out property <[string]> field-errors: ["", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", ""];
     // Settings that only show when they apply. A failed save keeps its row, and its message, in view.
     out property <bool> large-png-shown: format-index == 0 || field-errors[35] != "";
-    out property <bool> quality-shown: format-index != 0 || large-png-as-jpg || field-errors[7] != "";
+    out property <bool> quality-shown: format-index != 0 || large-png-index == 1 || field-errors[7] != "";
     out property <bool> subfolder-shown: keep-together || subfolder-error != "" || field-errors[17] != "";
     // One entry per sidebar page: a problem you are not looking at still leads you to it.
     out property <[bool]> page-has-error: [
@@ -432,10 +433,11 @@ export component Pages inherits VerticalLayout {
         SectionHeader { label: Copy.screenshots_image_upper; search-label: Copy.screenshots_image; }
         Card {
             SelectRow { error: SettingsState.field-errors[6]; label: Copy.screenshots_format; options: ["PNG", "JPG", "WebP"]; control-width: 120px; current-index <=> SettingsState.format-index; edited => { SettingsState.edit-request("format-index"); } }
-            // The format decides what else applies.
+            // The format decides what else applies. Every row is a list, and Quality comes last, so a row
+            // that appears never moves the one just changed.
             if SettingsState.large-png-shown: VerticalLayout { spacing: 0px;
                 Divider {}
-                ToggleRow { error: SettingsState.field-errors[35]; label: Copy.screenshots_large_png_as_jpg; checked <=> SettingsState.large-png-as-jpg; edited => { SettingsState.edit-request("large-png-as-jpg"); } }
+                SelectRow { error: SettingsState.field-errors[35]; label: Copy.screenshots_large_png_as_jpg; options: ["PNG", "JPG"]; control-width: 120px; current-index <=> SettingsState.large-png-index; edited => { SettingsState.edit-request("large-png-index"); } }
             }
             if SettingsState.quality-shown: VerticalLayout { spacing: 0px;
                 Divider {}

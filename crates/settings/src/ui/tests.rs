@@ -325,7 +325,7 @@ fn snapshot_and_edits() {
       ("capture-delay-index", CaptureDelay(snapshot.capture_delay)),
       ("magnifier", SelectionMagnifier(true)),
       ("copy-text-direct", CopyTextDirect(true)),
-      ("large-png-as-jpg", LargePngAsJpg(true)),
+      ("large-png-index", LargePngAsJpg(true)),
       (
         "keep-together",
         SaveLocation(snapshot.save_location_mode.clone()),
@@ -543,13 +543,7 @@ fn screenshot_toggles() {
       (
         3,
         "screenshots",
-        173.0,
-        LargePngAsJpg(!snapshot.screenshot_large_png_as_jpg),
-      ),
-      (
-        3,
-        "screenshots",
-        383.0,
+        444.0,
         GifShowCursor(!snapshot.gif_show_cursor),
       ),
       (
@@ -575,31 +569,56 @@ fn screenshot_toggles() {
       );
       edits.borrow_mut().clear();
     }
-    // The second row follows the format: the large-PNG switch, or the quality of a JPG or WebP.
+    // Every row under the format is a list. A PNG shows Save Large Screenshots As; once that is JPG,
+    // Quality appears below it, so the list just changed never moves.
     let state = window.global::<SettingsState>();
-    window.set_page(3);
-    for (format, large, name) in [(0, false, "png"), (0, true, "png-large"), (1, false, "jpg")] {
-      state.set_format_index(format);
-      state.set_large_png_as_jpg(large);
-      render_errors(&window, &format!("{locale}-screenshots-{name}"));
-      crate::interaction_check::click_content(window.window(), 594.0, 173.0);
-      let edited = edits.borrow_mut().pop();
-      if format == 0 {
-        assert_eq!(edited, Some(Ok(LargePngAsJpg(!large))), "{locale} {name}");
-      } else {
-        // The quality list opened instead; its first option is Low.
-        let key = crate::interaction_check::key;
-        key(window.window(), slint::platform::Key::UpArrow.into());
-        key(window.window(), slint::platform::Key::UpArrow.into());
-        key(window.window(), "\n".into());
-        assert_eq!(edited, None, "{locale} {name}");
-        assert_eq!(
-          edits.borrow_mut().pop(),
-          Some(Ok(ScreenshotQuality(50))),
-          "{locale} {name}"
-        );
+    let key = crate::interaction_check::key;
+    let pick = |y: f32, keys: &[slint::platform::Key]| {
+      crate::interaction_check::click_content(window.window(), 540.0, y);
+      for step in keys {
+        key(window.window(), (*step).into());
       }
-    }
+      key(window.window(), "\n".into());
+      edits.borrow_mut().pop()
+    };
+    use slint::platform::Key::{DownArrow, UpArrow};
+    window.set_page(3);
+    state.set_format_index(0);
+    state.set_large_png_index(0);
+    render_errors(&window, &format!("{locale}-screenshots-png"));
+    assert!(
+      !state.get_quality_shown(),
+      "{locale}: a plain PNG has no quality"
+    );
+    assert_eq!(
+      pick(178.5, &[DownArrow]),
+      Some(Ok(LargePngAsJpg(true))),
+      "{locale} png"
+    );
+    render_errors(&window, &format!("{locale}-screenshots-png-large"));
+    assert!(
+      state.get_quality_shown(),
+      "{locale}: large PNGs saved as JPG have a quality"
+    );
+    assert_eq!(
+      pick(178.5, &[UpArrow]),
+      Some(Ok(LargePngAsJpg(false))),
+      "{locale} png-large"
+    );
+    state.set_large_png_index(1);
+    assert_eq!(
+      pick(233.5, &[UpArrow, UpArrow]),
+      Some(Ok(ScreenshotQuality(50))),
+      "{locale} png-large quality"
+    );
+    state.set_format_index(1);
+    render_errors(&window, &format!("{locale}-screenshots-jpg"));
+    assert_eq!(
+      pick(178.5, &[UpArrow, UpArrow]),
+      Some(Ok(ScreenshotQuality(50))),
+      "{locale} jpg"
+    );
+    edits.borrow_mut().clear();
   }
   let state = window.global::<SettingsState>();
   let mut errors = vec![SharedString::default(); crate::edit::SLOT_COUNT];
@@ -666,7 +685,7 @@ fn search_reveals() {
   let state = window.global::<SettingsState>();
   state.set_notifications(true);
   state.set_microphone(true);
-  state.set_large_png_as_jpg(true);
+  state.set_large_png_index(1);
   state.set_format_index(0);
   for motion in [false, true] {
     interaction.set_motion_enabled(motion);
@@ -733,7 +752,7 @@ fn search_reveals() {
     render_errors(&window, &format!("en-search-hidden-{target}"));
     skip(2500);
   };
-  state.set_large_png_as_jpg(false);
+  state.set_large_png_index(0);
   hidden("quality", "screenshot-quality", "screenshots_format");
   state.set_format_index(1);
   hidden("quality", "screenshot-quality", "screenshots_quality");
