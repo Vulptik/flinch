@@ -1757,9 +1757,10 @@ fn periodic_worker_maintenance_keeps_useful_partial_and_original_display_failure
           started = true;
           submit(&commands, 2, Command::Start);
         },
-        Event::Stats(stats) => {
+        // Stats repeat on an interval; a slow runner can send the first before any frame
+        // is encoded, so the display is lost only once there is media worth keeping.
+        Event::Stats(stats) if stats.frames_encoded > 0 => {
           assert!(stats.resource_metrics_available);
-          assert!(stats.frames_encoded > 0);
           observed_stats = true;
           owned_display.lost.store(true, Ordering::Release);
         },
