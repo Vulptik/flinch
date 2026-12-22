@@ -44,10 +44,12 @@ for Screen Recording permission the first time it captures.
 
 ### Linux
 
-Linux (x64) on a Wayland desktop. From [GitHub Releases](https://github.com/Vulptik/flinch/releases):
+Linux (x64) on a Wayland desktop such as GNOME or KDE Plasma, or an X11 desktop such as Xfce or
+MATE. From [GitHub Releases](https://github.com/Vulptik/flinch/releases):
 
 - **.deb** or **.rpm** for your distribution. Settings shows a link when a new version is out.
-- **Flatpak** bundle, or a **.tar.gz** to unpack anywhere.
+- **Flatpak** bundle, or a **.tar.gz** to unpack anywhere. The Flatpak captures through the
+  desktop's portals, which many X11 desktops lack; choose another package there.
 
 ## Features
 
