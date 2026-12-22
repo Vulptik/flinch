@@ -44,7 +44,7 @@ x11rb = { version = "0.13.2", features = ["xfixes"] }
 libc = "0.2.191"
 # AAC-LC for recordings with audio (Apache-2.0, pure Rust, no dependencies). Pinned: the
 # encoder's output is what every recording carries.
-rusty_aac = "=2.3.0"
+rusty_aac = "=2.3.1"
 # Pure-Rust H.264 decoder (BSD-2) for GIF from a finished recording. Pinned: a decoder reads
 # untrusted bytes, so updates go through the golden test. No default features: its default
 # `global-alloc` installs a global allocator, which the app already chooses.
