@@ -251,7 +251,12 @@ pub(super) fn record(recorder: &mut VideoRecorder, segments: &[Duration], pause:
     while Instant::now() < deadline {
       std::thread::sleep(Duration::from_millis(250).min(*segment));
       let stats = recorder.stats();
-      assert_eq!(stats.status, RecordingStatus::Recording, "{stats:?}");
+      assert_eq!(
+        stats.status,
+        RecordingStatus::Recording,
+        "{stats:?}, engine error: {:?}",
+        recorder.runtime.last_error
+      );
     }
     if index + 1 < segments.len() {
       recorder.pause_recording().expect("pause");
