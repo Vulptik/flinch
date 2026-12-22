@@ -16,7 +16,7 @@ use flinch_video_engine::protocol::{Request, Response};
 use flinch_video_engine::types::{CaptureKind, RecordingOutcome, SessionSnapshot, SessionSpec};
 use flinch_video_engine::windows::host::{HostSession, Transport};
 use flinch_video_engine::windows::supervisor::WorkerProcess;
-use flinch_video_engine::windows::verify::{Verification, verify};
+use flinch_video_engine::windows::verify::{MAX_OFFSET_MS, MAX_VARIATION_MS, Verification, verify};
 use flinch_video_engine::{EngineError, Result as EngineResult};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -71,6 +71,8 @@ thread_local! {
   /// What the last Stop on this test thread reported; the recorder calls Stop on its caller.
   static LAST_SUMMARY: std::cell::Cell<Option<native::SessionSummary>> =
     const { std::cell::Cell::new(None) };
+  /// The slots that Stop reported losing, in all.
+  static LAST_LOST: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
 }
 
 /// The real worker with only its source replaced: the engine's synthetic screen and audio.
@@ -94,6 +96,7 @@ impl Host for Synthetic {
   fn stop(&self) -> Result<RecordingOutcome, EngineError> {
     let outcome = self.0.stop()?;
     LAST_SUMMARY.set(Some(native::SessionSummary::of(&outcome.snapshot)));
+    LAST_LOST.set(Some(outcome.snapshot.slots_dropped));
     Ok(outcome)
   }
   fn snapshot(&self) -> SessionSnapshot {
@@ -258,6 +261,107 @@ pub(super) fn record(recorder: &mut VideoRecorder, segments: &[Duration], pause:
   }
 }
 
+/// The A/V markers of a synthetic recording, matched up.
+#[derive(Debug, PartialEq)]
+struct Markers {
+  /// Audio minus video, one per pair.
+  offsets_ms: Vec<f64>,
+  /// Sounds whose picture is a frame the recording lost.
+  lost: usize,
+}
+
+/// Matches the synthetic markers: the picture pulses for the single frame `fps / 2` of every
+/// second, and the tone starts with it. A sound may lack its picture only when that very frame is
+/// among the `missing` source frames; a picture never lacks its sound. The pairs keep the
+/// verifier's limits.
+fn match_markers(
+  video: &[(u32, f64)],
+  audio: &[f64],
+  missing: &[(u32, u32)],
+  fps: u32,
+) -> Result<Markers, String> {
+  let all = || format!("video {video:.1?}, audio {audio:.1?}, missing frames {missing:?}");
+  let mut pictures = video.iter().peekable();
+  let mut markers = Markers {
+    offsets_ms: Vec::new(),
+    lost: 0,
+  };
+  for &sound in audio {
+    // Tones start half a second into each second of media.
+    let second = ((sound - 500.0) / 1000.0).round().max(0.0) as u32;
+    let pulse = second * fps + fps / 2;
+    if let Some((_, picture)) = pictures.next_if(|(index, _)| *index == pulse) {
+      markers.offsets_ms.push(sound - picture);
+    } else if missing
+      .iter()
+      .any(|&(first, last)| (first..=last).contains(&pulse))
+    {
+      markers.lost += 1;
+    } else {
+      return Err(format!(
+        "The sound at {sound:.1} ms has no picture, and its frame {pulse} was not lost: {}",
+        all()
+      ));
+    }
+  }
+  if let Some((index, at)) = pictures.next() {
+    return Err(format!(
+      "The picture at {at:.1} ms (frame {index}) has no sound: {}",
+      all()
+    ));
+  }
+  let lowest = markers
+    .offsets_ms
+    .iter()
+    .copied()
+    .fold(f64::INFINITY, f64::min);
+  let highest = markers
+    .offsets_ms
+    .iter()
+    .copied()
+    .fold(f64::NEG_INFINITY, f64::max);
+  if markers.offsets_ms.len() < 2
+    || lowest.abs().max(highest.abs()) > MAX_OFFSET_MS
+    || highest - lowest > MAX_VARIATION_MS
+  {
+    return Err(format!(
+      "Offsets {:.3?} ms need two pairs within {MAX_OFFSET_MS} ms, varying by at most {MAX_VARIATION_MS} ms: {}",
+      markers.offsets_ms,
+      all()
+    ));
+  }
+  Ok(markers)
+}
+
+/// Regression: a busy CI machine lost the one frame that shows a marker, and the counts differing
+/// by one rejected every other pair.
+#[test]
+fn a_marker_is_excused_only_when_its_own_frame_was_lost() {
+  let video = [(30, 500.0), (90, 1500.0), (150, 2500.0), (210, 3500.0)];
+  let audio = [501.0, 1501.0, 2501.0, 3501.0];
+  let whole = match_markers(&video, &audio, &[], 60).expect("every marker");
+  assert_eq!((whole.offsets_ms.len(), whole.lost), (4, 0));
+
+  let without_second = [video[0], video[2], video[3]];
+  let lossy = match_markers(&without_second, &audio, &[(88, 93)], 60).expect("frame 90 was lost");
+  assert_eq!((lossy.offsets_ms.len(), lossy.lost), (3, 1));
+  // Other frames being lost excuses nothing, up to the frame beside the pulse.
+  for missing in [&[][..], &[(84, 89)], &[(91, 96)], &[(150, 150)]] {
+    assert!(match_markers(&without_second, &audio, missing, 60).is_err());
+  }
+}
+
+#[test]
+fn lost_frames_never_excuse_real_sync_faults() {
+  let video = [(30, 500.0), (150, 2500.0), (210, 3500.0)];
+  let lost = [(88, 93)];
+  // A missing sound, sound that is late throughout, and sound that drifts.
+  assert!(match_markers(&video, &[501.0, 1501.0, 2501.0], &lost, 60).is_err());
+  assert!(match_markers(&video, &[530.0, 1530.0, 2530.0, 3530.0], &lost, 60).is_err());
+  assert!(match_markers(&video, &[500.0, 1502.0, 2504.0, 3506.0], &lost, 60).is_err());
+  assert!(match_markers(&video, &[], &lost, 60).is_err());
+}
+
 /// The independent decode of a published recording of `seconds` of media at `fps`.
 fn decoded(path: &Path, fps: u32, seconds: f64, audio: bool, size: (u32, u32)) -> Verification {
   let report = verify(path, true).expect("independent decode");
@@ -275,13 +379,41 @@ fn decoded(path: &Path, fps: u32, seconds: f64, audio: bool, size: (u32, u32)) -
   );
   if audio {
     assert!(report.audio_frames > 0, "{report:?}");
+    // A real-time worker on a busy machine can lose frames, but it reports every one.
+    let lost = LAST_LOST.take().expect("Stop reported its losses");
+    let missing: u64 = report
+      .missing_source_frames
+      .iter()
+      .map(|&(first, last)| u64::from(last - first) + 1)
+      .sum();
+    assert!(
+      missing <= lost,
+      "frames {:?} are missing with {lost} reported lost",
+      report.missing_source_frames
+    );
+    let video: Vec<_> = report
+      .video_marker_source_index
+      .iter()
+      .copied()
+      .zip(report.video_marker_times_ms.iter().copied())
+      .collect();
+    let markers = match_markers(
+      &video,
+      &report.audio_marker_times_ms,
+      &report.missing_source_frames,
+      fps,
+    )
+    .unwrap_or_else(|error| panic!("{error}"));
+    eprintln!("Markers: {markers:.3?}, frames missing {missing}, reported lost {lost}");
     // Markers start after half a second of silence and recur every second of media.
     assert!(
-      report.marker_pairs as f64 >= seconds - 2.0,
-      "{} marker pairs in {seconds} s",
-      report.marker_pairs
+      (markers.offsets_ms.len() + markers.lost) as f64 >= seconds - 2.0,
+      "{markers:?} in {seconds} s"
     );
-    assert!(report.accepted_sync, "{:?}", report.sync_failure);
+    // With every marker there, the verifier's own strict verdict stands.
+    if markers.lost == 0 {
+      assert!(report.accepted_sync, "{:?}", report.sync_failure);
+    }
   } else {
     assert_eq!(report.audio_frames, 0);
   }

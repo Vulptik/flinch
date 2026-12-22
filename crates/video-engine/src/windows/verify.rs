@@ -29,6 +29,9 @@ pub struct Verification {
   pub numbered_frames_checked: u64,
   #[serde(default)]
   pub repeated_source_frames: u64,
+  /// Source frame numbers absent between recorded frames, as inclusive ranges.
+  #[serde(default)]
+  pub missing_source_frames: Vec<(u32, u32)>,
   #[serde(default)]
   pub longest_source_hold_ms: f64,
   #[serde(default)]
@@ -633,6 +636,7 @@ pub fn verify(path: &Path, markers: bool) -> Result<Verification> {
     audio_frames: 0,
     numbered_frames_checked: 0,
     repeated_source_frames: 0,
+    missing_source_frames: Vec::new(),
     longest_source_hold_ms: 0.0,
     maximum_video_timestamp_gap_ms: 0.0,
     marker_pairs: 0,
@@ -745,6 +749,7 @@ pub fn verify(path: &Path, markers: bool) -> Result<Verification> {
     error
   })?;
   report.repeated_source_frames = source_progress.repeated;
+  report.missing_source_frames = source_progress.missing;
   report.longest_source_hold_ms = source_progress.longest_hold as f64 / 10000.0;
   report.decoder_clock.video_reversals = video_clock.reversals;
   report.decoder_clock.video_maximum_offset_ms = video_clock.maximum_offset_ms();
@@ -897,6 +902,7 @@ struct SourceProgress {
   previous: Option<(u32, i64)>,
   run_start: i64,
   repeated: u64,
+  missing: Vec<(u32, u32)>,
   longest_hold: i64,
 }
 impl SourceProgress {
@@ -911,6 +917,9 @@ impl SourceProgress {
       if index == previous {
         self.repeated += 1;
       } else {
+        if index - previous > 1 {
+          self.missing.push((previous + 1, index - 1));
+        }
         self.run_start = pts;
       }
     } else {
@@ -1015,6 +1024,7 @@ mod tests {
       .expect("wall clock jumps across pause");
     assert_eq!(progress.repeated, 2);
     assert_eq!(progress.longest_hold, 500000);
+    assert_eq!(progress.missing, [(11, 99)]);
     assert!(progress.observe(99, 666667).is_err());
     assert!(progress.observe(101, 500000).is_err());
   }
@@ -1053,6 +1063,7 @@ mod tests {
       audio_frames: 0,
       numbered_frames_checked: 0,
       repeated_source_frames: 0,
+      missing_source_frames: Vec::new(),
       longest_source_hold_ms: 0.0,
       maximum_video_timestamp_gap_ms: 0.0,
       marker_pairs: 0,
