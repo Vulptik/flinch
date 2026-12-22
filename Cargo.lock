@@ -1691,6 +1691,7 @@ dependencies = [
  "windows-numerics",
  "winreg",
  "winresource",
+ "x11rb",
  "xkbcommon-dl",
  "zbus 6.6.0",
 ]
@@ -1764,6 +1765,7 @@ dependencies = [
  "tokio",
  "windows",
  "windows-core",
+ "x11rb",
 ]
 
 [[package]]

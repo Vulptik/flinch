@@ -38,6 +38,8 @@ pub(crate) mod tray_menu;
 pub(crate) mod tray_menu;
 #[cfg(windows)]
 mod tray_theme;
+#[cfg(target_os = "linux")]
+mod tray_xembed;
 
 // Re-export public API
 pub use tray::{apply_tray_labels, setup_tray_icon, update_tray_recording_state};

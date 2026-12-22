@@ -35,6 +35,9 @@ windows = { version = "0.62.2", features = [
 [target.'cfg(target_os = "linux")'.dependencies]
 # PipeWire screen capture; links the system libpipewire (LGPL, dynamic).
 pipewire = "0.10.1"
+# X11 screen capture where there is no Wayland compositor (`src/linux/x11.rs`): the root window
+# and the pointer image from XFixes, over the pure-Rust connection of the x11rb winit builds.
+x11rb = { version = "0.13.2", features = ["xfixes"] }
 
 # The software pipeline shared by Linux and macOS (`src/software`).
 [target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]

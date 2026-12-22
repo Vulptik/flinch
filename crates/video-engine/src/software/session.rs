@@ -56,7 +56,8 @@ pub(crate) trait Platform: Media<Gpu = Frames, Compositor = Absent> {
   }
   /// Opens the encoder for `width` x `height` and gives the encoder it selected.
   fn encoder(width: u32, height: u32, spec: &SessionSpec) -> Result<(Self::Encoder, EncoderKind)>;
-  fn backend() -> Backend;
+  /// What the session records with; `stream` is `None` for the synthetic source.
+  fn backend(stream: Option<&Self::Stream>) -> Backend;
 }
 
 pub(crate) fn prepare<P>(
@@ -155,7 +156,10 @@ where
     } else {
       None
     };
-    let backend = P::backend();
+    let backend = P::backend(match &capture {
+      Capture::Stream(stream) => Some(stream),
+      Capture::Synthetic(_) => None,
+    });
     artifact::write_json(
       &artifact.directory.join("source-formats.json"),
       &serde_json::json!({

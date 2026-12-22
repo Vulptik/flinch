@@ -56,7 +56,7 @@ pub(crate) fn private_bytes() -> Result<u64> {
 pub(crate) struct Software;
 impl Media for Software {
   type Gpu = Frames;
-  type Capture = Capture<super::pipewire::ScreenCast>;
+  type Capture = Capture<super::session::Stream>;
   type Compositor = Absent;
   type Clicks = Absent;
   type GpuTimers = NoGpuTimers;

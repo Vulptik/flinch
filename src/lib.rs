@@ -34,6 +34,8 @@ pub(crate) mod unsupported;
 pub mod video;
 #[cfg(target_os = "linux")]
 pub(crate) mod wayland_shm;
+#[cfg(target_os = "linux")]
+pub(crate) mod x11;
 
 // Re-export internal modules needed for testing
 pub(crate) mod app;

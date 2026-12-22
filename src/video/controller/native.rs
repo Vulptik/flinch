@@ -180,6 +180,30 @@ impl Launch for crate::video::screencast::ScreenStream {
   }
 }
 
+/// An X11 recording's worker, launched at Prepare for the monitor the recording is on: it reads
+/// that monitor's rectangle of the X screen itself (X11 has no portal), from the `DISPLAY` it
+/// inherits. Monitors are in X screen pixels on X11 (`monitors::linux`), so the spec's monitor
+/// identity is the rectangle.
+#[cfg(target_os = "linux")]
+struct X11Screen;
+#[cfg(target_os = "linux")]
+impl Launch for X11Screen {
+  fn launch(spec: &SessionSpec) -> std::result::Result<(HostSession, Self), EngineError> {
+    let executable =
+      std::env::current_exe().map_err(|e| EngineError::io("video worker executable", e))?;
+    tracing::info!(display = %spec.monitor, "Recording the X11 screen");
+    let host = HostSession::launch(
+      &executable,
+      &[
+        crate::video::native::WORKER_SWITCH,
+        flinch_video_engine::linux::X11_SCREEN_ARGUMENT,
+        &spec.monitor,
+      ],
+    )?;
+    Ok((host, X11Screen))
+  }
+}
+
 /// A macOS recording's worker, launched at Prepare for the display the recording is on: it
 /// captures that display itself, at its size in Flinch's desktop space.
 #[cfg(target_os = "macos")]
@@ -303,9 +327,13 @@ fn shares_whole_monitor(shared: Option<(i32, i32)>, monitor: Option<(u32, u32)>)
   (stream - screen).abs() * 100 <= screen
 }
 
-/// A Linux worker is launched per recording, once the portal has shared the screen.
+/// A Linux worker is launched per recording: in an X11 session for the recording's monitor, on
+/// Wayland (and inside Flatpak) once the portal has shared the screen.
 #[cfg(target_os = "linux")]
 pub(super) fn launch_worker() -> std::result::Result<Box<dyn Host>, EngineError> {
+  if crate::x11::session() && !crate::app::desktop_entry::sandboxed() {
+    return Ok(Box::new(PreparedHost::<X11Screen>::default()));
+  }
   Ok(Box::new(PreparedHost::<
     crate::video::screencast::ScreenStream,
   >::default()))

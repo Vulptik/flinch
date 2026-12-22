@@ -45,6 +45,8 @@ pub fn setup_tray_icon(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>
   TRAY.with(|slot| {
     *slot.borrow_mut() = Some(Tray { icon });
   });
+  #[cfg(target_os = "linux")]
+  super::tray_xembed::start(app);
   super::tray_menu::schedule_prewarm(app);
   let menu_app = app.downgrade();
   MenuEvent::set_event_handler(Some(std::sync::Arc::new(move |event: MenuEvent| {
@@ -75,9 +77,7 @@ pub fn setup_tray_icon(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>
       return;
     };
     match button {
-      MouseButton::Left if crate::state::current_recording_session(&app).is_none() => {
-        dispatch(app, "idle-screenshot");
-      },
+      MouseButton::Left => left_click(app),
       // The native fallback menu, once in use, opens by itself on right-click.
       MouseButton::Right if !super::tray_menu::uses_native_menu() => {
         super::tray_menu::request_open(&app, position.x.round() as i32, position.y.round() as i32);
@@ -87,6 +87,13 @@ pub fn setup_tray_icon(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>
   }));
   Ok(())
 }
+/// A left click on the tray icon: a screenshot, unless a recording is under way.
+pub(super) fn left_click(app: AppHandle) {
+  if crate::state::current_recording_session(&app).is_none() {
+    dispatch(app, "idle-screenshot");
+  }
+}
+
 /// The custom menu could not be created: from now on the tray uses the native menu, shown right
 /// away when a click is waiting for it.
 pub(super) fn use_native_menu(app: &AppHandle, show: bool) {
@@ -108,6 +115,70 @@ pub(super) fn use_native_menu(app: &AppHandle, show: bool) {
   }
 }
 
+/// One row of the tray menu, in order: the native menu and Linux's XEmbed menu both show these.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum Entry {
+  Item {
+    id: &'static str,
+    label: &'static str,
+  },
+  Separator,
+  /// Capture Delay: each choice's `delay-N` id and label, the current one checked.
+  Delay {
+    label: &'static str,
+    choices: Vec<(String, &'static str, bool)>,
+  },
+  /// Recent Captures: a submenu on Windows, elsewhere the row that opens its window.
+  Recent,
+}
+
+/// The tray menu's rows for this recording state (None is idle; Some(true) is paused) and delay.
+pub(super) fn entries(
+  labels: &crate::i18n::TrayLabels,
+  paused: Option<bool>,
+  delay: u32,
+) -> Vec<Entry> {
+  let item = |id, label| Entry::Item { id, label };
+  let mut entries = vec![
+    item("screenshot", labels.screenshot),
+    item("last-region", labels.last_region),
+    item("capture-edit", labels.capture_edit),
+    item("copy-text", labels.copy_text),
+    item("pick-color", labels.color_picker),
+  ];
+  let record = item(
+    "record",
+    if paused.is_some() {
+      labels.record_stop
+    } else {
+      labels.record_start
+    },
+  );
+  match paused {
+    None => entries.push(record),
+    // The action that continues the recording comes first.
+    Some(true) => entries.extend([item("pause", labels.record_resume), record]),
+    Some(false) => entries.extend([record, item("pause", labels.record_pause)]),
+  }
+  entries.extend([
+    Entry::Separator,
+    Entry::Delay {
+      label: labels.delay,
+      choices: crate::capture_delay::CHOICES
+        .into_iter()
+        .zip(labels.delay_choices)
+        .map(|(seconds, label)| (format!("delay-{seconds}"), label, seconds == delay))
+        .collect(),
+    },
+    Entry::Recent,
+    Entry::Separator,
+    item("hotkeys", labels.hotkeys),
+    item("settings", labels.settings),
+    item("quit", labels.quit),
+  ]);
+  entries
+}
+
 /// None is idle; Some(false) is recording; Some(true) is paused.
 /// Construction and replacement stay on the tray owner thread.
 fn build_menu(
@@ -116,59 +187,15 @@ fn build_menu(
   recent: &[crate::recent_captures::RecentCapture],
   config: &crate::config::Config,
 ) -> anyhow::Result<Menu> {
-  let delay = config.capture_delay;
   let menu = Menu::new();
-  let screenshot = MenuItem::with_id("screenshot", labels.screenshot, true, None);
-  let last_region = MenuItem::with_id("last-region", labels.last_region, true, None);
-  let capture_edit = MenuItem::with_id("capture-edit", labels.capture_edit, true, None);
-  let copy_text = MenuItem::with_id("copy-text", labels.copy_text, true, None);
-  let pick_color = MenuItem::with_id("pick-color", labels.color_picker, true, None);
-  let record = MenuItem::with_id(
-    "record",
-    if paused.is_some() {
-      labels.record_stop
-    } else {
-      labels.record_start
-    },
-    true,
-    None,
-  );
-  menu.append_items(&[
-    &screenshot,
-    &last_region,
-    &capture_edit,
-    &copy_text,
-    &pick_color,
-  ])?;
-  match paused {
-    None => menu.append(&record)?,
-    Some(is_paused) => {
-      let pause = MenuItem::with_id(
-        "pause",
-        if is_paused {
-          labels.record_resume
-        } else {
-          labels.record_pause
-        },
-        true,
-        None,
-      );
-      if is_paused {
-        menu.append_items(&[&pause, &record])?;
-      } else {
-        menu.append_items(&[&record, &pause])?;
-      }
-    },
+  for entry in entries(labels, paused, config.capture_delay) {
+    match entry {
+      Entry::Item { id, label } => menu.append(&MenuItem::with_id(id, label, true, None))?,
+      Entry::Separator => menu.append(&PredefinedMenuItem::separator())?,
+      Entry::Delay { label, choices } => menu.append(&delay_menu(label, choices)?)?,
+      Entry::Recent => menu.append(&recent_menu(labels, recent, config.save_location_mode)?)?,
+    }
   }
-  menu.append_items(&[
-    &PredefinedMenuItem::separator(),
-    &delay_menu(labels, delay)?,
-    &recent_menu(labels, recent, config.save_location_mode)?,
-    &PredefinedMenuItem::separator(),
-    &MenuItem::with_id("hotkeys", labels.hotkeys, true, None),
-    &MenuItem::with_id("settings", labels.settings, true, None),
-    &MenuItem::with_id("quit", labels.quit, true, None),
-  ])?;
   #[cfg(windows)]
   {
     use windows::Win32::UI::WindowsAndMessaging::{
@@ -188,19 +215,10 @@ fn build_menu(
 }
 
 /// Capture Delay choices, the current one checked, as in the Slint menu.
-fn delay_menu(labels: &crate::i18n::TrayLabels, delay: u32) -> anyhow::Result<Submenu> {
-  let submenu = Submenu::new(labels.delay, true);
-  for (seconds, label) in crate::capture_delay::CHOICES
-    .into_iter()
-    .zip(labels.delay_choices)
-  {
-    submenu.append(&CheckMenuItem::with_id(
-      format!("delay-{seconds}"),
-      label,
-      true,
-      seconds == delay,
-      None,
-    ))?;
+fn delay_menu(label: &str, choices: Vec<(String, &'static str, bool)>) -> anyhow::Result<Submenu> {
+  let submenu = Submenu::new(label, true);
+  for (id, label, checked) in choices {
+    submenu.append(&CheckMenuItem::with_id(id, label, true, checked, None))?;
   }
   Ok(submenu)
 }
@@ -539,6 +557,10 @@ pub fn update_tray_recording_state(app: &AppHandle) {
           )),
           None => load_tray_icon(),
         };
+        #[cfg(target_os = "linux")]
+        if let Some(icon) = &icon {
+          super::tray_xembed::set_icon(icon);
+        }
         let result = icon
           .ok_or_else(|| anyhow::anyhow!("Cannot decode tray artwork"))
           .and_then(|icon| icon.into_tray())
@@ -558,6 +580,8 @@ pub fn update_tray_recording_state(app: &AppHandle) {
 }
 pub fn shutdown() {
   super::tray_menu::shutdown();
+  #[cfg(target_os = "linux")]
+  super::tray_xembed::shutdown();
   // The library event handlers are OnceLocks; weak references expire when services drop.
   TRAY.with(|slot| {
     slot.borrow_mut().take();

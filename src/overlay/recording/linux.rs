@@ -4,9 +4,13 @@
 //! hides them from the screen share, so both sit outside the recorded area: the border just
 //! outside its edges, and the shared toolbar (`recording_bar.rs`, painted with Skia in
 //! `canvas.rs`) beside it where it fits, or nowhere. The toolbar is dragged by its grip, never
-//! onto the recorded area.
+//! onto the recorded area. An X11 session, which has no layer shell, shows the same border and
+//! toolbar as its own windows (`linux_x11.rs`).
 
 use crate::overlay::skia_canvas as canvas;
+
+#[path = "linux_x11.rs"]
+mod x11;
 
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -70,8 +74,22 @@ pub(super) async fn show(
   let (sender, receiver) = tokio::sync::oneshot::channel();
   std::thread::Builder::new()
     .name("flinch-recording-hud".into())
-    .spawn(
-      move || match Hud::open(selection, start_time, controls, lang, style) {
+    .spawn(move || {
+      // An X11 session has no layer shell: its own windows stand in for the layer surfaces.
+      if crate::x11::session() {
+        match x11::Hud::open(selection, start_time, controls, lang, style) {
+          Ok(hud) => {
+            if sender.send(Ok(())).is_ok() {
+              hud.run();
+            }
+          },
+          Err(error) => {
+            let _ = sender.send(Err(error));
+          },
+        }
+        return;
+      }
+      match Hud::open(selection, start_time, controls, lang, style) {
         Ok(hud) => {
           if sender.send(Ok(())).is_ok() {
             hud.run();
@@ -80,8 +98,8 @@ pub(super) async fn show(
         Err(error) => {
           let _ = sender.send(Err(error));
         },
-      },
-    )
+      }
+    })
     .context("Cannot start the recording border")?;
   receiver
     .await
@@ -96,6 +114,8 @@ struct Placement {
   size: (i32, i32),
   /// The recorded area, rounded outward.
   region: RECT,
+  /// The output's top-left in the desktop's pixels (X11 places windows there).
+  origin: (i32, i32),
 }
 
 /// The output under the middle of `selection` and the area's place on it. A fraction of a
@@ -126,6 +146,7 @@ fn placement(
   let logical = |value: f64, origin: i32| (value - f64::from(origin)) / scale;
   Ok(Placement {
     output: name.clone(),
+    origin: (monitor.x, monitor.y),
     size: (monitor.logical_width as i32, monitor.logical_height as i32),
     region: RECT {
       left: logical(left, monitor.x).floor() as i32,
@@ -1171,6 +1192,7 @@ mod tests {
     let placed = placement((2020.0, 101.0, 2421.0, 300.0), &monitors).unwrap();
     assert_eq!(placed.output, "right");
     assert_eq!(placed.size, (1920, 1080));
+    assert_eq!(placed.origin, (1920, 0));
     // 100..501 physical is 50..250.5 logical: rounded outward.
     assert_eq!(
       placed.region,

@@ -493,14 +493,9 @@ impl Config {
       FolderTarget::Screenshots => (&self.custom_screenshots_folder, dirs::picture_dir()),
       FolderTarget::Videos => (&self.custom_videos_folder, dirs::video_dir()),
     };
-    custom.as_ref().map_or_else(
-      || {
-        built_in
-          .unwrap_or_else(|| PathBuf::from("."))
-          .join("Flinch")
-      },
-      PathBuf::from,
-    )
+    custom
+      .as_ref()
+      .map_or_else(|| built_in_root(built_in, dirs::home_dir()), PathBuf::from)
   }
 
   pub fn custom_folder_mut(&mut self, target: FolderTarget) -> &mut Option<String> {
@@ -531,6 +526,16 @@ impl Config {
       None => Some(crate::capture_subfolder::DEFAULT_TEMPLATE),
     }
   }
+}
+
+/// The built-in folder's `Flinch` folder. A Linux session without XDG user directories
+/// (`user-dirs.dirs`) has no Pictures, Videos or Documents folder; the XDG specification
+/// then uses the home folder, so Flinch does too instead of the process's working folder.
+fn built_in_root(built_in: Option<PathBuf>, home: Option<PathBuf>) -> PathBuf {
+  built_in
+    .or(home)
+    .unwrap_or_else(|| PathBuf::from("."))
+    .join("Flinch")
 }
 
 /// Custom folders are absolute and not UNC, the same paths Flinch can open. Whether
@@ -1174,6 +1179,19 @@ mod tests {
       custom_template.effective_single_folder_subfolder_template(),
       Some("%YEAR%-%MONTH%-%DAY%")
     );
+  }
+
+  /// A Linux session without XDG user directories saved into the working folder (`./Flinch`).
+  #[test]
+  fn a_missing_system_folder_falls_back_to_the_home_folder() {
+    let home = PathBuf::from("home").join("someone");
+    let pictures = home.join("Pictures");
+    assert_eq!(
+      built_in_root(Some(pictures.clone()), Some(home.clone())),
+      pictures.join("Flinch")
+    );
+    assert_eq!(built_in_root(None, Some(home.clone())), home.join("Flinch"));
+    assert_eq!(built_in_root(None, None), PathBuf::from(".").join("Flinch"));
   }
 
   #[test]

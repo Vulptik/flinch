@@ -1,4 +1,5 @@
-//! Linux screen capture. Compositors that let clients copy their outputs (Sway and other wlroots
+//! Linux screen capture. An X11 session (no Wayland compositor) reads the X screen directly
+//! (`crate::x11`). Compositors that let clients copy their outputs (Sway and other wlroots
 //! desktops, through `ext-image-copy-capture` or `wlr-screencopy`) are read directly, with no
 //! dialog or file (`compositor.rs`), and so is KDE Plasma through KWin's screenshot interface
 //! when Flinch's desktop entry lets it (`kwin.rs`). Elsewhere (GNOME, Flatpak) the XDG
@@ -25,6 +26,19 @@ const ACCESS_TIMEOUT: Duration = Duration::from_secs(300);
 /// position (the portal's image always starts at (0, 0)).
 pub fn capture_virtual_desktop_rgba() -> Result<(i32, i32, u32, u32, Vec<u8>)> {
   let started = Instant::now();
+  // X11 has no portal or compositor to ask, so a failure here is the capture's own failure.
+  if crate::x11::session() && !crate::app::desktop_entry::sandboxed() {
+    let (width, height, rgba) = crate::x11::capture_screen()
+      .map_err(|error| anyhow!(error))
+      .context("Cannot capture the X11 screen")?;
+    tracing::debug!(
+      total_ms = started.elapsed().as_millis(),
+      width,
+      height,
+      "X11 capture finished"
+    );
+    return Ok((0, 0, width, height, rgba));
+  }
   if let Some(desktop) = direct_capture() {
     tracing::debug!(
       total_ms = started.elapsed().as_millis(),
@@ -92,10 +106,12 @@ fn direct_capture() -> Option<super::stitch::Desktop> {
   })
 }
 
-/// Whether captures come straight from the compositor, with no portal permission to ask for. On
-/// KDE only a screenshot shows whether KWin lets Flinch take them.
+/// Whether captures come straight from the display server, with no portal permission to ask for.
+/// X11 always lets Flinch read the screen; on KDE only a screenshot shows whether KWin does.
 pub fn compositor_capture_available() -> bool {
-  compositor::available() || kwin::capture().is_ok_and(|desktop| desktop.is_some())
+  (crate::x11::session() && !crate::app::desktop_entry::sandboxed())
+    || compositor::available()
+    || kwin::capture().is_ok_and(|desktop| desktop.is_some())
 }
 
 /// Asks once for screenshot access, inside Flatpak, and deletes the screenshot that proves it.

@@ -94,7 +94,7 @@ impl Platform for Mac {
       },
     ))
   }
-  fn backend() -> Backend {
+  fn backend(_: Option<&Self::Stream>) -> Backend {
     Backend {
       stream: "screencapturekit",
       encoder_library: "videotoolbox",

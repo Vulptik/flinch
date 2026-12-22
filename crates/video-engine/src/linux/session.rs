@@ -1,10 +1,13 @@
 //! Linux's part of Prepare (`crate::software::session`): a PipeWire screen stream the app
-//! obtained through the desktop portal, or the synthetic source, recorded with x264.
+//! obtained through the desktop portal, the X11 screen in an X11 session, or the synthetic
+//! source, recorded with x264.
 use super::audio::LinuxAudio;
 use super::encoder::X264Service;
 use super::media::Software;
 use super::pipewire::ScreenCast;
-use crate::software::frames::Absent;
+use super::x11::{Area, X11Grab};
+use crate::recorder::{Acquisition, CaptureSource, PointerShape};
+use crate::software::frames::{Absent, Frames};
 use crate::software::session::{Backend, Platform};
 use crate::{EngineError, ErrorKind, Result, control::Interrupts, types::*, watchdog::Watchdog};
 use std::{os::fd::OwnedFd, sync::Arc};
@@ -16,8 +19,67 @@ pub(crate) struct Portal {
   pub(crate) size: Option<(u32, u32)>,
 }
 
+/// What the worker records the screen from.
+pub(crate) enum Opening {
+  /// A Wayland desktop's screen, shared through the portal.
+  Portal(Portal),
+  /// The monitor's rectangle on the X screen.
+  X11(Area),
+}
+
+/// The open screen source.
+pub(crate) enum Stream {
+  PipeWire(ScreenCast),
+  X11(X11Grab),
+}
+
+impl Stream {
+  fn source(&self) -> &dyn CaptureSource<Frames> {
+    match self {
+      Self::PipeWire(stream) => stream,
+      Self::X11(grab) => grab,
+    }
+  }
+  fn source_mut(&mut self) -> &mut dyn CaptureSource<Frames> {
+    match self {
+      Self::PipeWire(stream) => stream,
+      Self::X11(grab) => grab,
+    }
+  }
+}
+
+impl CaptureSource<Frames> for Stream {
+  fn start(&self) -> Result<()> {
+    self.source().start()
+  }
+  fn stop(&mut self) -> Result<()> {
+    self.source_mut().stop()
+  }
+  fn acquire(&mut self, gpu: &Frames) -> Result<Acquisition> {
+    self.source_mut().acquire(gpu)
+  }
+  fn valid(&self) -> bool {
+    self.source().valid()
+  }
+  fn pointer(&self) -> &PointerShape {
+    self.source().pointer()
+  }
+  fn pointer_mut(&mut self) -> &mut PointerShape {
+    self.source_mut().pointer_mut()
+  }
+  fn synthetic_index(&mut self, index: u64) {
+    self.source_mut().synthetic_index(index);
+  }
+  fn take_presents(&mut self) -> u32 {
+    self.source_mut().take_presents()
+  }
+  fn take_pointer_failures(&mut self) -> Vec<EngineError> {
+    self.source_mut().take_pointer_failures()
+  }
+}
+
 /// Where a session's pictures come from.
-pub(crate) type Source = crate::software::session::Source<Portal>;
+pub(crate) type Source = crate::software::session::Source<Opening>;
 
 pub(crate) type PreparedSession = crate::recorder::PreparedSession<Software>;
 impl PreparedSession {
@@ -32,8 +94,8 @@ impl PreparedSession {
 }
 
 impl Platform for Software {
-  type Stream = ScreenCast;
-  type Opening = Portal;
+  type Stream = Stream;
+  type Opening = Opening;
   type AudioPlatform = LinuxAudio;
   fn check(spec: &SessionSpec, synthetic: bool) -> Result<()> {
     let refuse = |stage: &str, reason: &str| {
@@ -51,7 +113,7 @@ impl Platform for Software {
     if spec.capture != wanted {
       return refuse(
         "capture",
-        "Linux records the portal's screen stream or the synthetic source",
+        "Linux records the portal's screen stream, the X11 screen or the synthetic source",
       );
     }
     if !matches!(spec.encoder, EncoderKind::Auto | EncoderKind::Software) {
@@ -66,14 +128,21 @@ impl Platform for Software {
     Ok(())
   }
   /// Linux refuses click highlights in `check`: Wayland gives no pointer position.
-  fn clicks(_: &Portal) -> Option<Absent> {
+  fn clicks(_: &Opening) -> Option<Absent> {
     None
   }
-  fn open(portal: Portal, _: &SessionSpec) -> Result<(ScreenCast, (u32, u32))> {
-    ScreenCast::connect(portal.remote, portal.node, portal.size)
+  fn open(opening: Opening, spec: &SessionSpec) -> Result<(Stream, (u32, u32))> {
+    match opening {
+      Opening::Portal(portal) => ScreenCast::connect(portal.remote, portal.node, portal.size)
+        .map(|(stream, size)| (Stream::PipeWire(stream), size)),
+      Opening::X11(area) => {
+        X11Grab::connect(area, spec.fps, spec.cursor).map(|(grab, size)| (Stream::X11(grab), size))
+      },
+    }
   }
   /// A compositor may scale the screen into the stream (HiDPI, or a size it chose), while the
-  /// selection is in the monitor's pixels.
+  /// selection is in the monitor's pixels. The X11 source reads the monitor at its own size, so
+  /// its region stays as it is.
   fn stream_region(region: Region, spec: &SessionSpec, display: (u32, u32)) -> Region {
     match monitor_size(&spec.monitor) {
       Some(monitor) => scale_region(region, monitor, display),
@@ -86,9 +155,12 @@ impl Platform for Software {
       EncoderKind::Software,
     ))
   }
-  fn backend() -> Backend {
+  fn backend(stream: Option<&Stream>) -> Backend {
     Backend {
-      stream: "pipewire",
+      stream: match stream {
+        Some(Stream::X11(_)) => "x11",
+        _ => "pipewire",
+      },
       encoder_library: "x264",
       preset: Some(super::encoder::PRESET),
     }
@@ -267,12 +339,12 @@ mod portal {
     let started = Instant::now();
     let (session_state, check) = crate::software::session::tests::record_from(
       spec,
-      Source::Stream(Portal {
+      Source::Stream(Opening::Portal(Portal {
         remote,
         node,
         size: size
           .and_then(|(width, height)| Some((width.try_into().ok()?, height.try_into().ok()?))),
-      }),
+      })),
       5,
     );
     println!(

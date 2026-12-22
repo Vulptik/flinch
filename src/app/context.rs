@@ -224,6 +224,11 @@ impl Image<'_> {
       _lifetime: std::marker::PhantomData,
     }
   }
+  /// The straight-alpha RGBA rows, width and height.
+  #[cfg(target_os = "linux")]
+  pub fn rgba(&self) -> (&[u8], u32, u32) {
+    (&self.rgba, self.width, self.height)
+  }
   pub fn into_tray(self) -> anyhow::Result<tray_icon::Icon> {
     Ok(tray_icon::Icon::from_rgba(
       self.rgba,

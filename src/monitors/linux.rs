@@ -1,8 +1,9 @@
 //! Monitor layout on Linux from the Wayland compositor: each `wl_output`'s mode and scale, with
-//! its position and size in the desktop's logical space from `xdg-output`. Without a Wayland
-//! session (X11 is not ported) every query answers "unknown", the same answer Windows gives when
-//! its own query fails, and the first failure logs why. Wayland gives applications no global
-//! pointer position, so the cursor position stays unknown. The desktop space built from the outputs
+//! its position and size in the desktop's logical space from `xdg-output`. An X11 session reads
+//! RandR's monitors instead (`crate::x11`), all at scale 1 since X11 lays monitors out in pixels.
+//! When neither answers, every query answers "unknown", the same answer Windows gives when its own
+//! query fails, and the first failure logs why. Wayland gives applications no global pointer
+//! position, so the cursor position is only known on X11. The desktop space built from the outputs
 //! is `super::desktop`'s.
 
 use super::desktop::Measured;
@@ -203,13 +204,51 @@ fn measure_all(outputs: Vec<Output>) -> Vec<(usize, Measured)> {
     .collect()
 }
 
-/// The compositor's outputs, measured for the desktop space (`super::desktop`).
+/// The compositor's outputs, or the X11 monitors, measured for the desktop space (`super::desktop`).
 pub(super) fn measured() -> Result<Vec<(usize, Measured)>, String> {
+  if crate::x11::session() {
+    return crate::x11::monitors().map(measure_x11);
+  }
   query().map(measure_all)
 }
 
+/// X11 monitors in screen pixels: their logical space is their pixels.
+fn measure_x11(monitors: Vec<crate::x11::Monitor>) -> Vec<(usize, Measured)> {
+  monitors
+    .into_iter()
+    .enumerate()
+    .filter_map(|(index, monitor)| {
+      let size = (
+        i32::try_from(monitor.size.0).ok()?,
+        i32::try_from(monitor.size.1).ok()?,
+      );
+      Some((
+        index,
+        Measured {
+          name: monitor.name,
+          description: None,
+          native: monitor.size,
+          logical_position: monitor.position,
+          logical_size: size,
+          scale: 1.0,
+        },
+      ))
+    })
+    .collect()
+}
+
+/// The pointer, on X11; Wayland does not say where it is.
 pub fn get_cursor_position() -> Option<(i32, i32)> {
-  None
+  if !crate::x11::session() {
+    return None;
+  }
+  match crate::x11::pointer() {
+    Ok(position) => Some(position),
+    Err(error) => {
+      tracing::debug!(%error, "Cursor position unavailable");
+      None
+    },
+  }
 }
 
 #[cfg(test)]
@@ -302,6 +341,54 @@ mod tests {
     assert!((second.dpi_scale - 1921.0 / 1281.0).abs() < 1e-9);
     assert_eq!(first.x + first.width as i32, second.x);
     assert_eq!((second.width, second.height), (1921, 1081));
+  }
+
+  #[test]
+  fn x11_monitors_keep_their_pixels_and_places() {
+    let monitors = arrange(&measure_x11(vec![
+      crate::x11::Monitor {
+        name: Some("eDP-1".into()),
+        position: (0, 0),
+        size: (1366, 768),
+      },
+      crate::x11::Monitor {
+        name: Some("HDMI-1".into()),
+        position: (1366, 0),
+        size: (1920, 1080),
+      },
+    ]));
+    let rects: Vec<_> = monitors
+      .iter()
+      .map(|(name, m, native)| {
+        (
+          name.as_deref(),
+          m.x,
+          m.y,
+          m.width,
+          m.height,
+          m.dpi_scale,
+          m.is_primary,
+          *native,
+        )
+      })
+      .collect();
+    assert_eq!(
+      rects,
+      [
+        (Some("eDP-1"), 0, 0, 1366, 768, 1.0, true, (1366, 768)),
+        (
+          Some("HDMI-1"),
+          1366,
+          0,
+          1920,
+          1080,
+          1.0,
+          false,
+          (1920, 1080)
+        ),
+      ]
+    );
+    assert_eq!(monitors[1].1.name, "HDMI-1");
   }
 
   #[test]

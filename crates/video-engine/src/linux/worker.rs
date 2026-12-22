@@ -1,7 +1,8 @@
 //! The Linux worker process: the shared request loop serving sessions from the screen stream its
-//! host handed over, or from the synthetic source.
-use super::session::{Portal, PreparedSession, Source};
+//! host handed over, the X11 screen, or the synthetic source.
+use super::session::{Opening, Portal, PreparedSession, Source};
 use super::supervisor::INHERITED_FD;
+use super::x11::Area;
 use crate::{EngineError, ErrorKind, Result};
 use std::os::fd::{FromRawFd, OwnedFd};
 
@@ -11,6 +12,9 @@ pub const PIPEWIRE_NODE_ARGUMENT: &str = "--pipewire-node";
 pub const PIPEWIRE_SIZE_ARGUMENT: &str = "--pipewire-size";
 /// Records the synthetic source instead of a screen stream.
 pub const SYNTHETIC_ARGUMENT: &str = "--synthetic";
+/// Followed by the monitor's rectangle on the X screen, `x,y,WIDTHxHEIGHT`: records it from the
+/// X display the worker inherited (`DISPLAY`), in an X11 session.
+pub const X11_SCREEN_ARGUMENT: &str = "--x11-screen";
 
 /// Runs a worker with the arguments after the app's worker switch.
 pub fn worker(arguments: &[String]) -> Result<()> {
@@ -35,6 +39,9 @@ pub fn worker(arguments: &[String]) -> Result<()> {
 fn source(arguments: &[String]) -> Result<Source> {
   match arguments {
     [flag] if flag == SYNTHETIC_ARGUMENT => Ok(Source::Synthetic),
+    [flag, area] if flag == X11_SCREEN_ARGUMENT => Area::parse(area)
+      .map(|area| Source::Stream(Opening::X11(area)))
+      .ok_or_else(|| EngineError::protocol("Invalid X11 monitor area")),
     [flag, node] if flag == PIPEWIRE_NODE_ARGUMENT => stream(node, None),
     [flag, node, size_flag, size]
       if flag == PIPEWIRE_NODE_ARGUMENT && size_flag == PIPEWIRE_SIZE_ARGUMENT =>
@@ -51,11 +58,11 @@ fn stream(node: &str, size: Option<(u32, u32)>) -> Result<Source> {
   let node = node
     .parse()
     .map_err(|_| EngineError::protocol("Invalid PipeWire node"))?;
-  Ok(Source::Stream(Portal {
+  Ok(Source::Stream(Opening::Portal(Portal {
     remote: inherited()?,
     node,
     size,
-  }))
+  })))
 }
 
 /// `WIDTHxHEIGHT`, both above zero.
@@ -96,8 +103,19 @@ mod tests {
       source(&[SYNTHETIC_ARGUMENT.into()]),
       Ok(Source::Synthetic)
     ));
+    assert!(matches!(
+      source(&[X11_SCREEN_ARGUMENT.into(), "0,0,1366x768".into()]),
+      Ok(Source::Stream(Opening::X11(Area {
+        x: 0,
+        y: 0,
+        width: 1366,
+        height: 768
+      })))
+    ));
     for arguments in [
       vec![],
+      vec![X11_SCREEN_ARGUMENT.to_owned()],
+      vec![X11_SCREEN_ARGUMENT.to_owned(), "1366x768".to_owned()],
       vec![PIPEWIRE_NODE_ARGUMENT.to_owned()],
       vec![PIPEWIRE_NODE_ARGUMENT.to_owned(), "node".to_owned()],
       vec!["--other".to_owned()],
