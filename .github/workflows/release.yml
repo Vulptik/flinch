@@ -439,10 +439,10 @@ jobs:
           gh release create "$TAG" release/* --draft --verify-tag "${prerelease[@]}" \
             --title "Flinch $version" --notes "Write the release notes for $version here before publishing."
 
-  # The builds' artifacts only carried files to `release`; they go whether it ran or not.
+  # The builds' artifacts only carried files to `release`, so they go once it has them. After a
+  # failure they stay for their one day: re-running only the failed jobs needs the others' files.
   cleanup:
-    needs: [release, installer, linux-packages, linux-flatpak, macos-packages]
-    if: always() && github.ref_type == 'tag'
+    needs: [release]
     runs-on: ubuntu-latest
     permissions:
       actions: write
