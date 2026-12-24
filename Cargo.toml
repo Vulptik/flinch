@@ -148,7 +148,7 @@ flate2 = { version = "1.1.11", features = ["zlib-rs"] }
 webp = { version = "0.3.1", features = ["img"] }
 smallpeg = { version = "0.17.0", features = ["parallel"] } # JPG screenshots; vendored and threaded, see [patch]
 rayon = "1.12.0"         # Parallel pixel conversion
-fast_image_resize = "6.2" # SIMD scaling for the OCR models' input
+fast_image_resize = "6.2" # SIMD scaling for the OCR models' input and capture thumbnails
 rten = "0.28"            # Pure-Rust inference for the bundled OCR models
 rten-tensor = "0.28"
 rodio = { version = "0.23.0", default-features = false, features = ["mp3", "playback"] } # Notification sound

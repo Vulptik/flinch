@@ -113,15 +113,6 @@ pub async fn finalize_saved_artifact_with_notifications(
   saved_title: &str,
   saved_body: &str,
 ) {
-  crate::recent_captures::record(
-    app,
-    path,
-    if artifact_type == "gif" {
-      crate::recent_captures::CaptureKind::Gif
-    } else {
-      crate::recent_captures::CaptureKind::Recording
-    },
-  );
   // Like screenshots, a saved video or GIF goes straight to the clipboard, as a file: only its
   // path, so any size is instant. If that fails the notification says where it was saved.
   let copied =
@@ -134,6 +125,17 @@ pub async fn finalize_saved_artifact_with_notifications(
         false
       },
     };
+  // After the copy, which must not wait for the list's file checks; before the notification, which
+  // takes the picture the list shows.
+  crate::recent_captures::record(
+    app,
+    path,
+    if artifact_type == "gif" {
+      crate::recent_captures::CaptureKind::Gif
+    } else {
+      crate::recent_captures::CaptureKind::Recording
+    },
+  );
   let body = if copied {
     crate::i18n::tray(&crate::i18n::get_lang(app)).recent_copied
   } else {

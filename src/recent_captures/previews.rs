@@ -73,20 +73,21 @@ pub(crate) fn write(target: &Path, source: &Source) -> Result<()> {
     source.width,
     source.height
   );
-  let mut pixels = source.rgba[..expected as usize].to_vec();
+  let mut pixels = std::borrow::Cow::Borrowed(&source.rgba[..expected as usize]);
   if source.premultiplied {
-    crate::thumbnails::unpremultiply(&mut pixels);
+    crate::thumbnails::unpremultiply(pixels.to_mut());
   }
-  let image = image::RgbaImage::from_raw(source.width, source.height, pixels)
-    .context("Preview pixels do not form an image")?;
-  let image = if source.width.max(source.height) > SIDE {
+  let (width, height, pixels) = if source.width.max(source.height) > SIDE {
     let scale = f64::from(SIDE) / f64::from(source.width.max(source.height));
     let width = ((f64::from(source.width) * scale).round() as u32).max(1);
     let height = ((f64::from(source.height) * scale).round() as u32).max(1);
-    image::imageops::thumbnail(&image, width, height)
+    let small = crate::thumbnails::shrink(&pixels, (source.width, source.height), (width, height))?;
+    (width, height, small)
   } else {
-    image
+    (source.width, source.height, pixels.into_owned())
   };
+  let image = image::RgbaImage::from_raw(width, height, pixels)
+    .context("Preview pixels do not form an image")?;
   let directory = target
     .parent()
     .context("Preview path has no parent directory")?;

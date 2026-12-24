@@ -12,6 +12,7 @@ struct Script {
   fail_prepare: AtomicBool,
   foreign_session: AtomicBool,
   terminated: AtomicU32,
+  receives: AtomicU32,
   waited: AtomicU32,
   diagnostics: Mutex<VecDeque<String>>,
 }
@@ -146,6 +147,7 @@ impl Transport for Worker {
     Ok(())
   }
   fn receive(&self, timeout: Duration) -> Result<Option<Response>> {
+    self.0.receives.fetch_add(1, Ordering::AcqRel);
     let next = self.0.events.lock().expect("events").pop_front();
     if next.is_none() {
       std::thread::sleep(timeout.min(Duration::from_millis(2)));
@@ -189,6 +191,21 @@ fn spec() -> SessionSpec {
     region: None,
     span: Vec::new(),
   }
+}
+
+#[test]
+fn an_idle_standby_worker_is_rarely_polled_and_answers_at_once() {
+  let (host, script) = launch();
+  std::thread::sleep(Duration::from_millis(600));
+  // One is the hello; polling every five milliseconds made over thirty here.
+  let receives = script.receives.load(Ordering::Acquire);
+  assert!(receives <= 5, "{receives} polls in 600 ms");
+  let asked = Instant::now();
+  host.prepare(spec()).expect("ready");
+  assert!(
+    asked.elapsed() < STANDBY_POLL,
+    "a command must not wait for the next standby poll"
+  );
 }
 
 #[test]

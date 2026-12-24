@@ -30,6 +30,31 @@ struct Worker {
 
 #[cfg(any(windows, test))]
 static WORKER: Mutex<Option<Worker>> = Mutex::new(None);
+/// RGBA pixels averaged down to `target`, read from the caller's buffer: SIMD code faster than
+/// copying the source once, so a full capture never needs a copy to make its small pictures.
+/// Channels are averaged as they are, alpha included.
+pub(crate) fn shrink(
+  rgba: &[u8],
+  (width, height): (u32, u32),
+  target: (u32, u32),
+) -> anyhow::Result<Vec<u8>> {
+  use anyhow::Context;
+  use fast_image_resize::{
+    FilterType, PixelType, ResizeAlg, ResizeOptions, Resizer,
+    images::{Image, ImageRef},
+  };
+  let source =
+    ImageRef::new(width, height, rgba, PixelType::U8x4).context("Read the picture to shrink")?;
+  let mut small = Image::new(target.0, target.1, PixelType::U8x4);
+  let options = ResizeOptions::new()
+    .use_alpha(false)
+    .resize_alg(ResizeAlg::Convolution(FilterType::Box));
+  Resizer::new()
+    .resize(&source, &mut small, &options)
+    .context("Shrink a picture")?;
+  Ok(small.into_vec())
+}
+
 /// The picture the recording engine made of a file it just saved, until that file's notification
 /// takes it. One slot: the next recording replaces it, so it never grows.
 static REMEMBERED: Mutex<Option<(PathBuf, Pixels)>> = Mutex::new(None);

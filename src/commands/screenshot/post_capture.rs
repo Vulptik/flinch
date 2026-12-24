@@ -160,12 +160,8 @@ where
   let save_quality = result.quality;
   let large_png_as_jpg = config.screenshot_large_png_as_jpg;
 
-  // Preserve the final capture pixels before returning the screenshot buffer.
-  let thumbnail = Some(crate::overlay::notification::build_thumbnail_image(
-    &result.rgba,
-    result.width,
-    result.height,
-  ));
+  let thumbnail =
+    crate::overlay::notification::build_thumbnail_image(&result.rgba, result.width, result.height);
 
   let rgba = Arc::new(result.rgba);
   let save_rgba = rgba.clone();
@@ -198,7 +194,6 @@ where
     },
   };
   let path_str = save_path.to_str().unwrap_or("").to_string();
-  crate::recent_captures::record_screenshot(app, &save_path, rgba.clone(), save_width, save_height);
 
   let clipboard_started = std::time::Instant::now();
   let clipboard_success = copy(clipboard_rgba, save_path.clone()).await.is_ok();
@@ -216,7 +211,7 @@ where
       app,
       titles.copied,
       t.body_image_copied,
-      thumbnail.clone(),
+      Some(thumbnail.clone()),
       &save_path,
     );
     crate::commands::log_speed_snapshot(
@@ -230,8 +225,17 @@ where
       "Failed to copy image to clipboard"
     );
     let body = build_saved_notification_body(t.body_saved_to_prefix, &path_str);
-    show_screenshot_notification(app, titles.saved, &body, thumbnail.clone(), &save_path);
+    show_screenshot_notification(
+      app,
+      titles.saved,
+      &body,
+      Some(thumbnail.clone()),
+      &save_path,
+    );
   }
+  // Last: it checks that every listed file still exists, which a slow network folder can hold up,
+  // and neither the clipboard nor the notification waits for that.
+  crate::recent_captures::record_screenshot(app, &save_path, thumbnail);
 
   Ok(build_capture_response(Some(&save_path)).with_source_app(source_app.as_deref()))
 }

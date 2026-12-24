@@ -48,6 +48,9 @@ impl Transport for WorkerProcess {
 
 /// Bounded worker diagnostics kept for the host's own logging.
 const DIAGNOSTICS: usize = 32;
+/// How often the pump looks after a worker nothing has been asked of yet (Flinch keeps one ready
+/// while idle). A command still wakes it at once; heartbeats and an exit are seen this late.
+const STANDBY_POLL: Duration = Duration::from_millis(250);
 /// Margin over the pump-enforced deadline before a caller stops waiting for its reply.
 const REPLY_MARGIN: Duration = Duration::from_secs(2);
 
@@ -281,7 +284,18 @@ fn pump(
   let result = (|| -> Result<()> {
     loop {
       loop {
-        match commands.try_recv() {
+        // `next` moves on with the first command, so only the first wait can block.
+        let command = if next == 1 {
+          commands
+            .recv_timeout(STANDBY_POLL)
+            .map_err(|error| match error {
+              RecvTimeoutError::Timeout => TryRecvError::Empty,
+              RecvTimeoutError::Disconnected => TryRecvError::Disconnected,
+            })
+        } else {
+          commands.try_recv()
+        };
+        match command {
           Ok((command, reply)) => {
             let wait = match command {
               Command::Prepare(_) => Wait::Prepare,
@@ -323,7 +337,12 @@ fn pump(
         diagnostic(&shared, message);
       }
       watch.check(Instant::now())?;
-      let Some(response) = worker.receive(Duration::from_millis(5))? else {
+      let patience = if next == 1 {
+        Duration::ZERO
+      } else {
+        Duration::from_millis(5)
+      };
+      let Some(response) = worker.receive(patience)? else {
         continue;
       };
       if response.version != protocol::VERSION {

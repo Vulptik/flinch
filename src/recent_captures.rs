@@ -76,18 +76,16 @@ pub fn record(app: &AppHandle, path: &Path, kind: CaptureKind) {
   record_with(app, path, kind, preview);
 }
 
-/// A saved screenshot, with its pixels for the preview.
+/// A saved screenshot, with its notification's picture for the preview.
 pub fn record_screenshot(
   app: &AppHandle,
   path: &Path,
-  rgba: std::sync::Arc<Vec<u8>>,
-  width: u32,
-  height: u32,
+  picture: crate::overlay::notification::ThumbnailImage,
 ) {
   let preview = previews::Source {
-    rgba,
-    width,
-    height,
+    rgba: std::sync::Arc::new(picture.rgba),
+    width: picture.width,
+    height: picture.height,
     premultiplied: false,
   };
   record_with(app, path, CaptureKind::Screenshot, Some(preview));
