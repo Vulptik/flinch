@@ -128,6 +128,12 @@ const SETTINGS: &[(Section, &str, &str, &str)] = &[
   ),
   (
     Section::Hotkeys,
+    "hotkey-history",
+    "hotkeys_history",
+    "history recent captures last window open shortcut keybind",
+  ),
+  (
+    Section::Hotkeys,
     "hotkey-gif-record",
     "hotkeys_record_gif",
     "gif shortcut keybind",

@@ -179,6 +179,8 @@ pub(crate) struct Monitor {
   pub(crate) name: Option<String>,
   pub(crate) position: (i32, i32),
   pub(crate) size: (u32, u32),
+  /// Chosen as the primary monitor; a layout may have none.
+  pub(crate) primary: bool,
 }
 
 /// The monitors, from RandR 1.5. Without it (or with no monitor listed) the whole X screen is one
@@ -193,6 +195,7 @@ pub(crate) fn monitors() -> Result<Vec<Monitor>, String> {
       u32::from(screen.width_in_pixels),
       u32::from(screen.height_in_pixels),
     ),
+    primary: true,
   };
   let listed = match randr_monitors(&connection, screen.root) {
     Ok(listed) => listed,
@@ -234,6 +237,7 @@ fn randr_monitors(connection: &RustConnection, root: u32) -> Result<Vec<Monitor>
         name: atom_name(connection, monitor.name),
         position: (i32::from(monitor.x), i32::from(monitor.y)),
         size: (u32::from(monitor.width), u32::from(monitor.height)),
+        primary: monitor.primary,
       })
       .collect(),
   )

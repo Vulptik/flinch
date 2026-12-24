@@ -239,16 +239,22 @@ pub enum Action {
   Delete,
 }
 
+/// A listed capture is no longer on disk: says so and takes it off the list.
+pub fn report_missing(app: &AppHandle, path: &Path) {
+  tracing::warn!(path = %path.display(), "Recent capture is no longer on disk");
+  forget(app, path);
+  crate::app::tray::update_tray_recording_state(app);
+  let labels = crate::i18n::tray(&crate::i18n::get_lang(app));
+  crate::notifications::show_error(app, labels.recent, "recent_error_missing");
+}
+
 /// Runs a tray action on a listed capture. Each failure is reported to the user, and a capture
 /// that is no longer on disk leaves the list.
 pub async fn act(app: AppHandle, capture: RecentCapture, action: Action) {
   let lang = crate::i18n::get_lang(&app);
   let labels = crate::i18n::tray(&lang);
   if !capture.path.is_file() {
-    tracing::warn!(path = %capture.path.display(), "Recent capture is no longer on disk");
-    forget(&app, &capture.path);
-    crate::app::tray::update_tray_recording_state(&app);
-    crate::notifications::show_error(&app, labels.recent, "recent_error_missing");
+    report_missing(&app, &capture.path);
     return;
   }
   let (result, body_key) = match action {

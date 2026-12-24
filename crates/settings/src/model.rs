@@ -102,6 +102,7 @@ pub struct SettingsSnapshot {
   pub copy_text_shortcut: String,
   pub color_picker_shortcut: String,
   pub last_region_shortcut: String,
+  pub history_shortcut: String,
   pub gif_shortcut: String,
   pub record_area_shortcut: String,
   pub record_fullscreen_shortcut: String,

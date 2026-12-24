@@ -9,6 +9,7 @@
 //! - `screenshot` - Screenshot handlers (area, capture and edit, fullscreen, active_window)
 //! - `video` - Video recording handlers (area, fullscreen, active_window)
 //! - `gif` - GIF recording handler
+//! - `history` - Opens the History window
 //! - `system` - PrintScreen suppression handlers
 //!
 //! ## Debounce Pattern
@@ -17,12 +18,14 @@
 
 mod common;
 mod gif;
+mod history;
 mod screenshot;
 mod system;
 mod video;
 
 // Re-export all handler registration functions for use by registration.rs
 pub(super) use gif::register_gif_shortcut;
+pub(super) use history::register_history_shortcut;
 pub(super) use screenshot::{
   register_active_window_shortcut, register_area_shortcut, register_capture_edit_shortcut,
   register_color_picker_shortcut, register_copy_text_shortcut, register_fullscreen_shortcut,

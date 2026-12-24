@@ -65,8 +65,8 @@ MATE. From [GitHub Releases](https://github.com/Vulptik/flinch/releases):
 - **Scan Text** reads the text in a selected area, offline
 - **Color Picker** copies a pixel's color as HEX
 - **Magnifier** for pixel-accurate selections
-- **History** of your last 100 captures to search, preview, copy, pin or delete, with the latest
-  five in the tray menu
+- **History** of your last 100 captures to search, preview, copy, pin, delete or drag into another
+  app, with the latest five in the tray menu
 - **Capture Delay** of 3, 5 or 10 seconds before every capture
 - Global shortcuts, filename and subfolder templates, launch at startup
 
@@ -77,7 +77,7 @@ MATE. From [GitHub Releases](https://github.com/Vulptik/flinch/releases):
 | Area screenshot | <kbd>Ctrl</kbd> + <kbd>PrtSc</kbd> | <kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>2</kbd> | <kbd>Ctrl</kbd> + <kbd>PrtSc</kbd> |
 | Full-screen screenshot | <kbd>Shift</kbd> + <kbd>PrtSc</kbd> | <kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>1</kbd> | <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>PrtSc</kbd> |
 | Active-window screenshot | <kbd>Alt</kbd> + <kbd>PrtSc</kbd> | <kbd>⇧</kbd> <kbd>⌘</kbd> <kbd>7</kbd> | <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>PrtSc</kbd> |
-| Capture and Edit, video, GIF, Scan Text, Color Picker | Unassigned; set them under **Settings → Hotkeys** | | |
+| Capture and Edit, video, GIF, Scan Text, Color Picker, History | Unassigned; set them under **Settings → Hotkeys** | | |
 
 > [!TIP]
 > Hold <kbd>Alt</kbd> (<kbd>⌥</kbd> on macOS) as you release an area selection to jump straight into edit mode, then press <kbd>Enter</kbd> to capture.

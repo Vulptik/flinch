@@ -3,8 +3,9 @@ use crate::app::context::AppHandle;
 use super::handlers::{
   register_active_window_shortcut, register_area_shortcut, register_capture_edit_shortcut,
   register_color_picker_shortcut, register_copy_text_shortcut, register_fullscreen_shortcut,
-  register_gif_shortcut, register_last_region_shortcut, register_record_active_window_shortcut,
-  register_record_area_shortcut, register_record_fullscreen_shortcut,
+  register_gif_shortcut, register_history_shortcut, register_last_region_shortcut,
+  register_record_active_window_shortcut, register_record_area_shortcut,
+  register_record_fullscreen_shortcut,
 };
 use super::normalize::normalize_shortcut;
 use super::state::ShortcutType;
@@ -25,7 +26,7 @@ pub(crate) struct ShortcutDefinition {
   pub register_fn: fn(&AppHandle, String) -> Result<(), String>,
 }
 
-const SHORTCUT_DEFINITIONS: [ShortcutDefinition; 11] = [
+const SHORTCUT_DEFINITIONS: [ShortcutDefinition; 12] = [
   ShortcutDefinition {
     shortcut_type: ShortcutType::ScreenshotArea,
     config_key: "screenshot_area_shortcut",
@@ -103,6 +104,13 @@ const SHORTCUT_DEFINITIONS: [ShortcutDefinition; 11] = [
     empty_log_level: EmptyLogLevel::Debug,
     register_fn: register_last_region_shortcut,
   },
+  ShortcutDefinition {
+    shortcut_type: ShortcutType::History,
+    config_key: "history_shortcut",
+    human_label: "History",
+    empty_log_level: EmptyLogLevel::Debug,
+    register_fn: register_history_shortcut,
+  },
 ];
 
 pub(crate) fn shortcut_definitions() -> &'static [ShortcutDefinition] {
@@ -122,6 +130,7 @@ pub(crate) fn definition_for(shortcut_type: ShortcutType) -> &'static ShortcutDe
     ShortcutType::CopyText => &SHORTCUT_DEFINITIONS[8],
     ShortcutType::PickColor => &SHORTCUT_DEFINITIONS[9],
     ShortcutType::LastRegion => &SHORTCUT_DEFINITIONS[10],
+    ShortcutType::History => &SHORTCUT_DEFINITIONS[11],
   }
 }
 
@@ -138,6 +147,7 @@ pub(crate) fn shortcut_value(config: &Config, shortcut_type: ShortcutType) -> &s
     ShortcutType::CopyText => &config.copy_text_shortcut,
     ShortcutType::PickColor => &config.color_picker_shortcut,
     ShortcutType::LastRegion => &config.last_region_shortcut,
+    ShortcutType::History => &config.history_shortcut,
   }
 }
 
@@ -190,7 +200,11 @@ mod tests {
 
   #[test]
   fn definitions_cover_all_shortcut_types_once() {
-    assert_eq!(shortcut_definitions().len(), 11);
+    assert_eq!(shortcut_definitions().len(), 12);
+    assert_eq!(
+      definition_for(ShortcutType::History).config_key,
+      "history_shortcut"
+    );
     assert_eq!(
       definition_for(ShortcutType::LastRegion).config_key,
       "last_region_shortcut"

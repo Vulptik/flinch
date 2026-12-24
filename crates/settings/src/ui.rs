@@ -375,6 +375,7 @@ pub fn apply_snapshot(
   state.set_shortcut_copy_text(keycaps(&snapshot.copy_text_shortcut));
   state.set_shortcut_pick_color(keycaps(&snapshot.color_picker_shortcut));
   state.set_shortcut_last_region(keycaps(&snapshot.last_region_shortcut));
+  state.set_shortcut_history(keycaps(&snapshot.history_shortcut));
   state.set_shortcut_gif(keycaps(&snapshot.gif_shortcut));
   state.set_shortcut_video_area(keycaps(&snapshot.record_area_shortcut));
   state.set_shortcut_video_fullscreen(keycaps(&snapshot.record_fullscreen_shortcut));

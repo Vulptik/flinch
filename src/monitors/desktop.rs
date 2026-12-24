@@ -18,6 +18,8 @@ pub(super) struct Measured {
   pub(super) logical_size: (i32, i32),
   /// Native pixels per logical pixel.
   pub(super) scale: f64,
+  /// The user's main display. Wayland does not name one, so the one at the origin stands in.
+  pub(super) primary: bool,
 }
 
 /// Each display with its platform name, as a monitor in the desktop space, and its own size.
@@ -67,7 +69,7 @@ pub(super) fn monitor(output: &Measured, index: usize, scale: f64) -> Option<Mon
     y,
     width,
     height,
-    is_primary: (logical_x, logical_y) == (0, 0),
+    is_primary: output.primary,
     dpi_scale: scale,
     logical_x,
     logical_y,

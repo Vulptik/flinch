@@ -41,13 +41,14 @@ fn every_shortcut_registers_through_the_real_definition_and_state_pipeline_witho
   config.copy_text_shortcut = "Ctrl+Shift+F9".into();
   config.color_picker_shortcut = "Ctrl+Shift+F10".into();
   config.last_region_shortcut = "Ctrl+Shift+F11".into();
+  config.history_shortcut = "Ctrl+Shift+F12".into();
   app
     .try_state::<crate::state::ConfigState>()
     .unwrap()
     .replace(config.clone());
   setup_global_shortcuts(&app);
   let state = app.try_state::<ShortcutStateHolder>().unwrap();
-  assert_eq!(state.get_all().len(), 11);
+  assert_eq!(state.get_all().len(), 12);
   assert!(
     state
       .get_all()

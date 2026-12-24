@@ -64,6 +64,8 @@ fn measure(display: &Display, index: usize) -> Option<Measured> {
     }),
     native: (native(width)?, native(height)?),
     logical_position: (x.round() as i32, y.round() as i32),
+    // macOS puts the main display at the origin.
+    primary: (x.round() as i32, y.round() as i32) == (0, 0),
     logical_size: (width.round() as i32, height.round() as i32),
     scale,
   })

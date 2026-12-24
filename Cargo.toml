@@ -173,8 +173,8 @@ libc = "0.2.191"
 # Cocoa for the macOS integration (Trash, pickers, the frontmost app, overlay windows): the objc2
 # versions Slint's winit backend uses.
 objc2 = "0.6.5"
-objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "objc2-core-services", "NSAppleEventDescriptor", "NSAppleEventManager", "NSArray", "NSBundle", "NSDate", "NSDateFormatter", "NSDictionary", "NSEnumerator", "NSError", "NSFileManager", "NSFormatter", "NSGeometry", "NSNotification", "NSOperation", "NSString", "NSURL", "NSValue", "block2"] }
-objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "libc", "NSApplication", "NSBezierPath", "NSButton", "NSCell", "NSColor", "NSControl", "NSCursor", "NSEvent", "NSGraphics", "NSImage", "NSImageRep", "NSMenu", "NSMenuItem", "NSOpenPanel", "NSPanel", "NSResponder", "NSRunningApplication", "NSSavePanel", "NSScreen", "NSTrackingArea", "NSView", "NSWindow", "NSWorkspace", "objc2-uniform-type-identifiers"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "objc2-core-services", "NSAppleEventDescriptor", "NSAppleEventManager", "NSArray", "NSBundle", "NSData", "NSDate", "NSDateFormatter", "NSDictionary", "NSEnumerator", "NSError", "NSFileManager", "NSFormatter", "NSGeometry", "NSNotification", "NSOperation", "NSString", "NSURL", "NSValue", "block2"] }
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "libc", "NSApplication", "NSBezierPath", "NSButton", "NSCell", "NSColor", "NSControl", "NSCursor", "NSDragging", "NSDraggingItem", "NSDraggingSession", "NSEvent", "NSGraphics", "NSImage", "NSImageRep", "NSMenu", "NSMenuItem", "NSOpenPanel", "NSPanel", "NSPasteboard", "NSResponder", "NSRunningApplication", "NSSavePanel", "NSScreen", "NSTrackingArea", "NSView", "NSWindow", "NSWorkspace", "objc2-uniform-type-identifiers"] }
 objc2-uniform-type-identifiers = { version = "0.3.2", default-features = false, features = ["std", "UTType"] }
 # Video thumbnails (AVFoundation frames at media times).
 objc2-av-foundation = { version = "0.3.2", default-features = false, features = ["std", "block2", "objc2-core-foundation", "objc2-core-graphics", "objc2-core-media", "AVAsset", "AVAssetImageGenerator"] }
@@ -246,6 +246,7 @@ windows = { version = "0.62.2", features = [
     "Win32_System_Registry",          # AUMID registration
     "Win32_System_DataExchange",      # Clipboard
     "Win32_System_Memory",            # Clipboard global memory
+    "Win32_System_Ole",               # Dragging captures out of History
     "Win32_Storage",
     "Win32_Storage_FileSystem",       # Disk space checks
     "Win32_Globalization",            # Recent Captures date and time format

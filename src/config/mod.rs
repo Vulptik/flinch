@@ -109,6 +109,8 @@ pub struct Config {
   pub color_picker_shortcut: String,
   #[serde(default = "defaults::default_last_region_shortcut")]
   pub last_region_shortcut: String,
+  #[serde(default = "defaults::default_history_shortcut")]
+  pub history_shortcut: String,
   /// Seconds every capture waits before it starts: 0 (off), 3, 5 or 10.
   #[serde(default)]
   pub capture_delay: u32,
@@ -223,6 +225,7 @@ impl Default for Config {
       copy_text_shortcut: defaults::default_copy_text_shortcut(),
       color_picker_shortcut: defaults::default_color_picker_shortcut(),
       last_region_shortcut: defaults::default_last_region_shortcut(),
+      history_shortcut: defaults::default_history_shortcut(),
       capture_delay: 0,
       selection_magnifier: defaults::default_selection_magnifier(),
       copy_text_direct: false,

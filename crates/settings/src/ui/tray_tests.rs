@@ -474,6 +474,69 @@ pub(super) fn delay_row_states() {
   window.hide().expect("hide");
 }
 
+/// A tile leaves the window once dragged far enough, once per press; Esc cancels and closes nothing,
+/// and quick look's large picture drags the same way.
+fn drag_out(window: &RecentCapturesWindow, left: f32, top: f32) {
+  use slint::platform::{PointerEventButton, WindowEvent};
+  let drags = Rc::new(RefCell::new(Vec::new()));
+  let received = drags.clone();
+  window.on_drag_out(move |index| received.borrow_mut().push(index));
+  let cancels = Rc::new(Cell::new(0));
+  let received = cancels.clone();
+  window.on_drag_cancel(move || received.set(received.get() + 1));
+  let button = |down: bool, x: f32, y: f32| {
+    let position = slint::LogicalPosition::new(x, y);
+    let button = PointerEventButton::Left;
+    window.window().dispatch_event(if down {
+      WindowEvent::PointerPressed { position, button }
+    } else {
+      WindowEvent::PointerReleased { position, button }
+    });
+  };
+  let (x, y) = (left + 156.0 + 70.0, top + 110.0);
+  window.set_selected(0);
+  hover(window.window(), x, y);
+  button(true, x, y);
+  hover(window.window(), x + 5.0, y - 5.0);
+  assert!(drags.borrow().is_empty(), "a shaky click is no drag");
+  hover(window.window(), x + 9.0, y);
+  hover(window.window(), x + 60.0, y + 200.0);
+  assert_eq!(*drags.borrow(), [1], "one drag, of the pressed tile");
+  assert_eq!(window.get_selected(), 1);
+  assert!(window.get_dragging());
+  crate::interaction_check::key(window.window(), Key::Escape.into());
+  assert_eq!(cancels.get(), 1);
+  assert!(window.window().is_visible(), "Esc only cancels the drag");
+  // The host reports the end while the button is still down.
+  window.set_dragging(false);
+  hover(window.window(), x + 80.0, y + 200.0);
+  assert_eq!(drags.borrow().len(), 1, "a cancelled drag does not restart");
+  button(false, x + 80.0, y + 200.0);
+  // The system's own drag takes the button's release; the next press still drags.
+  button(true, x, y);
+  hover(window.window(), x, y + 9.0);
+  window.window().dispatch_event(WindowEvent::PointerExited);
+  window.set_dragging(false);
+  hover(window.window(), x, y);
+  hover(window.window(), x + 40.0, y);
+  assert_eq!(
+    *drags.borrow(),
+    [1, 1],
+    "moving without the button drags nothing"
+  );
+  crate::interaction_check::key(window.window(), " ".into());
+  assert!(window.get_peeking());
+  let (x, y) = (left + 300.0, top + 150.0);
+  hover(window.window(), x, y);
+  button(true, x, y);
+  hover(window.window(), x + 9.0, y);
+  assert_eq!(*drags.borrow(), [1, 1, 1], "quick look drags its capture");
+  window.set_dragging(false);
+  button(false, x + 9.0, y);
+  crate::interaction_check::key(window.window(), Key::Escape.into());
+  assert!(!window.get_peeking());
+}
+
 /// History: moving from a tile onto its buttons keeps them lit, so each one clicks; a click
 /// chooses a tile and a double-click opens it; Ctrl+F searches and Space opens quick look.
 pub(super) fn recent_captures_window() {
@@ -600,6 +663,11 @@ pub(super) fn recent_captures_window() {
   // Delete moves the chosen capture to the trash.
   key(slint::platform::Key::Delete.into());
   assert_eq!(acts.borrow_mut().pop(), Some((0, "delete".to_string())));
+  drag_out(&window, left, top);
+  slint::platform::update_timers_and_animations();
+  assert!(acts.borrow().is_empty(), "a drag opens nothing");
+  peeks.borrow_mut().clear();
+  window.set_selected(0);
   // Space opens quick look on the chosen tile, the arrows move it, Esc closes it.
   key(" ".into());
   assert!(window.get_peeking());

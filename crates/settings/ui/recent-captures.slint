@@ -93,6 +93,12 @@ export component RecentCapturesWindow inherits Window {
     name-metrics := Text { visible: false; text: root.measure-text; font-size: 13px; }
 
     callback act(int, string);
+    // A tile is dragged out as its file; the host runs the drag and clears `dragging` once it ends.
+    in-out property <bool> dragging: false;
+    callback drag-out(int);
+    callback drag-cancel();
+    // One press starts one drag: after a cancelled or failed one, the button has to go up first.
+    private property <bool> drag-spent;
     callback filter-chosen(int);
     callback search-changed(string);
     callback peek-requested(int);
@@ -153,6 +159,19 @@ export component RecentCapturesWindow inherits Window {
         }
     }
 
+    // Far enough from where the button went down to be a drag and not a click.
+    pure function dragged-away(from-x: length, from-y: length, x: length, y: length) -> bool {
+        return Math.abs((x - from-x) / 1px) > 6 || Math.abs((y - from-y) / 1px) > 6;
+    }
+    function start-drag(index: int) {
+        if root.dragging || root.drag-spent { return; }
+        root.drag-spent = true;
+        Tips.dismiss();
+        root.selected = index;
+        root.dragging = true;
+        root.drag-out(index);
+    }
+
     function open-search() {
         root.peeking = false;
         header.focus-search();
@@ -174,6 +193,10 @@ export component RecentCapturesWindow inherits Window {
 
         keys := FocusScope {
             key-pressed(event) => {
+                if root.dragging {
+                    if event.text == Key.Escape { root.drag-cancel(); }
+                    return accept;
+                }
                 if event.modifiers.control && (event.text == "f" || event.text == "F") { root.open-search(); return accept; }
                 if root.peeking {
                     if event.text == Key.Escape || event.text == " " { root.peeking = false; return accept; }
@@ -282,13 +305,15 @@ export component RecentCapturesWindow inherits Window {
                                             // Everything on the tile sits inside its hover area, so reaching a
                                             // button keeps the tile lit instead of leaving it.
                                             open-hit := TouchArea {
-                                                mouse-cursor: pointer;
+                                                mouse-cursor: root.dragging ? grabbing : pointer;
                                                 changed has-hover => {
                                                     if self.has-hover { Interaction.keyboard-mode = false; root.hovered = index; }
                                                     else if root.hovered == index { root.hovered = -1; }
                                                 }
                                                 clicked => { root.selected = index; keys.focus(); }
                                                 double-clicked => { root.selected = index; keys.focus(); root.act(index, "open"); }
+                                                pointer-event(event) => { if event.kind == PointerEventKind.down { root.drag-spent = false; } }
+                                                moved => { if self.pressed && root.dragged-away(self.pressed-x, self.pressed-y, self.mouse-x, self.mouse-y) { keys.focus(); root.start-drag(index); } }
                                                 picture := Rectangle {
                                                     x: 6px; y: 6px; width: parent.width - 12px; height: root.preview-height;
                                                     border-radius: 6px; background: #111113; clip: true;
@@ -424,6 +449,15 @@ export component RecentCapturesWindow inherits Window {
                             large := Image {
                                 x: 16px; y: 58px; width: parent.width - 32px; height: parent.height - 58px - 16px;
                                 source: root.peek-has-image ? root.peek-image : peek-layer.tile.preview; image-fit: contain;
+                            }
+                            // The large picture drags out like its tile.
+                            TouchArea {
+                                x: large.x; y: large.y; width: large.width; height: large.height;
+                                mouse-cursor: root.dragging ? grabbing : default;
+                                clicked => { keys.focus(); }
+                                scroll-event(event) => { accept }
+                                pointer-event(event) => { if event.kind == PointerEventKind.down { root.drag-spent = false; } }
+                                moved => { if self.pressed && root.dragged-away(self.pressed-x, self.pressed-y, self.mouse-x, self.mouse-y) { keys.focus(); root.start-drag(root.selected); } }
                             }
                             if peek-layer.tile.kind == "video": play := ClickSurface {
                                 x: (parent.width - self.width) / 2; y: large.y + (large.height - self.height) / 2;

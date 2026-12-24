@@ -704,11 +704,13 @@ mod tests {
         name: None,
         position: (0, 0),
         size: (1920, 1080),
+        primary: false,
       },
       crate::x11::Monitor {
         name: None,
         position: (1920, 0),
         size: (1366, 768),
+        primary: false,
       },
     ];
     assert_eq!(

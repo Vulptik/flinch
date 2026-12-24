@@ -181,7 +181,7 @@ fn cards_show_in_their_corner_and_leave_when_clicked() {
   second.duration = Duration::from_secs(2);
   second.position = NotificationPosition::TopLeft;
   show(second).unwrap();
-  let monitor = crate::monitors::list_monitors().into_iter().next().unwrap();
+  let monitor = crate::monitors::get_primary_monitor().unwrap();
   let (right, bottom) = (
     monitor.x + monitor.width as i32,
     monitor.y + monitor.height as i32,

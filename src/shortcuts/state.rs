@@ -39,6 +39,7 @@ pub enum ShortcutType {
   CopyText,
   PickColor,
   LastRegion,
+  History,
   RecordArea,
   RecordFullscreen,
   RecordActiveWindow,

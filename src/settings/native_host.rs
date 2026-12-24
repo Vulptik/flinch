@@ -444,6 +444,7 @@ fn update_conflicts(window: &SettingsWindow, _language: &str) {
     T::CopyText,
     T::PickColor,
     T::LastRegion,
+    T::History,
   ];
   let conflicts = keys.map(|key| {
     statuses

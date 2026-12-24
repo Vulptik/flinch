@@ -59,6 +59,7 @@ pub enum ShortcutAction {
   ScreenshotEdit,
   CopyText,
   PickColor,
+  History,
   LastRegion,
   Gif,
   VideoArea,
@@ -67,13 +68,14 @@ pub enum ShortcutAction {
 }
 
 impl ShortcutAction {
-  pub const ALL: [Self; 11] = [
+  pub const ALL: [Self; 12] = [
     Self::ScreenshotArea,
     Self::ScreenshotFullscreen,
     Self::ScreenshotWindow,
     Self::ScreenshotEdit,
     Self::CopyText,
     Self::PickColor,
+    Self::History,
     Self::LastRegion,
     Self::Gif,
     Self::VideoArea,
@@ -91,6 +93,7 @@ impl ShortcutAction {
       Self::ScreenshotEdit => "screenshot-edit",
       Self::CopyText => "copy-text",
       Self::PickColor => "pick-color",
+      Self::History => "history",
       Self::LastRegion => "last-region",
       Self::Gif => "gif",
       Self::VideoArea => "video-area",
@@ -107,6 +110,7 @@ impl ShortcutAction {
       Self::CopyText => 32,
       Self::PickColor => 34,
       Self::LastRegion => 37,
+      Self::History => 43,
       Self::Gif => 21,
       Self::VideoArea => 22,
       Self::VideoFullscreen => 23,
@@ -209,7 +213,7 @@ pub struct EditDraft {
 
 /// How many preference slots exist: the draft, the inline error list and every presenter that
 /// writes one share this count. Every `slot()` is below it.
-pub const SLOT_COUNT: usize = 43;
+pub const SLOT_COUNT: usize = 44;
 
 impl Default for EditDraft {
   fn default() -> Self {

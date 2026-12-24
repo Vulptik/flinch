@@ -170,7 +170,7 @@ fn expect(edits: &Edits, expected: PreferenceEdit, context: &str) -> Result<(), 
 /// Hotkeys page rows, in visual order: capture target and vertical click position (each field's
 /// centre). A row is 58 px, or 62 px with a description, with a 1 px divider between rows; a
 /// section heading is 44 px.
-pub(crate) const SHORTCUT_ROWS: [(&str, f32); 11] = [
+pub(crate) const SHORTCUT_ROWS: [(&str, f32); 12] = [
   ("screenshot-area", 123.0),
   ("screenshot-fullscreen", 182.0),
   ("screenshot-window", 241.0),
@@ -182,6 +182,7 @@ pub(crate) const SHORTCUT_ROWS: [(&str, f32); 11] = [
   ("video-window", 689.0),
   ("copy-text", 793.0),
   ("pick-color", 854.0),
+  ("history", 915.0),
 ];
 
 /// The footer's links, in window coordinates: the footer is the same on every page.

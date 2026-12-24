@@ -198,12 +198,13 @@ export global SettingsState {
     in property <[string]> shortcut-copy-text;
     in property <[string]> shortcut-pick-color;
     in property <[string]> shortcut-last-region;
+    in property <[string]> shortcut-history;
     in property <[string]> shortcut-gif;
     in property <[string]> shortcut-video-area;
     in property <[string]> shortcut-video-fullscreen;
     in property <[string]> shortcut-video-window;
-    in property <[bool]> shortcut-conflicts: [false, false, false, false, false, false, false, false, false, false, false];
-    in property <[bool]> shortcut-unconfirmed: [false, false, false, false, false, false, false, false, false, false, false];
+    in property <[bool]> shortcut-conflicts: [false, false, false, false, false, false, false, false, false, false, false, false];
+    in property <[bool]> shortcut-unconfirmed: [false, false, false, false, false, false, false, false, false, false, false, false];
     in property <string> filename-preview;
     in property <string> screenshots-path;
     in property <string> together-name;
@@ -220,7 +221,7 @@ export global SettingsState {
     in-out property <string> save-error;
     in-out property <bool> confirm-invalid-close;
     in-out property <int> focus-invalid;
-    in-out property <[string]> field-errors: ["", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", ""];
+    in-out property <[string]> field-errors: ["", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", ""];
     // Settings that only show when they apply. A failed save keeps its row, and its message, in view.
     out property <bool> large-png-shown: format-index == 0 || field-errors[35] != "";
     out property <bool> quality-shown: format-index != 0 || large-png-index == 1 || field-errors[7] != "";
@@ -229,7 +230,7 @@ export global SettingsState {
     out property <[bool]> page-has-error: [
         field-errors[0] != "" || field-errors[1] != "" || field-errors[25] != "",
         field-errors[2] != "" || field-errors[3] != "" || field-errors[4] != "" || field-errors[5] != "",
-        field-errors[18] != "" || field-errors[30] != "" || shortcut-conflicts[7] || shortcut-unconfirmed[7] || field-errors[32] != "" || shortcut-conflicts[8] || shortcut-unconfirmed[8] || field-errors[34] != "" || shortcut-conflicts[9] || shortcut-unconfirmed[9] || field-errors[37] != "" || shortcut-conflicts[10] || shortcut-unconfirmed[10] || field-errors[19] != "" || field-errors[20] != "" || field-errors[21] != "" || field-errors[22] != "" || field-errors[23] != "" || field-errors[24] != "" || shortcut-conflicts[0] || shortcut-unconfirmed[0] || shortcut-conflicts[1] || shortcut-unconfirmed[1] || shortcut-conflicts[2] || shortcut-unconfirmed[2] || shortcut-conflicts[3] || shortcut-unconfirmed[3] || shortcut-conflicts[4] || shortcut-unconfirmed[4] || shortcut-conflicts[5] || shortcut-unconfirmed[5] || shortcut-conflicts[6] || shortcut-unconfirmed[6],
+        field-errors[18] != "" || field-errors[30] != "" || shortcut-conflicts[7] || shortcut-unconfirmed[7] || field-errors[32] != "" || shortcut-conflicts[8] || shortcut-unconfirmed[8] || field-errors[34] != "" || shortcut-conflicts[9] || shortcut-unconfirmed[9] || field-errors[37] != "" || shortcut-conflicts[10] || shortcut-unconfirmed[10] || field-errors[43] != "" || shortcut-conflicts[11] || shortcut-unconfirmed[11] || field-errors[19] != "" || field-errors[20] != "" || field-errors[21] != "" || field-errors[22] != "" || field-errors[23] != "" || field-errors[24] != "" || shortcut-conflicts[0] || shortcut-unconfirmed[0] || shortcut-conflicts[1] || shortcut-unconfirmed[1] || shortcut-conflicts[2] || shortcut-unconfirmed[2] || shortcut-conflicts[3] || shortcut-unconfirmed[3] || shortcut-conflicts[4] || shortcut-unconfirmed[4] || shortcut-conflicts[5] || shortcut-unconfirmed[5] || shortcut-conflicts[6] || shortcut-unconfirmed[6],
         field-errors[6] != "" || field-errors[7] != "" || field-errors[35] != "" || field-errors[8] != "" || field-errors[9] != "" || field-errors[26] != "" || field-errors[39] != "",
         field-errors[10] != "" || field-errors[11] != "" || field-errors[12] != "" || field-errors[13] != "" || field-errors[14] != "" || field-errors[38] != "" || field-errors[40] != "" || field-errors[41] != "" || field-errors[42] != "" || microphone-problem != "",
         field-errors[15] != "" || field-errors[16] != "" || field-errors[17] != "" || field-errors[27] != "" || field-errors[28] != "" || field-errors[29] != "" || filename-error != "" || subfolder-error != "",
@@ -428,6 +429,8 @@ export component Pages inherits VerticalLayout {
             ShortcutRow { error: SettingsState.field-errors[32]; conflicted: SettingsState.shortcut-conflicts[8]; unconfirmed: SettingsState.shortcut-unconfirmed[8]; label: Copy.hotkeys_copy_text; description: Copy.hotkeys_copy_text_description; keycaps: SettingsState.shortcut-copy-text; capturing: SettingsState.capture-target == "copy-text"; capture-request => { SettingsState.capture-request("copy-text"); } clear-request => { SettingsState.clear-request("copy-text"); } }
             Divider {}
             ShortcutRow { error: SettingsState.field-errors[34]; conflicted: SettingsState.shortcut-conflicts[9]; unconfirmed: SettingsState.shortcut-unconfirmed[9]; label: Copy.hotkeys_color_picker; keycaps: SettingsState.shortcut-pick-color; capturing: SettingsState.capture-target == "pick-color"; capture-request => { SettingsState.capture-request("pick-color"); } clear-request => { SettingsState.clear-request("pick-color"); } }
+            Divider {}
+            ShortcutRow { error: SettingsState.field-errors[43]; conflicted: SettingsState.shortcut-conflicts[11]; unconfirmed: SettingsState.shortcut-unconfirmed[11]; label: Copy.hotkeys_history; description: Copy.hotkeys_history_description; keycaps: SettingsState.shortcut-history; capturing: SettingsState.capture-target == "history"; capture-request => { SettingsState.capture-request("history"); } clear-request => { SettingsState.clear-request("history"); } }
         }
     }
     if SettingsState.page == 3: VerticalLayout {

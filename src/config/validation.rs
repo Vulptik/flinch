@@ -165,6 +165,7 @@ impl Config {
     self.copy_text_shortcut = self.copy_text_shortcut.trim().to_string();
     self.color_picker_shortcut = self.color_picker_shortcut.trim().to_string();
     self.last_region_shortcut = self.last_region_shortcut.trim().to_string();
+    self.history_shortcut = self.history_shortcut.trim().to_string();
     self.record_area_shortcut = self.record_area_shortcut.trim().to_string();
     self.record_fullscreen_shortcut = self.record_fullscreen_shortcut.trim().to_string();
     self.record_active_window_shortcut = self.record_active_window_shortcut.trim().to_string();

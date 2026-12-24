@@ -186,6 +186,7 @@ fn portal_label(app: &AppHandle, shortcut_type: ShortcutType) -> String {
     CopyText => (None, "hotkeys_copy_text"),
     PickColor => (None, "hotkeys_color_picker"),
     LastRegion => (None, "hotkeys_last_region"),
+    History => (None, "hotkeys_history"),
   };
   let language = crate::i18n::get_lang(app);
   let text = |key| crate::i18n::native_settings(&language, key);
@@ -781,7 +782,7 @@ mod tests {
   fn shortcut_registry_covers_each_supported_shortcut_type_once() {
     let definitions = shortcut_definitions();
 
-    assert_eq!(definitions.len(), 11);
+    assert_eq!(definitions.len(), 12);
     assert_eq!(definitions[0].shortcut_type, ShortcutType::ScreenshotArea);
     assert_eq!(
       definitions[1].shortcut_type,
@@ -802,5 +803,6 @@ mod tests {
     assert_eq!(definitions[8].shortcut_type, ShortcutType::CopyText);
     assert_eq!(definitions[9].shortcut_type, ShortcutType::PickColor);
     assert_eq!(definitions[10].shortcut_type, ShortcutType::LastRegion);
+    assert_eq!(definitions[11].shortcut_type, ShortcutType::History);
   }
 }

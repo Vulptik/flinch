@@ -19,6 +19,8 @@ pub(crate) mod chrome;
 pub(crate) mod config_actions;
 pub(crate) mod config_service;
 #[cfg(feature = "native-settings")]
+mod drag_out;
+#[cfg(feature = "native-settings")]
 mod microphone;
 #[cfg(feature = "native-settings")]
 pub mod native_host;
@@ -135,6 +137,7 @@ fn shortcut_type(
     ShortcutAction::CopyText => ShortcutType::CopyText,
     ShortcutAction::PickColor => ShortcutType::PickColor,
     ShortcutAction::LastRegion => ShortcutType::LastRegion,
+    ShortcutAction::History => ShortcutType::History,
     ShortcutAction::Gif => ShortcutType::Gif,
     ShortcutAction::VideoArea => ShortcutType::RecordArea,
     ShortcutAction::VideoFullscreen => ShortcutType::RecordFullscreen,
@@ -251,6 +254,7 @@ impl TryFrom<(Config, PreferenceEdit)> for Config {
                   ShortcutType::CopyText => &mut config.copy_text_shortcut,
                   ShortcutType::PickColor => &mut config.color_picker_shortcut,
                   ShortcutType::LastRegion => &mut config.last_region_shortcut,
+                  ShortcutType::History => &mut config.history_shortcut,
                   ShortcutType::Gif => &mut config.gif_shortcut,
                   ShortcutType::RecordArea => &mut config.record_area_shortcut,
                   ShortcutType::RecordFullscreen => &mut config.record_fullscreen_shortcut,
@@ -269,6 +273,7 @@ impl TryFrom<(Config, PreferenceEdit)> for Config {
           ShortcutAction::CopyText => &mut config.copy_text_shortcut,
           ShortcutAction::PickColor => &mut config.color_picker_shortcut,
           ShortcutAction::LastRegion => &mut config.last_region_shortcut,
+          ShortcutAction::History => &mut config.history_shortcut,
           ShortcutAction::Gif => &mut config.gif_shortcut,
           ShortcutAction::VideoArea => &mut config.record_area_shortcut,
           ShortcutAction::VideoFullscreen => &mut config.record_fullscreen_shortcut,
@@ -342,6 +347,7 @@ impl From<&Config> for SettingsSnapshot {
       copy_text_shortcut: config.copy_text_shortcut.clone(),
       color_picker_shortcut: config.color_picker_shortcut.clone(),
       last_region_shortcut: config.last_region_shortcut.clone(),
+      history_shortcut: config.history_shortcut.clone(),
       gif_shortcut: config.gif_shortcut.clone(),
       record_area_shortcut: config.record_area_shortcut.clone(),
       record_fullscreen_shortcut: config.record_fullscreen_shortcut.clone(),

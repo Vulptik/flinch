@@ -185,13 +185,15 @@ fn measure(output: Output) -> Option<Measured> {
   } else {
     scale
   };
+  let logical_position = output.logical_position.unwrap_or((0, 0));
   Some(Measured {
     name: output.name,
     description: output.description,
     native: (u32::try_from(width).ok()?, u32::try_from(height).ok()?),
-    logical_position: output.logical_position.unwrap_or((0, 0)),
+    logical_position,
     logical_size,
     scale,
+    primary: logical_position == (0, 0),
   })
 }
 
@@ -212,8 +214,18 @@ pub(super) fn measured() -> Result<Vec<(usize, Measured)>, String> {
   query().map(measure_all)
 }
 
-/// X11 monitors in screen pixels: their logical space is their pixels.
+/// X11 monitors in screen pixels: their logical space is their pixels. Without a chosen primary
+/// monitor, the one at the origin stands in, else the first.
 fn measure_x11(monitors: Vec<crate::x11::Monitor>) -> Vec<(usize, Measured)> {
+  let primary = monitors
+    .iter()
+    .position(|monitor| monitor.primary)
+    .or_else(|| {
+      monitors
+        .iter()
+        .position(|monitor| monitor.position == (0, 0))
+    })
+    .unwrap_or(0);
   monitors
     .into_iter()
     .enumerate()
@@ -231,6 +243,7 @@ fn measure_x11(monitors: Vec<crate::x11::Monitor>) -> Vec<(usize, Measured)> {
           logical_position: monitor.position,
           logical_size: size,
           scale: 1.0,
+          primary: index == primary,
         },
       ))
     })
@@ -350,11 +363,13 @@ mod tests {
         name: Some("eDP-1".into()),
         position: (0, 0),
         size: (1366, 768),
+        primary: false,
       },
       crate::x11::Monitor {
         name: Some("HDMI-1".into()),
         position: (1366, 0),
         size: (1920, 1080),
+        primary: false,
       },
     ]));
     let rects: Vec<_> = monitors
@@ -389,6 +404,33 @@ mod tests {
       ]
     );
     assert_eq!(monitors[1].1.name, "HDMI-1");
+  }
+
+  /// Regression: the monitor at the origin always counted as primary, so notifications showed on
+  /// the left monitor when the user's primary was the right one.
+  #[test]
+  fn the_primary_x11_monitor_is_the_chosen_one_wherever_it_sits() {
+    let primary = |monitors: [((i32, i32), bool); 2]| -> Vec<bool> {
+      let monitors = monitors.map(|(position, primary)| crate::x11::Monitor {
+        name: None,
+        position,
+        size: (1280, 720),
+        primary,
+      });
+      arrange(&measure_x11(monitors.into()))
+        .iter()
+        .map(|(_, monitor, _)| monitor.is_primary)
+        .collect()
+    };
+    let (left, right) = ((0, 0), (1280, 0));
+    assert_eq!(primary([(left, false), (right, true)]), [false, true]);
+    assert_eq!(primary([(left, true), (right, false)]), [true, false]);
+    // None chosen: the one at the origin, whatever its place in the list, else the first.
+    assert_eq!(primary([(right, false), (left, false)]), [false, true]);
+    assert_eq!(
+      primary([((0, 200), false), ((1280, 100), false)]),
+      [true, false]
+    );
   }
 
   #[test]

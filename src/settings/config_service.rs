@@ -408,6 +408,7 @@ mod tests {
       (ShortcutAction::CopyText, "copy_text_shortcut"),
       (ShortcutAction::PickColor, "color_picker_shortcut"),
       (ShortcutAction::LastRegion, "last_region_shortcut"),
+      (ShortcutAction::History, "history_shortcut"),
       (ShortcutAction::Gif, "gif_shortcut"),
       (ShortcutAction::VideoArea, "record_area_shortcut"),
       (

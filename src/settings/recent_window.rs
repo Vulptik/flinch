@@ -3,7 +3,7 @@
 //! owner thread; workers list the captures (their files may sit on a slow drive), read their
 //! previews and quick look pictures, delivering each as it is ready.
 
-use super::placement;
+use super::{drag_out, placement};
 use crate::app::context::AppHandle;
 use crate::recent_captures::{self, Action, CaptureKind, RecentCapture, previews};
 use flinch_settings::slint::{
@@ -91,6 +91,7 @@ pub(crate) fn refresh() {
 }
 
 pub(super) fn shutdown() {
+  drag_out::detach();
   VIEW.with(|view| {
     if let Some(view) = view.borrow_mut().take()
       && let Err(error) = view.window.hide()
@@ -140,6 +141,7 @@ fn show(app: &AppHandle, activation: Option<String>) -> Result<(), String> {
   window.window().set_minimized(false);
   window.show().map_err(|error| error.to_string())?;
   placement::come_forward(&window, activation);
+  drag_out::attach(&window);
   #[cfg(target_os = "macos")]
   crate::app::platform::place_window_buttons(window.as_weak());
   window.invoke_focus_grid();
@@ -158,6 +160,9 @@ fn create(app: &AppHandle) -> Result<RecentCapturesWindow, String> {
   });
   let acting = app.clone();
   window.on_act(move |index, action| act(&acting, index, action.as_str()));
+  let dragging = app.clone();
+  window.on_drag_out(move |index| drag(&dragging, index));
+  window.on_drag_cancel(drag_out::cancel);
   window.on_filter_chosen(choose_filter);
   window.on_search_changed(search);
   window.on_peek_requested(peek);
@@ -226,6 +231,7 @@ fn set_labels(app: &AppHandle, window: &RecentCapturesWindow) {
 
 /// Hidden windows keep nothing: previews are read again from disk on the next open.
 fn close() {
+  drag_out::detach();
   VIEW.with(|view| {
     if let Some(view) = view.borrow_mut().as_mut() {
       GENERATION.fetch_add(1, Ordering::AcqRel);
@@ -680,6 +686,49 @@ fn act(app: &AppHandle, index: i32, action: &str) {
     _ => return,
   };
   crate::app::runtime::spawn(recent_captures::act(app.clone(), capture, action));
+}
+
+/// A tile was dragged far enough to leave the window with its file.
+fn drag(app: &AppHandle, index: i32) {
+  let dragged = VIEW.with(|view| {
+    let view = view.borrow();
+    let view = view.as_ref()?;
+    let capture = view.shown.get(usize::try_from(index).ok()?)?;
+    let picture = view
+      .previews
+      .get(&key(capture))
+      .and_then(|preview| drag_out::Picture::of(preview, view.window.window().scale_factor()));
+    Some((view.window.clone_strong(), capture.path.clone(), picture))
+  });
+  let Some((window, path, picture)) = dragged else {
+    drag_ended(Ok(()));
+    return;
+  };
+  if !path.is_file() {
+    recent_captures::report_missing(app, &path);
+    drag_ended(Ok(()));
+    return;
+  }
+  if let Err(error) = drag_out::start(&window, &path, picture) {
+    drag_ended(Err(error));
+  }
+}
+
+/// The capture was dropped, or the drag was cancelled or could not start.
+pub(super) fn drag_ended(result: Result<(), String>) {
+  let app = VIEW.with(|view| {
+    let view = view.borrow();
+    let view = view.as_ref()?;
+    view.window.set_dragging(false);
+    Some(view.app.clone())
+  });
+  if let Err(error) = result {
+    tracing::error!(%error, "Cannot drag a capture out of History");
+    if let Some(app) = app {
+      let labels = crate::i18n::tray(&crate::i18n::get_lang(&app));
+      crate::notifications::show_error(&app, labels.recent, "recent_error_drag");
+    }
+  }
 }
 
 /// The largest quick look picture kept for a screenshot; the window shows it scaled to fit.

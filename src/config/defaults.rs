@@ -61,6 +61,11 @@ pub fn default_last_region_shortcut() -> String {
   String::new()
 }
 
+/// Unassigned by default so an update never takes a key from another app.
+pub fn default_history_shortcut() -> String {
+  String::new()
+}
+
 pub fn default_screenshot_format() -> ScreenshotFormat {
   ScreenshotFormat::Png
 }
