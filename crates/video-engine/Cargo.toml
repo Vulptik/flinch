@@ -49,7 +49,7 @@ rusty_aac = "=2.3.1"
 # Pure-Rust H.264 decoder (BSD-2) for GIF from a finished recording. Pinned: a decoder reads
 # untrusted bytes, so updates go through the golden test. No default features: its default
 # `global-alloc` installs a global allocator, which the app already chooses.
-rusty_h264-decoder = { version = "=0.17.4", default-features = false, features = ["std", "asm"] }
+rusty_h264-decoder = { version = "=0.19.0", default-features = false, features = ["std", "asm"] }
 
 # ScreenCaptureKit capture and VideoToolbox H.264.
 [target.'cfg(target_os = "macos")'.dependencies]
