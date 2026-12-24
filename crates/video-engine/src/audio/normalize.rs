@@ -113,6 +113,8 @@ pub struct Normalizer {
   source_tolerance: u64,
   ready: u64,
   observed_qpc: Option<u64>,
+  /// This endpoint's dating bias; the diagnostics keep the largest of every endpoint.
+  causal_lead: u64,
   diagnostics: AudioDiagnostics,
 }
 impl Default for Normalizer {
@@ -132,6 +134,7 @@ impl Default for Normalizer {
       source_tolerance: 0,
       ready: 0,
       observed_qpc: None,
+      causal_lead: 0,
       diagnostics: AudioDiagnostics {
         filter_lookahead_frames: SincResampler::LOOKAHEAD_FRAMES,
         ..Default::default()
@@ -166,6 +169,24 @@ impl Normalizer {
     self.source_tolerance = 0;
     self.observed_qpc = None;
   }
+  /// The packets from here on come from a newly opened endpoint. Its positions, rate and dating
+  /// bias have nothing to do with the previous one's, so nothing of that stream may order,
+  /// continue or re-date them; what it already delivered is placed first.
+  pub fn new_endpoint(&mut self) -> Result<()> {
+    if self.mapping.is_some() {
+      while !self.queue.is_empty() {
+        let packet = self.pop()?;
+        self.normalize(packet, None)?;
+      }
+      self.flush(None)?;
+    }
+    self.source_end = None;
+    self.next_position = None;
+    self.outliers = 0;
+    self.source_tolerance = 0;
+    self.causal_lead = 0;
+    Ok(())
+  }
   pub fn mapped(&self) -> bool {
     self.mapping.is_some()
   }
@@ -190,11 +211,10 @@ impl Normalizer {
     // largest such lead is a lower bound on the endpoint's dating bias and is removed.
     if let Some(read) = packet.read_qpc_100ns {
       let lead = packet.qpc_100ns.saturating_sub(read);
-      self.diagnostics.causal_lead_100ns = self.diagnostics.causal_lead_100ns.max(lead);
+      self.causal_lead = self.causal_lead.max(lead);
+      self.diagnostics.causal_lead_100ns = self.diagnostics.causal_lead_100ns.max(self.causal_lead);
     }
-    packet.qpc_100ns = packet
-      .qpc_100ns
-      .saturating_sub(self.diagnostics.causal_lead_100ns);
+    packet.qpc_100ns = packet.qpc_100ns.saturating_sub(self.causal_lead);
     // AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR. The raw flag is retained, never substituted for QPC dating.
     self.diagnostics.invalid_timestamp_packets = self
       .diagnostics

@@ -1,7 +1,8 @@
 //! Linux's session pieces for the shared recorder: the software pipeline's CPU pictures
 //! (`crate::software`), the x264 encoder service, the fragmented MP4 writer, `/proc` resource
 //! samples and the monotonic clock; audio is the shared audio owner with PipeWire and rusty_aac
-//! (`audio`). Cursor composition and click highlights come later.
+//! (`audio`). The screen sources draw the pointer themselves; click highlights need the pointer and
+//! its buttons, which only the X11 source has.
 use super::encoder::X264Service;
 use crate::software::{
   frames::{Absent, Capture, Frames, NoGpuTimers, Sleeper, qpc},
@@ -58,7 +59,7 @@ impl Media for Software {
   type Gpu = Frames;
   type Capture = Capture<super::session::Stream>;
   type Compositor = Absent;
-  type Clicks = Absent;
+  type Clicks = crate::software::clicks::ClickLayer;
   type GpuTimers = NoGpuTimers;
   type Encoder = X264Service;
   type Writer = crate::writer::Writer<Mp4Writer>;

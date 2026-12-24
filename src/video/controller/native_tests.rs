@@ -731,7 +731,7 @@ fn the_stop_check_holds_the_file_to_the_engine_claims_and_the_app_clock() {
   let video = (b"vide", b"avc1", 300, 100_000_000);
   let sound = (b"soun", b"mp4a", 469, 100_053_333);
   let check = |inspection: &Inspection, audio: bool, elapsed: Duration| {
-    native::check_output(inspection, &claimed, audio, 30, elapsed)
+    native::check_output(inspection, &claimed, usize::from(audio), 30, elapsed)
   };
   assert_eq!(check(&inspection(&[video]), false, ten), Ok(()));
   assert_eq!(check(&inspection(&[video, sound]), true, ten), Ok(()));
@@ -794,6 +794,16 @@ fn the_stop_check_holds_the_file_to_the_engine_claims_and_the_app_clock() {
     let reason = check(&inspection, audio, elapsed).expect_err(expected);
     assert!(reason.contains(expected), "{expected}: {reason}");
   }
+  // Separate tracks: all of them are there, and each one lasts as long as the video.
+  let separate = |tracks: &[_]| native::check_output(&inspection(tracks), &claimed, 3, 30, ten);
+  assert_eq!(separate(&[video, sound, sound, sound]), Ok(()));
+  assert!(separate(&[video, sound]).is_err());
+  let short = (b"soun", b"mp4a", 400, 90_000_000);
+  assert!(
+    separate(&[video, sound, sound, short])
+      .expect_err("a short microphone track")
+      .contains("audio ends")
+  );
   let mut late = inspection(&[video]);
   late.track_media[0].start_100ns = Some(333_333);
   assert!(check(&late, false, ten).is_err());
@@ -1318,7 +1328,7 @@ fn a_microphone_without_system_audio_publishes_its_audio_track() {
   use crate::video::config::{AudioConfig, MicrophoneConfig};
   let config = VideoConfig {
     audio: AudioConfig { enabled: false },
-    microphone: Some(MicrophoneConfig { device: None }),
+    microphone: Some(MicrophoneConfig::default()),
     ..VideoConfig::default()
   };
   assert!(config.audio_track());
@@ -1383,7 +1393,7 @@ fn the_microphone_mutes_and_unmutes_only_while_a_recording_with_one_runs() {
   let fixture = fixture();
   let mut recorder = VideoRecorder::new(VideoConfig {
     audio: AudioConfig { enabled: false },
-    microphone: Some(MicrophoneConfig { device: None }),
+    microphone: Some(MicrophoneConfig::default()),
     ..VideoConfig::default()
   });
   start(
@@ -1411,4 +1421,10 @@ fn the_microphone_mutes_and_unmutes_only_while_a_recording_with_one_runs() {
     .microphone_lost
     .store(true, Ordering::Release);
   assert_eq!(recorder.microphone(), Some(MicrophoneState::Lost));
+  // Back again, it is as the user left it.
+  fixture
+    .script
+    .microphone_lost
+    .store(false, Ordering::Release);
+  assert_eq!(recorder.microphone(), Some(MicrophoneState::Muted));
 }

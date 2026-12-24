@@ -194,6 +194,7 @@ impl TryFrom<(Config, PreferenceEdit)> for Config {
       ShowClicks(value) => config.show_clicks = value,
       GifShowClicks(value) => config.gif_show_clicks = value,
       RecordMicrophone(value) => config.record_microphone = value,
+      SeparateAudio(value) => config.separate_audio_tracks = value,
       Microphone(choice) => {
         (config.microphone_device, config.microphone_name) = match choice {
           Some(choice) => (Some(choice.id), Some(choice.name)),
@@ -317,6 +318,7 @@ impl From<&Config> for SettingsSnapshot {
       show_clicks: config.show_clicks,
       gif_show_clicks: config.gif_show_clicks,
       record_microphone: config.record_microphone,
+      separate_audio_tracks: config.separate_audio_tracks,
       microphone_device: config.microphone_device.clone(),
       microphone_name: config.microphone_name.clone(),
       selection_magnifier: config.selection_magnifier,

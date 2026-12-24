@@ -21,6 +21,11 @@ pub(crate) fn session() -> bool {
   )
 }
 
+/// Whether recordings read the X screen itself. The sandbox keeps to the portal.
+pub(crate) fn recorded_directly() -> bool {
+  session() && !crate::app::desktop_entry::sandboxed()
+}
+
 fn session_from(session_type: Option<&str>, wayland_display: bool, display: bool) -> bool {
   display && !wayland_display && session_type != Some("wayland")
 }

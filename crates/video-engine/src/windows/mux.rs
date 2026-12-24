@@ -176,7 +176,7 @@ pub fn sample_bytes(sample: &IMFSample) -> Result<Vec<u8>> {
 /// 8.3 ms for the rest of a run). The final packet of each track keeps its encoder duration, except
 /// that the final video packet reaches the stop cut when one is given.
 #[derive(Default)]
-struct Lookahead([Option<EncodedPacket>; 2]);
+struct Lookahead([Option<EncodedPacket>; Track::COUNT]);
 impl Lookahead {
   /// Hold `next` and release the previous packet of its track with an exact duration.
   fn exchange(&mut self, index: usize, next: EncodedPacket) -> Result<Option<EncodedPacket>> {
@@ -226,8 +226,9 @@ pub(crate) struct Mux {
   writer: IMFSinkWriter,
   _sink: IMFMediaSink,
   _stream: IMFByteStream,
-  audio: bool,
-  last: [Option<i64>; 2],
+  /// Audio tracks the file has.
+  audio: usize,
+  last: [Option<i64>; Track::COUNT],
   pending: Lookahead,
 }
 impl Mux {
@@ -237,10 +238,10 @@ impl Mux {
     height: u32,
     fps: u32,
     extra: &[u8],
-    audio_extra: Option<&[u8]>,
+    layout: Option<&AudioLayout>,
   ) -> Result<Self> {
     let video = video_type(width, height, fps, extra)?;
-    let audio = if let Some(extra) = audio_extra {
+    let audio = if let Some(AudioLayout { extra, .. }) = layout {
       let a = audio_type(true)?;
       // SAFETY: AAC encoder output type's user data has the documented WAVEFORMAT/ASC representation.
       unsafe { a.SetBlob(&MF_MT_USER_DATA, extra) }
@@ -267,14 +268,32 @@ impl Mux {
     .map_err(|e| EngineError::native("native MP4 file", e))?;
     // Fragments are kept clear of Windows players' 256 KiB reads as they are written.
     let stream = super::aligned::AlignedStream::wrap(stream, crate::interop::READ_CHUNK);
-    Self::over(stream, video, audio)
+    Self::over(
+      stream,
+      video,
+      audio,
+      layout.map_or(0, |layout| layout.tracks.len()),
+    )
   }
-  /// Build the fragmented-MP4 sink writer over `stream`.
-  fn over(stream: IMFByteStream, video: IMFMediaType, audio: Option<IMFMediaType>) -> Result<Self> {
+  /// Build the fragmented-MP4 sink writer over `stream`, with `tracks` audio tracks of one type.
+  fn over(
+    stream: IMFByteStream,
+    video: IMFMediaType,
+    audio: Option<IMFMediaType>,
+    tracks: usize,
+  ) -> Result<Self> {
     // SAFETY: all objects remain on the writer thread that owns this mux.
     unsafe {
       let sink = MFCreateFMPEG4MediaSink(&stream, &video, audio.as_ref())
         .map_err(|e| EngineError::native("fragmented MP4 sink", e))?;
+      if let Some(audio) = &audio {
+        // The sink starts with the video and one audio stream, numbered 1 and 2; it takes more.
+        for index in 1..tracks {
+          sink
+            .AddStreamSink(index as u32 + 2, audio)
+            .map_err(|e| EngineError::native("further audio track", e))?;
+        }
+      }
       let mut attributes = None;
       MFCreateAttributes(&mut attributes, 4)
         .map_err(|e| EngineError::native("writer attributes", e))?;
@@ -291,9 +310,11 @@ impl Mux {
         .SetInputMediaType(0, &video, None)
         .map_err(|e| EngineError::native("compressed video input", e))?;
       if let Some(audio) = &audio {
-        writer
-          .SetInputMediaType(1, audio, None)
-          .map_err(|e| EngineError::native("compressed audio input", e))?;
+        for index in 1..=tracks {
+          writer
+            .SetInputMediaType(index as u32, audio, None)
+            .map_err(|e| EngineError::native("compressed audio input", e))?;
+        }
       }
       writer
         .BeginWriting()
@@ -302,17 +323,19 @@ impl Mux {
         writer,
         _sink: sink,
         _stream: stream,
-        audio: audio.is_some(),
-        last: [None, None],
+        audio: tracks,
+        last: [None; Track::COUNT],
         pending: Lookahead::default(),
       })
     }
   }
   fn write(&mut self, packet: EncodedPacket) -> Result<()> {
     packet.validate()?;
-    let index = if packet.track == Track::Video { 0 } else { 1 };
-    if index == 1 && !self.audio {
-      return Err(EngineError::protocol("Audio packet for silent session"));
+    let index = packet.track.index();
+    if index > self.audio {
+      return Err(EngineError::protocol(
+        "Audio packet for a track this session does not have",
+      ));
     }
     if packet.pts < 0
       || packet.dts != packet.pts
@@ -381,9 +404,9 @@ impl crate::writer::Container for Mux {
     height: u32,
     fps: u32,
     extra: &[u8],
-    audio_extra: Option<&[u8]>,
+    audio: Option<&AudioLayout>,
   ) -> Result<Self> {
-    Mux::new(path, width, height, fps, extra, audio_extra)
+    Mux::new(path, width, height, fps, extra, audio)
   }
   fn write(&mut self, packet: EncodedPacket) -> Result<()> {
     Mux::write(self, packet)
@@ -419,7 +442,7 @@ pub(crate) fn write_fixture_over(
   height: u32,
 ) {
   let video = video_type(width, height, 60, &fixture.video_extra).expect("video type");
-  write_packets(Mux::over(stream, video, None).expect("sink"), fixture);
+  write_packets(Mux::over(stream, video, None, 0).expect("sink"), fixture);
 }
 #[cfg(test)]
 #[allow(clippy::expect_used)]
@@ -467,7 +490,11 @@ mod tests {
       .expect("long");
     assert_eq!(second.map(|p| (p.pts, p.duration)), Some((83_333, 250_000)));
     assert!(pending.exchange(0, packet(Track::Video, 333_333)).is_err());
-    assert!(pending.exchange(2, packet(Track::Video, 999_999)).is_err());
+    assert!(
+      pending
+        .exchange(Track::COUNT, packet(Track::Video, 999_999))
+        .is_err()
+    );
     let rest: Vec<_> = pending
       .drain(None)
       .expect("held packets")
@@ -533,7 +560,7 @@ mod tests {
       sink.finish_at(video_end).expect("finalize");
       let inspection = crate::recovery::inspect(&path).expect("inspect");
       assert_eq!(
-        inspection.validate_recording(false, 60, cut).is_ok(),
+        inspection.validate_recording(0, 60, cut).is_ok(),
         valid,
         "{name}"
       );
@@ -571,6 +598,70 @@ mod tests {
     );
   }
   #[test]
+  fn separate_audio_tracks_are_written_beside_the_mix() {
+    let _com = super::super::Apartment::new().expect("COM");
+    let _mf = super::super::MediaRuntime::new().expect("MF");
+    let fixture = super::super::fixtures::media(3);
+    let packets = fixture.audio.len() as u64;
+    let t = tempfile::tempdir().expect("fixture directory");
+    let path = std::env::var_os("FLINCH_TRACKS_SAMPLE")
+      .map_or_else(|| t.path().join("tracks.mp4"), std::path::PathBuf::from);
+    let tracks: &'static [Track] = &[Track::Audio, Track::SystemAudio, Track::MicrophoneAudio];
+    let mut sink = Mux::new(
+      &path,
+      512,
+      64,
+      60,
+      &fixture.video_extra,
+      Some(&AudioLayout {
+        extra: fixture.audio_extra.clone(),
+        tracks,
+      }),
+    )
+    .expect("sink with three audio tracks");
+    let mut all = fixture.video;
+    for track in tracks {
+      all.extend(fixture.audio.iter().cloned().map(|packet| EncodedPacket {
+        track: *track,
+        ..packet
+      }));
+    }
+    all.sort_by_key(|packet| packet.pts);
+    for packet in all {
+      sink.write(packet).expect("packet");
+    }
+    sink.finish().expect("finalize");
+    crate::interop::realign(&path, || Ok(())).expect("realign");
+    assert_eq!(
+      crate::interop::prefer_first_audio(&path).expect("default track"),
+      2
+    );
+    let bytes = std::fs::read(&path).expect("file");
+    let enabled: Vec<(bool, u8)> = bytes
+      .windows(4)
+      .enumerate()
+      .filter(|(_, kind)| kind == b"tkhd")
+      .map(|(at, _)| (bytes[at + 7] & 1 == 1, bytes[at + 39]))
+      .collect();
+    // (switched on, alternate group): the video, then the mix, system audio and the microphone.
+    assert_eq!(enabled, [(true, 0), (true, 1), (false, 1), (false, 1)]);
+    let report = super::super::verify::verify(&path, true).expect("decoded");
+    assert_eq!(report.video_frames, 180);
+    let structure = &report.structure;
+    assert_eq!(structure.chunk_straddles, 0);
+    structure
+      .validate_recording(3, 60, 3 * crate::time::SECOND)
+      .expect("every track spans the recording");
+    structure
+      .validate_packet_counts(180, &[packets; 3])
+      .expect("every packet of every track");
+    assert!(
+      structure
+        .validate_recording(1, 60, 3 * crate::time::SECOND)
+        .is_err()
+    );
+  }
+  #[test]
   fn windows_compressed_sink_and_software_decoders_preserve_numbered_and_audio_markers() {
     let _com = super::super::Apartment::new().expect("COM");
     let _mf = super::super::MediaRuntime::new().expect("MF");
@@ -584,7 +675,10 @@ mod tests {
       64,
       60,
       &fixture.video_extra,
-      Some(&fixture.audio_extra),
+      Some(&AudioLayout {
+        extra: fixture.audio_extra.clone(),
+        tracks: &[Track::Audio],
+      }),
     )
     .expect("native compressed sink");
     let first = fixture.video[0].clone();
@@ -610,36 +704,36 @@ mod tests {
     assert!(report.structure.decoded);
     report
       .structure
-      .validate_packet_counts(180, expected_audio_packets)
+      .validate_packet_counts(180, &[expected_audio_packets])
       .expect("all submitted native packets retained");
     assert!(
       report
         .structure
-        .validate_packet_counts(181, expected_audio_packets)
+        .validate_packet_counts(181, &[expected_audio_packets])
         .is_err(),
       "matching endpoints cannot hide a missing video packet"
     );
     assert!(
       report
         .structure
-        .validate_packet_counts(180, expected_audio_packets + 1)
+        .validate_packet_counts(180, &[expected_audio_packets + 1])
         .is_err(),
       "matching endpoints cannot hide a missing AAC packet"
     );
     report
       .structure
-      .validate_recording(true, 60, 3 * crate::time::SECOND)
+      .validate_recording(1, 60, 3 * crate::time::SECOND)
       .expect("decoded file also matches requested tracks and cutoff");
     assert!(
       report
         .structure
-        .validate_recording(false, 60, 3 * crate::time::SECOND)
+        .validate_recording(0, 60, 3 * crate::time::SECOND)
         .is_err()
     );
     assert!(
       report
         .structure
-        .validate_recording(true, 60, 6 * crate::time::SECOND)
+        .validate_recording(1, 60, 6 * crate::time::SECOND)
         .is_err(),
       "agreeing tracks cannot conceal a shortened recording"
     );
@@ -657,7 +751,7 @@ mod tests {
       let inspected = crate::recovery::inspect(&changed).expect("still structurally valid");
       assert!(
         inspected
-          .validate_recording(true, 60, 3 * crate::time::SECOND)
+          .validate_recording(1, 60, 3 * crate::time::SECOND)
           .is_err(),
         "structural validity must not accept wrong stream identities"
       );
@@ -728,7 +822,7 @@ mod tests {
       match writer.check() {
         Err(error) => {
           assert_eq!(error.kind, ErrorKind::Protocol);
-          assert!(error.reason.contains("Audio packet for silent session"));
+          assert!(error.reason.contains("Audio packet for a track"));
           break;
         },
         Ok(()) => {

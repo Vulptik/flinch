@@ -1,3 +1,6 @@
+#[cfg(target_os = "linux")]
+#[path = "card_linux.rs"]
+mod card;
 #[cfg(windows)]
 mod manager;
 #[cfg(target_os = "linux")]
@@ -17,7 +20,7 @@ mod types;
 #[cfg(windows)]
 pub use manager::NotificationManager;
 #[cfg(not(windows))]
-pub(crate) use manager::duration_managed_by_desktop;
+pub(crate) use manager::settings_applied;
 #[cfg(not(windows))]
 pub(crate) use manager::show_text as show_desktop_text;
 #[cfg(not(windows))]

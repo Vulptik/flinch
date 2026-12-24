@@ -33,7 +33,7 @@ fn processing_stop_response() -> crate::commands::video::RecordingStopResponse {
 pub(crate) fn stop_video_recorder_blocking(app: &AppHandle) -> Result<Option<PathBuf>, String> {
   let recorder = Arc::clone(&app.state::<VideoRecorderState>().inner().0);
 
-  let (result, microphone_lost) = {
+  let (result, microphone_interrupted) = {
     let mut guard = crate::state::lock_recorder(&recorder)?;
     if !can_stop_recording(guard.status()) {
       return Ok(None);
@@ -42,12 +42,12 @@ pub(crate) fn stop_video_recorder_blocking(app: &AppHandle) -> Result<Option<Pat
       .stop_recording()
       .map(Some)
       .map_err(|e| crate::commands::ipc_context("Failed to stop recording", e));
-    (result, guard.take_microphone_lost())
+    (result, guard.take_microphone_interrupted())
   };
 
   crate::screenshot::release_capture_idle_memory();
   // Said after the recording, never during it: notifications would land in the video.
-  if microphone_lost && result.is_ok() {
+  if microphone_interrupted && result.is_ok() {
     match crate::i18n::native_settings(&crate::i18n::get_lang(app), "recording_microphone_lost") {
       Ok(title) => {
         crate::notifications::show_error(app, &title, "notification_error_microphone_lost");

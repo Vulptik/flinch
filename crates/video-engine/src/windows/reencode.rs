@@ -10,7 +10,13 @@
 //! they rank settings against each other, not against the screen. No desktop, audio, window or
 //! input is touched.
 use super::{encoding::EncoderService, gpu, mux, verify};
-use crate::{EngineError, ErrorKind, Result, recovery, time, types::*, watchdog::Watchdog};
+use crate::{
+  EngineError, ErrorKind, Result,
+  keyframes::{KeyframePacer, Keyframes},
+  recovery, time,
+  types::*,
+  watchdog::Watchdog,
+};
 use serde::Serialize;
 use std::{
   collections::VecDeque,
@@ -70,7 +76,8 @@ pub struct ReencodeReport {
   pub average_mbps: f64,
   pub megabytes_per_minute: f64,
   pub keyframes: u64,
-  /// Share of the video bytes spent on keyframes (forced every `KEYFRAME_SECONDS`, as in recordings).
+  /// Share of the video bytes spent on keyframes (paced as in recordings unless a fixed period
+  /// was asked for).
   pub keyframe_bytes: u64,
   pub video_bytes: u64,
   /// Decode, conversion and encode together; a lower bound on the encoder's own rate.
@@ -84,6 +91,7 @@ pub fn reencode(
   output: &Path,
   encoder: EncoderKind,
   quality: Quality,
+  keyframes: Keyframes,
   adapter: AdapterChoice,
 ) -> Result<ReencodeReport> {
   let _com = super::Apartment::new()?;
@@ -106,6 +114,13 @@ pub fn reencode(
     ));
   }
   probe(&quality)?;
+  if matches!(keyframes, Keyframes::Every(seconds) if !(1..=KEYFRAME_SECONDS).contains(&seconds)) {
+    return Err(EngineError::new(
+      ErrorKind::Capability,
+      "reencode keyframes",
+      format!("A fixed keyframe period takes 1 to {KEYFRAME_SECONDS} seconds"),
+    ));
+  }
   if output.exists() {
     return Err(EngineError::new(
       ErrorKind::Io,
@@ -128,7 +143,9 @@ pub fn reencode(
     AdapterChoice::Warp => warp_adapter()?,
   };
   let partial = partial_path(output)?;
-  let encoded = encode(input, &partial, &adapter, encoder, quality, budget);
+  let encoded = encode(
+    input, &partial, &adapter, encoder, quality, keyframes, budget,
+  );
   let encoded = match encoded.and_then(|encoded| {
     crate::artifact::move_no_replace(&partial, output, "reencode publish").map(|()| encoded)
   }) {
@@ -189,6 +206,7 @@ fn probe(quality: &Quality) -> Result<()> {
     audio_device: None,
     microphone: false,
     microphone_device: None,
+    separate_audio: false,
     output: "reencode.mp4".into(),
     trace_frames: false,
     region: None,
@@ -372,19 +390,14 @@ fn cadence(duration: i64) -> Result<u32> {
     })
 }
 
-/// Forced keyframes on the recorder's two-second slot boundaries: the slot index of a picture
-/// (from its time since the first) starts a new group, as `runtime` forces them.
-fn keyframe(at_100ns: u64, fps: u32, group: &mut Option<u64>) -> Result<bool> {
+/// The recorder's slot index of a picture, from its time since the first.
+fn slot_index(at_100ns: u64, fps: u32) -> Result<u64> {
   // Nearest slot: frame times are rounded to 100 ns, so neither floor nor ceiling is safe.
-  let slot = u64::try_from(
+  u64::try_from(
     (u128::from(at_100ns) * u128::from(fps) + u128::from(time::SECOND / 2))
       / u128::from(time::SECOND),
   )
-  .map_err(|_| EngineError::protocol("Frame index overflow"))?;
-  let current = slot / u64::from(keyframe_interval(fps));
-  let key = *group != Some(current);
-  *group = Some(current);
-  Ok(key)
+  .map_err(|_| EngineError::protocol("Frame index overflow"))
 }
 
 fn bgra(rgb: &[u8], out: &mut Vec<u8>) {
@@ -412,6 +425,7 @@ struct Encoded {
 struct Sink {
   writer: mux::Writer,
   queue: VecDeque<EncodedPacket>,
+  pacer: KeyframePacer,
   keyframes: u64,
   keyframe_bytes: u64,
   video_bytes: u64,
@@ -421,6 +435,7 @@ impl Sink {
     while let Some(packet) = service.poll()? {
       let bytes = packet.data.len() as u64;
       self.video_bytes += bytes;
+      self.pacer.encoded(packet.keyframe, bytes);
       if packet.keyframe {
         self.keyframes += 1;
         self.keyframe_bytes += bytes;
@@ -480,6 +495,7 @@ fn encode(
   adapter: &IDXGIAdapter1,
   encoder: EncoderKind,
   quality: Quality,
+  keyframes: Keyframes,
   budget: Duration,
 ) -> Result<Encoded> {
   let started = Instant::now();
@@ -504,6 +520,7 @@ fn encode(
     audio_device: None,
     microphone: false,
     microphone_device: None,
+    separate_audio: false,
     output: output.to_path_buf(),
     trace_frames: false,
     region: None,
@@ -529,13 +546,13 @@ fn encode(
   let mut sink = Sink {
     writer,
     queue: VecDeque::new(),
+    pacer: KeyframePacer::new(fps, keyframes),
     keyframes: 0,
     keyframe_bytes: 0,
     video_bytes: 0,
   };
   let origin = first.pts;
   let (mut rgb, mut image) = (Vec::new(), Vec::new());
-  let mut group = None;
   let mut frames = 0u64;
   let mut end = 0u64;
   let mut next = Some(first);
@@ -565,7 +582,8 @@ fn encode(
     let at = u64::try_from(picture.pts - origin)
       .map_err(|_| EngineError::protocol("Reference time precedes its first frame"))?;
     let duration = picture.duration as u64;
-    let key = keyframe(at, fps, &mut group)?;
+    let index = slot_index(at, fps)?;
+    let key = sink.pacer.due(index);
     retry_until(
       &mut (&mut service, &mut sink),
       deadline,
@@ -573,6 +591,9 @@ fn encode(
       |(service, _)| service.submit(&gpu.surfaces[slot as usize], slot, at, duration, key),
       feed_writer,
     )?;
+    if key {
+      sink.pacer.submitted(index);
+    }
     feed_writer(&mut (&mut service, &mut sink))?;
     frames += 1;
     end = at + duration;

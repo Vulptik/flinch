@@ -9,7 +9,7 @@
 use super::aac::PRIMING_FRAMES;
 use crate::{
   EngineError, ErrorKind, Result,
-  types::{EncodedPacket, Track},
+  types::{AudioLayout, EncodedPacket, Track},
 };
 use std::{
   fs::File,
@@ -21,7 +21,6 @@ use std::{
 const TIMESCALE: u32 = 10_000_000;
 /// Audio ticks per second: one per 48 kHz frame.
 const AUDIO_TIMESCALE: u32 = 48_000;
-const AUDIO_TRACK: u32 = 2;
 /// A fragment closes once it spans this long.
 const FRAGMENT_SPAN: u64 = TIMESCALE as u64;
 const SYNC_SAMPLE: u32 = 0x0200_0000;
@@ -140,14 +139,30 @@ fn sample_data(packet: &[u8]) -> Result<Vec<u8>> {
   Ok(out)
 }
 
-/// The audio track: AAC-LC 48 kHz stereo, with `config` (its AudioSpecificConfig) in the `esds`.
-fn audio_track(config: &[u8], matrix: &[u8]) -> Result<(Vec<u8>, Vec<u8>)> {
+/// A track's id in the file, counted from one in `Track::index` order.
+fn track_id(track: Track) -> u32 {
+  track.index() as u32 + 1
+}
+
+/// The track name an editor shows, NUL-terminated.
+fn handler_name(track: Track) -> &'static [u8] {
+  match track {
+    Track::SystemAudio => b"System Audio\0",
+    Track::MicrophoneAudio => b"Microphone\0",
+    Track::Video | Track::Audio => b"SoundHandler\0",
+  }
+}
+
+/// An audio track: AAC-LC 48 kHz stereo, with `config` (its AudioSpecificConfig) in the `esds`.
+/// All of them are alternatives of one group and only the mix is enabled, so a player that plays
+/// every enabled track, as QuickTime does, never plays the same sound twice.
+fn audio_track(track: Track, config: &[u8], matrix: &[u8]) -> Result<(Vec<u8>, Vec<u8>)> {
   let config_len = u8::try_from(config.len())
     .ok()
     .filter(|len| *len < 0x60)
     .ok_or_else(|| invalid("AudioSpecificConfig too long"))?;
   let mut tkhd = vec![0u8; 8];
-  tkhd.extend_from_slice(&AUDIO_TRACK.to_be_bytes());
+  tkhd.extend_from_slice(&track_id(track).to_be_bytes());
   tkhd.extend_from_slice(&[0; 4]);
   tkhd.extend_from_slice(&0u32.to_be_bytes()); // duration
   tkhd.extend_from_slice(&[0; 8]);
@@ -157,7 +172,8 @@ fn audio_track(config: &[u8], matrix: &[u8]) -> Result<(Vec<u8>, Vec<u8>)> {
   tkhd.extend_from_slice(&[0; 2]);
   tkhd.extend_from_slice(matrix);
   tkhd.extend_from_slice(&[0; 8]); // no picture size
-  let tkhd = full_box(b"tkhd", 0, 3, &tkhd)?;
+  let flags = if track == Track::Audio { 3 } else { 2 }; // enabled, in movie
+  let tkhd = full_box(b"tkhd", 0, flags, &tkhd)?;
   // One edit from the first frame after the priming, to the end of the media.
   let mut elst = 1u32.to_be_bytes().to_vec();
   elst.extend_from_slice(&0u32.to_be_bytes()); // segment duration: fragments carry it
@@ -175,7 +191,11 @@ fn audio_track(config: &[u8], matrix: &[u8]) -> Result<(Vec<u8>, Vec<u8>)> {
     b"hdlr",
     0,
     0,
-    b"\0\0\0\0soun\0\0\0\0\0\0\0\0\0\0\0\0SoundHandler\0",
+    &[
+      &b"\0\0\0\0soun\0\0\0\0\0\0\0\0\0\0\0\0"[..],
+      handler_name(track),
+    ]
+    .concat(),
   )?;
   // ES descriptor: decoder configuration (MPEG-4 audio, audio stream) with the AAC configuration,
   // then the MP4 sync-layer descriptor.
@@ -230,7 +250,7 @@ fn audio_track(config: &[u8], matrix: &[u8]) -> Result<(Vec<u8>, Vec<u8>)> {
   )?;
   let mdia = mp4_box(b"mdia", &[mdhd, hdlr, minf].concat())?;
   let trak = mp4_box(b"trak", &[tkhd, edts, mdia].concat())?;
-  let mut trex = AUDIO_TRACK.to_be_bytes().to_vec();
+  let mut trex = track_id(track).to_be_bytes().to_vec();
   trex.extend_from_slice(&1u32.to_be_bytes()); // sample description
   trex.extend_from_slice(&[0; 12]); // default duration, size, flags
   Ok((trak, full_box(b"trex", 0, 0, &trex)?))
@@ -240,7 +260,7 @@ fn initialization(
   width: u32,
   height: u32,
   parameter_sets: &[u8],
-  audio: Option<&[u8]>,
+  audio: Option<&AudioLayout>,
 ) -> Result<Vec<u8>> {
   let (w16, h16) = (
     u16::try_from(width).map_err(|_| invalid("Width exceeds 65535"))?,
@@ -258,7 +278,7 @@ fn initialization(
   mvhd.extend_from_slice(&[0; 10]);
   mvhd.extend_from_slice(&matrix);
   mvhd.extend_from_slice(&[0; 24]);
-  let next_track: u32 = if audio.is_some() { 3 } else { 2 };
+  let next_track = 2 + audio.map_or(0, |audio| audio.tracks.len() as u32);
   mvhd.extend_from_slice(&next_track.to_be_bytes()); // next track id
   let mvhd = full_box(b"mvhd", 0, 0, &mvhd)?;
 
@@ -338,8 +358,9 @@ fn initialization(
   trex.extend_from_slice(&[0; 12]); // default duration, size, flags
   let mut trex = full_box(b"trex", 0, 0, &trex)?;
   let mut moov = [mvhd, trak].concat();
-  if let Some(config) = audio {
-    let (audio_trak, audio_trex) = audio_track(config, &matrix)?;
+  for track in audio.map_or(&[][..], |audio| audio.tracks) {
+    let config = audio.map_or(&[][..], |audio| &audio.extra);
+    let (audio_trak, audio_trex) = audio_track(*track, config, &matrix)?;
     moov.extend(audio_trak);
     trex.extend(audio_trex);
   }
@@ -392,15 +413,15 @@ struct Sample {
   keyframe: bool,
 }
 
-/// The audio track's samples waiting for their fragment, in 48 kHz frames.
-#[derive(Default)]
+/// An audio track's samples waiting for their fragment, in 48 kHz frames.
 struct AudioRun {
+  track: Track,
   fragment: Vec<Sample>,
   fragment_start: u64,
   next: Option<u64>,
 }
 
-/// Writes one video track and, optionally, one AAC track. Packets of each track must arrive in
+/// Writes one video track and up to three AAC tracks. Packets of each track must arrive in
 /// presentation order; video has no B frames, audio no gaps.
 pub struct Mp4Writer {
   file: BufWriter<File>,
@@ -411,7 +432,7 @@ pub struct Mp4Writer {
   next_time: Option<u64>,
   sequence: u32,
   samples: u64,
-  audio: Option<AudioRun>,
+  audio: Vec<AudioRun>,
 }
 
 impl Mp4Writer {
@@ -421,7 +442,7 @@ impl Mp4Writer {
     width: u32,
     height: u32,
     parameter_sets: &[u8],
-    audio: Option<&[u8]>,
+    audio: Option<&AudioLayout>,
   ) -> Result<Self> {
     let head = initialization(width, height, parameter_sets, audio)?;
     let file = std::fs::OpenOptions::new()
@@ -440,7 +461,16 @@ impl Mp4Writer {
       next_time: None,
       sequence: 0,
       samples: 0,
-      audio: audio.map(|_| AudioRun::default()),
+      audio: audio
+        .map_or(&[][..], |audio| audio.tracks)
+        .iter()
+        .map(|track| AudioRun {
+          track: *track,
+          fragment: Vec::new(),
+          fragment_start: 0,
+          next: None,
+        })
+        .collect(),
     })
   }
 
@@ -452,7 +482,7 @@ impl Mp4Writer {
   /// Takes the next packet; the one before it is written now that its end is known.
   pub fn push(&mut self, packet: EncodedPacket) -> Result<()> {
     packet.validate()?;
-    if packet.track == Track::Audio {
+    if packet.track != Track::Video {
       return self.push_audio(packet);
     }
     if let Some(previous) = self.pending.take() {
@@ -473,8 +503,9 @@ impl Mp4Writer {
   fn push_audio(&mut self, packet: EncodedPacket) -> Result<()> {
     let audio = self
       .audio
-      .as_mut()
-      .ok_or_else(|| invalid("Audio without an audio track"))?;
+      .iter_mut()
+      .find(|run| run.track == packet.track)
+      .ok_or_else(|| invalid("Audio without its audio track"))?;
     let frames = |time: u64| {
       u64::try_from(
         (u128::from(time) * u128::from(AUDIO_TIMESCALE)).div_ceil(u128::from(TIMESCALE)),
@@ -526,12 +557,19 @@ impl Mp4Writer {
   }
 
   fn write_fragment(&mut self) -> Result<()> {
-    let audio = self
+    let audio: Vec<(Track, u64, Vec<Sample>)> = self
       .audio
-      .as_mut()
-      .map(|audio| (audio.fragment_start, std::mem::take(&mut audio.fragment)))
-      .filter(|(_, samples)| !samples.is_empty());
-    if self.fragment.is_empty() && audio.is_none() {
+      .iter_mut()
+      .filter(|run| !run.fragment.is_empty())
+      .map(|run| {
+        (
+          run.track,
+          run.fragment_start,
+          std::mem::take(&mut run.fragment),
+        )
+      })
+      .collect();
+    if self.fragment.is_empty() && audio.is_empty() {
       return Ok(());
     }
     self.sequence += 1;
@@ -545,13 +583,12 @@ impl Mp4Writer {
         0
       }
       + audio
-        .as_ref()
-        .map_or(0, |(_, samples)| track_fragment_len(samples.len(), false));
-    // The video samples come first in the mdat, then the audio.
-    let video_bytes: usize = self.fragment.iter().map(|sample| sample.data.len()).sum();
-    let audio_bytes: usize = audio
-      .as_ref()
-      .map_or(0, |(_, samples)| samples.iter().map(|s| s.data.len()).sum());
+        .iter()
+        .map(|(_, _, samples)| track_fragment_len(samples.len(), false))
+        .sum::<usize>();
+    // The video samples come first in the mdat, then each audio track's.
+    let bytes = |samples: &[Sample]| samples.iter().map(|s| s.data.len()).sum::<usize>();
+    let mut payload = bytes(&self.fragment);
     let mut moof = mfhd;
     if video {
       moof.extend(track_fragment(
@@ -562,21 +599,21 @@ impl Mp4Writer {
         moof_len + 8,
       )?);
     }
-    if let Some((start, samples)) = &audio {
+    for (track, start, samples) in &audio {
       moof.extend(track_fragment(
-        AUDIO_TRACK,
+        track_id(*track),
         *start,
         samples,
         false,
-        moof_len + 8 + video_bytes,
+        moof_len + 8 + payload,
       )?);
+      payload += bytes(samples);
     }
     let moof = mp4_box(b"moof", &moof)?;
     if moof.len() != moof_len {
       return Err(invalid("Fragment header size mismatch"));
     }
-    let mdat_size = u32::try_from(video_bytes + audio_bytes + 8)
-      .map_err(|_| invalid("Fragment exceeds 4 GiB"))?;
+    let mdat_size = u32::try_from(payload + 8).map_err(|_| invalid("Fragment exceeds 4 GiB"))?;
     self
       .file
       .write_all(&moof)
@@ -586,7 +623,7 @@ impl Mp4Writer {
       .write_all(&mdat_size.to_be_bytes())
       .and_then(|_| self.file.write_all(b"mdat"))
       .map_err(io("mp4 fragment write"))?;
-    let audio_samples = audio.map(|(_, samples)| samples).unwrap_or_default();
+    let audio_samples = audio.into_iter().flat_map(|(_, _, samples)| samples);
     for sample in self.fragment.drain(..).chain(audio_samples) {
       self
         .file
@@ -723,10 +760,10 @@ pub(crate) mod tests {
     assert_eq!(check.chunk_straddles, 0);
     assert!(check.fragments >= 4, "a fragment closes each second");
     check
-      .validate_recording(false, fps, cut)
+      .validate_recording(0, fps, cut)
       .expect("recording contract");
     check
-      .validate_packet_counts(count, 0)
+      .validate_packet_counts(count, &[])
       .expect("packet counts");
     assert_eq!(
       check.track_media[0].end_100ns, cut,

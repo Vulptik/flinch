@@ -5,9 +5,10 @@ use super::audio::LinuxAudio;
 use super::encoder::X264Service;
 use super::media::Software;
 use super::pipewire::ScreenCast;
-use super::x11::{Area, X11Grab};
+use super::x11::{Screen, X11Grab};
 use crate::recorder::{Acquisition, CaptureSource, PointerShape};
-use crate::software::frames::{Absent, Frames};
+use crate::software::clicks::ClickLayer;
+use crate::software::frames::Frames;
 use crate::software::session::{Backend, Platform};
 use crate::{EngineError, ErrorKind, Result, control::Interrupts, types::*, watchdog::Watchdog};
 use std::{os::fd::OwnedFd, sync::Arc};
@@ -23,8 +24,8 @@ pub(crate) struct Portal {
 pub(crate) enum Opening {
   /// A Wayland desktop's screen, shared through the portal.
   Portal(Portal),
-  /// The monitor's rectangle on the X screen.
-  X11(Area),
+  /// The X screen, with the recorded monitor's rectangle on it.
+  X11(Screen),
 }
 
 /// The open screen source.
@@ -97,7 +98,7 @@ impl Platform for Software {
   type Stream = Stream;
   type Opening = Opening;
   type AudioPlatform = LinuxAudio;
-  fn check(spec: &SessionSpec, synthetic: bool) -> Result<()> {
+  fn check(spec: &SessionSpec, opening: Option<&Opening>) -> Result<()> {
     let refuse = |stage: &str, reason: &str| {
       Err(EngineError::new(
         ErrorKind::Capability,
@@ -105,7 +106,7 @@ impl Platform for Software {
         reason.to_owned(),
       ))
     };
-    let wanted = if synthetic {
+    let wanted = if opening.is_none() {
       CaptureKind::Synthetic
     } else {
       CaptureKind::Auto
@@ -119,31 +120,54 @@ impl Platform for Software {
     if !matches!(spec.encoder, EncoderKind::Auto | EncoderKind::Software) {
       return refuse("encoder", "Linux records with its software encoder");
     }
-    if spec.clicks || !spec.span.is_empty() {
-      return refuse(
-        "spec",
-        "Click highlights and spanned displays are not available yet",
-      );
+    // Wayland tells no app where the pointer is or what it presses, and the portal shares one
+    // screen per stream.
+    if !matches!(opening, Some(Opening::X11(_))) {
+      if spec.clicks {
+        return refuse("clicks", "Only the X11 screen shows mouse clicks");
+      }
+      if !spec.span.is_empty() {
+        return refuse(
+          "span",
+          "Only the X11 screen records several displays at once",
+        );
+      }
     }
     Ok(())
   }
-  /// Linux refuses click highlights in `check`: Wayland gives no pointer position.
-  fn clicks(_: &Opening) -> Option<Absent> {
-    None
+  /// `None` for the portal, whose click highlights `check` refuses.
+  fn clicks(opening: &Opening) -> Option<ClickLayer> {
+    match opening {
+      Opening::X11(screen) => Some(screen.click_layer()),
+      Opening::Portal(_) => None,
+    }
   }
   fn open(opening: Opening, spec: &SessionSpec) -> Result<(Stream, (u32, u32))> {
     match opening {
       Opening::Portal(portal) => ScreenCast::connect(portal.remote, portal.node, portal.size)
         .map(|(stream, size)| (Stream::PipeWire(stream), size)),
-      Opening::X11(area) => {
-        X11Grab::connect(area, spec.fps, spec.cursor).map(|(grab, size)| (Stream::X11(grab), size))
+      Opening::X11(screen) => {
+        X11Grab::connect(&screen, spec).map(|(grab, size)| (Stream::X11(grab), size))
       },
     }
   }
   /// A compositor may scale the screen into the stream (HiDPI, or a size it chose), while the
-  /// selection is in the monitor's pixels. The X11 source reads the monitor at its own size, so
-  /// its region stays as it is.
-  fn stream_region(region: Region, spec: &SessionSpec, display: (u32, u32)) -> Region {
+  /// selection is in the monitor's pixels. The X11 source reads the recorded region alone, so
+  /// the region is its whole picture.
+  fn stream_region(
+    stream: &Stream,
+    region: Region,
+    spec: &SessionSpec,
+    display: (u32, u32),
+  ) -> Region {
+    if matches!(stream, Stream::X11(_)) {
+      return Region {
+        x: 0,
+        y: 0,
+        width: display.0,
+        height: display.1,
+      };
+    }
     match monitor_size(&spec.monitor) {
       Some(monitor) => scale_region(region, monitor, display),
       None => region,
@@ -208,6 +232,7 @@ fn scale_span(start: u32, length: u32, from: u32, to: u32) -> (u32, u32) {
 }
 
 #[cfg(test)]
+#[allow(clippy::expect_used)]
 mod region_tests {
   use super::*;
 
@@ -257,6 +282,36 @@ mod region_tests {
     let area = region(297, 87, 2261, 997);
     assert_eq!(scale_region(area, (2560, 1440), (2560, 1440)), area);
     assert_eq!(scale_region(area, (0, 0), (1920, 1080)), area);
+  }
+
+  #[test]
+  fn only_the_x11_screen_records_clicks_and_several_displays() {
+    let plain = SessionSpec {
+      capture: CaptureKind::Auto,
+      ..crate::software::session::tests::spec("unused.mp4".into(), None)
+    };
+    let clicks = SessionSpec {
+      clicks: true,
+      ..plain.clone()
+    };
+    let span = SessionSpec {
+      span: vec!["64,0,64x48".into()],
+      ..plain.clone()
+    };
+    let (null, _) = std::os::unix::net::UnixStream::pair().expect("socket");
+    let portal = Opening::Portal(Portal {
+      remote: null.into(),
+      node: 1,
+      size: None,
+    });
+    let x11 = Opening::X11(Screen::parse("0,0,64x48").expect("screen"));
+    assert!(Software::check(&plain, Some(&portal)).is_ok());
+    for spec in [&clicks, &span] {
+      assert!(Software::check(spec, Some(&x11)).is_ok());
+      let refused = Software::check(spec, Some(&portal)).expect_err("the portal");
+      assert_eq!(refused.kind, ErrorKind::Capability);
+    }
+    assert!(Software::clicks(&portal).is_none());
   }
 
   #[test]

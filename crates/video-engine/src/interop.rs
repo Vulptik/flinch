@@ -181,6 +181,73 @@ fn children(bytes: &[u8], start: usize, end: usize) -> Result<Vec<(usize, usize,
   Ok(out)
 }
 
+/// Make the first audio track of `path` the one that plays: the others are switched off and join
+/// its alternate group. Windows' MP4 sink switches every track on, and a player that plays all of
+/// them, as QuickTime does, would play the mix and its parts at once. Editors list them either
+/// way. Files with one audio track are left alone. Returns how many tracks were switched off.
+pub fn prefer_first_audio(path: &Path) -> Result<usize> {
+  let mut file = OpenOptions::new()
+    .read(true)
+    .write(true)
+    .open(path)
+    .map_err(|e| EngineError::io("audio tracks open", e))?;
+  let length = file
+    .metadata()
+    .map_err(|e| EngineError::io("audio tracks size", e))?
+    .len();
+  let movie = boxes(&mut file, length)?
+    .into_iter()
+    .find(|item| &item.kind == b"moov")
+    .ok_or_else(|| malformed("No movie header"))?;
+  let mut bytes = read_box(&mut file, &movie)?;
+  let mut headers = Vec::new();
+  for (trak, size, kind) in children(&bytes, movie.header as usize, bytes.len())? {
+    if &kind != b"trak" {
+      continue;
+    }
+    let mut header = None;
+    let mut sound = false;
+    for (child, child_size, kind) in children(&bytes, trak + 8, trak + size)? {
+      if &kind == b"tkhd" {
+        header = Some(child);
+      } else if &kind == b"mdia" {
+        for (handler, _, kind) in children(&bytes, child + 8, child + child_size)? {
+          sound |= &kind == b"hdlr" && bytes.get(handler + 16..handler + 20) == Some(b"soun");
+        }
+      }
+    }
+    if sound {
+      headers.push(header.ok_or_else(|| malformed("Audio track without a header"))?);
+    }
+  }
+  if headers.len() < 2 {
+    return Ok(0);
+  }
+  for (index, header) in headers.iter().enumerate() {
+    let version = bytes
+      .get(header + 8)
+      .copied()
+      .ok_or_else(|| malformed("Truncated track header"))?;
+    // Times, id and duration are wider in version 1; two reserved words and the layer follow.
+    let group = header + 12 + if version == 1 { 32 } else { 20 } + 10;
+    bytes
+      .get_mut(group..group + 2)
+      .ok_or_else(|| malformed("Truncated track header"))?
+      .copy_from_slice(&1u16.to_be_bytes());
+    // Enabled is the lowest flag; the others stay as the writer set them.
+    let flags = &mut bytes[header + 11];
+    *flags = if index == 0 { *flags | 1 } else { *flags & !1 };
+  }
+  file
+    .seek(SeekFrom::Start(movie.start))
+    .and_then(|_| file.write_all(&bytes))
+    .map_err(|e| EngineError::io("audio tracks write", e))?;
+  file
+    .sync_all()
+    .map_err(|e| EngineError::io("audio tracks flush", e))?;
+  Ok(headers.len() - 1)
+}
+
 /// Add `shift` to every explicit `tfhd` base data offset in a `moof`.
 pub(crate) fn shift_moof(moof: &mut [u8], shift: u64) -> Result<()> {
   for (traf, size, kind) in children(moof, 8, moof.len())? {

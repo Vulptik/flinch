@@ -213,6 +213,28 @@ fn rgb_image(rgba: &[u8], width: u32, height: u32) -> Result<RgbImage, OcrError>
     .ok_or_else(|| anyhow!("Invalid text recognition buffer").into())
 }
 
+/// `image` scaled with the triangle filter the models were tuned on: `imageops::resize`'s result
+/// within one level per channel, from SIMD code about 30–45 times faster on a whole screen.
+fn scaled(image: &RgbImage, width: u32, height: u32) -> anyhow::Result<RgbImage> {
+  use fast_image_resize::{
+    FilterType, PixelType, ResizeAlg, ResizeOptions, Resizer,
+    images::{Image, ImageRef},
+  };
+  let source = ImageRef::new(
+    image.width(),
+    image.height(),
+    image.as_raw(),
+    PixelType::U8x3,
+  )
+  .context("Read the image to scale")?;
+  let mut target = Image::new(width, height, PixelType::U8x3);
+  let options = ResizeOptions::new().resize_alg(ResizeAlg::Convolution(FilterType::Bilinear));
+  Resizer::new()
+    .resize(&source, &mut target, &options)
+    .context("Scale an image for text recognition")?;
+  RgbImage::from_raw(width, height, target.into_vec()).context("Scaled image buffer")
+}
+
 fn run(model: &Model, shape: [usize; 4], data: Vec<f32>) -> anyhow::Result<(Vec<usize>, Vec<f32>)> {
   let input = Tensor::from_data(&shape, data);
   let output = model
@@ -259,12 +281,7 @@ fn strips(width: u32, height: u32) -> Vec<(u32, u32)> {
 fn detect(model: &Model, image: &RgbImage, limits: &OcrLimits) -> Result<Vec<Region>, OcrError> {
   let (width, height) = image.dimensions();
   let (input_width, input_height) = detection_size(width, height, limits.text_scale);
-  let resized = imageops::resize(
-    image,
-    input_width,
-    input_height,
-    imageops::FilterType::Triangle,
-  );
+  let resized = scaled(image, input_width, input_height)?;
   let row_scale = height as f32 / input_height as f32;
   let mut found = Vec::new();
   for (top, bottom) in strips(input_width, input_height) {
@@ -604,7 +621,7 @@ fn line_logits(
   let target =
     ((LINE_HEIGHT as f32 * width as f32 / height as f32).ceil() as u32).clamp(8, MAX_LINE_WIDTH);
   let padded = target.max(MIN_LINE_WIDTH) as usize;
-  let resized = imageops::resize(&crop, target, LINE_HEIGHT, imageops::FilterType::Triangle);
+  let resized = scaled(&crop, target, LINE_HEIGHT)?;
   let rows = LINE_HEIGHT as usize;
   let mut data = vec![0f32; 3 * rows * padded];
   for (x, y, pixel) in resized.enumerate_pixels() {

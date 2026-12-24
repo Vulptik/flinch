@@ -59,8 +59,9 @@ MATE. From [GitHub Releases](https://github.com/Vulptik/flinch/releases):
   **Redact All Text** blurs every line of text at once, and drawings stay editable, with undo
   and redo
 - **Pin to Screen** keeps a screenshot in view above your other windows
-- **Video and GIF recording** with pause and resume, system sound and your microphone;
-  **Show Clicks** marks where you click (Windows and macOS)
+- **Video and GIF recording** with pause and resume, system sound and your microphone,
+  on **separate audio tracks** too if you edit; **Show Clicks** marks where you click (Windows,
+  macOS and X11 Linux desktops)
 - **Scan Text** reads the text in a selected area, offline
 - **Color Picker** copies a pixel's color as HEX
 - **Magnifier** for pixel-accurate selections

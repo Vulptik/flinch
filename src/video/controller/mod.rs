@@ -112,7 +112,7 @@ impl StartFailure {
 pub enum MicrophoneState {
   Audible,
   Muted,
-  /// It disappeared mid-recording; the rest records no microphone.
+  /// It disappeared mid-recording; silence is recorded until it is back.
   Lost,
 }
 
@@ -127,8 +127,8 @@ pub struct VideoRecorder {
   cancellation: Arc<std::sync::atomic::AtomicBool>,
   /// Why the last start failed.
   start_failure: StartFailure,
-  /// The last finished recording's microphone disappeared during it.
-  microphone_lost: bool,
+  /// The last finished recording's microphone was gone for part of it.
+  microphone_interrupted: bool,
   /// Replaces the worker, file check and GIF writer in command and overlay tests.
   #[cfg(test)]
   scripted: Option<scripted::Hooks>,
@@ -172,7 +172,7 @@ impl VideoRecorder {
       pending_gif_options: None,
       cancellation: Arc::new(std::sync::atomic::AtomicBool::new(false)),
       start_failure: StartFailure::Other,
-      microphone_lost: false,
+      microphone_interrupted: false,
       #[cfg(test)]
       scripted: None,
     }
@@ -188,7 +188,7 @@ impl VideoRecorder {
       return Err(crate::video::VideoError::AlreadyRecording);
     }
     self.start_failure = StartFailure::Other;
-    self.microphone_lost = false;
+    self.microphone_interrupted = false;
     self.cancellation.store(false, Ordering::Release);
     let temp_output_dir = output_path.parent().ok_or_else(|| {
       crate::video::VideoError::ConfigError("Invalid recording temp output path".to_string())
@@ -238,9 +238,9 @@ impl VideoRecorder {
   pub fn set_microphone(&mut self, audible: bool) -> Result<()> {
     native::set_microphone(self, audible)
   }
-  /// Whether the last finished recording lost its microphone; reported once.
-  pub fn take_microphone_lost(&mut self) -> bool {
-    std::mem::take(&mut self.microphone_lost)
+  /// Whether the last finished recording had no microphone for part of it; reported once.
+  pub fn take_microphone_interrupted(&mut self) -> bool {
+    std::mem::take(&mut self.microphone_interrupted)
   }
 
   pub fn pause_recording(&mut self) -> Result<()> {

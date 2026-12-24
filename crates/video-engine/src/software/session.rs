@@ -44,14 +44,20 @@ pub(crate) trait Platform: Media<Gpu = Frames, Compositor = Absent> {
   type Opening;
   type AudioPlatform: AudioPlatform;
   /// Refuses what this platform cannot record from its source, before anything is opened.
-  fn check(spec: &SessionSpec, synthetic: bool) -> Result<()>;
+  /// `opening` is `None` for the synthetic source.
+  fn check(spec: &SessionSpec, opening: Option<&Self::Opening>) -> Result<()>;
   /// The click highlights for a session recording `opening` that asks for them.
   fn clicks(opening: &Self::Opening) -> Option<Self::Clicks>;
   /// Opens the screen stream and gives its picture size.
   fn open(opening: Self::Opening, spec: &SessionSpec) -> Result<(Self::Stream, (u32, u32))>;
   /// The recorded region in the stream's pixels, for a region in the monitor's pixels and a
   /// stream of `display` size. They are the same where the stream is the monitor at its size.
-  fn stream_region(region: Region, _spec: &SessionSpec, _display: (u32, u32)) -> Region {
+  fn stream_region(
+    _stream: &Self::Stream,
+    region: Region,
+    _spec: &SessionSpec,
+    _display: (u32, u32),
+  ) -> Region {
     region
   }
   /// Opens the encoder for `width` x `height` and gives the encoder it selected.
@@ -85,7 +91,13 @@ where
   let mut stages = PrepareStages::default();
   spec.validate()?;
   let synthetic = matches!(source, Source::Synthetic);
-  P::check(&spec, synthetic)?;
+  P::check(
+    &spec,
+    match &source {
+      Source::Synthetic => None,
+      Source::Stream(opening) => Some(opening),
+    },
+  )?;
   stages.validate_us = lap();
   let mut clicks = None;
   let (capture, display) = match source {
@@ -102,7 +114,7 @@ where
       let (stream, size) = P::open(opening, &spec)?;
       spec.region = spec
         .region
-        .map(|region| P::stream_region(region, &spec, size));
+        .map(|region| P::stream_region(&stream, region, &spec, size));
       (Capture::Stream(stream), size)
     },
   };
@@ -249,6 +261,7 @@ pub(crate) mod tests {
       audio_device: None,
       microphone: false,
       microphone_device: None,
+      separate_audio: false,
       output,
       trace_frames: false,
       region,
@@ -338,6 +351,40 @@ pub(crate) mod tests {
     let snapshot = &session.snapshot;
     assert!(snapshot.audio_frames >= 48_000 * 2, "{snapshot:?}");
     assert_eq!(snapshot.audio_silence, 0);
+  }
+
+  #[test]
+  fn separate_audio_tracks_follow_the_mix_and_only_the_mix_plays() {
+    let directory = tempfile::tempdir().expect("directory");
+    let output = directory.path().join("tracks.mp4");
+    // The session's own stop check covers every track's span and packet count.
+    let (_, check) = record_from(
+      SessionSpec {
+        audio: true,
+        microphone: true,
+        separate_audio: true,
+        ..spec(output.clone(), None)
+      },
+      Source::Synthetic,
+      2,
+    );
+    assert_eq!(check.tracks, 4);
+    let headers = || {
+      let bytes = std::fs::read(&output).expect("file");
+      let found: Vec<(bool, u8)> = bytes
+        .windows(4)
+        .enumerate()
+        .filter(|(_, kind)| kind == b"tkhd")
+        .map(|(at, _)| (bytes[at + 7] & 1 == 1, bytes[at + 39]))
+        .collect();
+      found
+    };
+    // (switched on, alternate group)
+    let written = [(true, 0), (true, 1), (false, 1), (false, 1)];
+    assert_eq!(headers(), written);
+    // The correction Windows' files need finds these already right.
+    crate::interop::prefer_first_audio(&output).expect("checked");
+    assert_eq!(headers(), written);
   }
 
   #[test]

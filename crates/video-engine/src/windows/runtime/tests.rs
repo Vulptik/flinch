@@ -177,6 +177,7 @@ fn spec(path: &std::path::Path) -> SessionSpec {
     audio_device: None,
     microphone: false,
     microphone_device: None,
+    separate_audio: false,
     output: path.to_owned(),
     trace_frames: true,
     region: None,
@@ -2719,11 +2720,17 @@ fn heartbeats_stop_with_the_worker_its_closed_event_channel_or_a_stalled_stage()
 fn a_microphone_track_records_alone_or_mixed_and_mutes_while_recording_or_paused() {
   let _com = super::super::Apartment::new().expect("COM");
   let _mf = super::super::MediaRuntime::new().expect("MF");
-  for system in [false, true] {
+  for (system, separate, tracks) in [
+    (false, false, 1),
+    (true, false, 1),
+    (true, true, 3),
+    (false, true, 1),
+  ] {
     let root = tempfile::tempdir().expect("session temp");
     let mut specification = spec(&root.path().join("voice.mp4"));
     specification.audio = system;
     specification.microphone = true;
+    specification.separate_audio = separate;
     let mut f = fixture(
       specification,
       Arc::new(Interrupts::default()),
@@ -2741,7 +2748,12 @@ fn a_microphone_track_records_alone_or_mixed_and_mutes_while_recording_or_paused
     let next = f.session.snapshot.frames_encoded + 2;
     tick_until(&mut f.session, next);
     f.session.finish().expect("one file with its audio track");
-    assert!(f.session.artifact.output.is_file());
+    let file = crate::recovery::inspect(&f.session.artifact.output).expect("published file");
+    assert_eq!(
+      file.tracks,
+      1 + tracks,
+      "system {system}, separate {separate}"
+    );
     assert!(
       f.session.snapshot.audio_frames > 0,
       "system audio: {system}"

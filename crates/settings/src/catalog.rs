@@ -260,6 +260,12 @@ const SETTINGS: &[(Section, &str, &str, &str)] = &[
   ),
   (
     Section::Videos,
+    "video-separate-audio",
+    "videos_separate_audio",
+    "separate audio tracks microphone system editing editor multitrack",
+  ),
+  (
+    Section::Videos,
     LINUX_ONLY,
     "videos_screen_sharing_source",
     "screen sharing portal picker monitor choose again",

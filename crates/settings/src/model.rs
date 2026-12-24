@@ -81,6 +81,8 @@ pub struct SettingsSnapshot {
   #[serde(default)]
   pub microphone_name: Option<String>,
   #[serde(default)]
+  pub separate_audio_tracks: bool,
+  #[serde(default)]
   pub selection_magnifier: bool,
   pub copy_text_direct: bool,
   #[serde(default)]

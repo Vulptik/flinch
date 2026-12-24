@@ -11,7 +11,7 @@ use crate::{
   },
   recorder::AudioSource,
   time,
-  types::EncodedPacket,
+  types::{EncodedPacket, Track},
 };
 use std::{
   cell::Cell,
@@ -28,8 +28,11 @@ use std::{
 pub(crate) trait AudioPlatform: 'static {
   /// Native runtime the owner thread holds while it encodes (Windows: COM and Media Foundation).
   type Runtime;
-  type Capture: AudioInput;
+  /// Reopened on a helper thread after a loss, so it can move between threads.
+  type Capture: AudioInput + Send;
   type Encoder: AacEncoding;
+  /// Pause between attempts to reopen a lost microphone.
+  const MICROPHONE_RETRY: Duration = crate::limits::MICROPHONE_RETRY;
   fn runtime(watchdog: &Arc<Watchdog>) -> Result<Self::Runtime>;
   fn encoder() -> Result<Self::Encoder>;
   /// Prepares `endpoint` (`device`, or the default) without starting it.
@@ -68,7 +71,7 @@ enum Control {
   /// The microphone is audible (or muted) from this media time.
   Microphone(bool, u64),
 }
-/// What a recording's one AAC track carries.
+/// What a recording's AAC tracks carry.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Inputs {
   pub system: bool,
@@ -77,6 +80,8 @@ pub struct Inputs {
   pub microphone: bool,
   /// A capture endpoint id; `None` is the Windows default microphone.
   pub microphone_device: Option<String>,
+  /// The tracks to encode; without any, just the mix.
+  pub tracks: &'static [Track],
 }
 impl Inputs {
   pub fn of(spec: &crate::types::SessionSpec) -> Self {
@@ -85,6 +90,7 @@ impl Inputs {
       system_device: spec.audio_device.clone(),
       microphone: spec.microphone,
       microphone_device: spec.microphone_device.clone(),
+      tracks: spec.audio_tracks(),
     }
   }
 }
@@ -105,12 +111,99 @@ impl<C> Source<C> {
     }
   }
 }
+/// Whether the microphone is gone now, and whether it ever was; read by the session.
+#[derive(Clone, Default)]
+struct Presence {
+  lost: Arc<AtomicBool>,
+  interrupted: Arc<AtomicBool>,
+}
 /// The microphone: a source plus when the user muted it, and whether it disappeared.
 struct Microphone<C> {
   source: Source<C>,
   mutes: MuteTimeline,
-  /// Set once the endpoint disappeared; the rest of the recording has no microphone.
-  lost: Arc<AtomicBool>,
+  presence: Presence,
+  /// The endpoint the recording asked for; a lost microphone is reopened the same way.
+  device: Option<String>,
+  reopen: Reopen<C>,
+}
+/// Bringing back a lost microphone.
+enum Reopen<C> {
+  /// The microphone is there.
+  Idle,
+  /// The next attempt starts at this time.
+  Waiting(Instant),
+  /// A helper thread is opening it. A driver can take seconds to answer, or never do, and
+  /// system audio must not wait for it. Only one attempt runs at a time.
+  Opening(Receiver<Result<C>>),
+}
+impl<C> Microphone<C> {
+  /// The video and system audio go on; the microphone records silence until it is back.
+  fn lose(&mut self, error: &EngineError, retry: Duration) {
+    eprintln!("Microphone lost: {error}");
+    self.source.capture = None;
+    self.presence.lost.store(true, Ordering::Release);
+    self.presence.interrupted.store(true, Ordering::Release);
+    self.reopen = Reopen::Waiting(Instant::now() + retry);
+  }
+}
+impl<C: AudioInput + Send + 'static> Microphone<C> {
+  /// Starts, awaits or takes an attempt to reopen the lost microphone; never blocks. Failed
+  /// attempts repeat for as long as the recording runs.
+  fn recover<P: AudioPlatform<Capture = C>>(&mut self) -> Result<()> {
+    match &self.reopen {
+      Reopen::Idle => {},
+      Reopen::Waiting(at) => {
+        if Instant::now() >= *at {
+          self.reopen = match open_again::<P>(self.device.clone()) {
+            Ok(opening) => Reopen::Opening(opening),
+            Err(error) => {
+              eprintln!("Microphone reopening: {error}");
+              Reopen::Waiting(Instant::now() + P::MICROPHONE_RETRY)
+            },
+          };
+        }
+      },
+      Reopen::Opening(opening) => match opening.try_recv() {
+        Ok(Ok(capture)) => {
+          self.source.normalizer.new_endpoint()?;
+          capture.set_paused(!self.source.normalizer.mapped());
+          eprintln!("Microphone back: {}", capture.source().device_id);
+          self.source.capture = Some(capture);
+          self.reopen = Reopen::Idle;
+          self.presence.lost.store(false, Ordering::Release);
+        },
+        // Still gone or blocked: the usual answer, so not logged once a second.
+        Ok(Err(_)) | Err(TryRecvError::Disconnected) => {
+          self.reopen = Reopen::Waiting(Instant::now() + P::MICROPHONE_RETRY);
+        },
+        Err(TryRecvError::Empty) => {},
+      },
+    }
+    Ok(())
+  }
+}
+/// Opens and starts the microphone on its own thread. It has its own watchdog: the lost owner may
+/// still hold the session's microphone stage, and a driver that hangs here must not end a
+/// recording that is doing fine without it. When the recording ends first, the capture is dropped
+/// with the unanswered reply, which closes it.
+fn open_again<P: AudioPlatform>(device: Option<String>) -> Result<Receiver<Result<P::Capture>>> {
+  let (reply, opening) = mpsc::sync_channel(1);
+  std::thread::Builder::new()
+    .name("video microphone reopening".into())
+    .spawn(move || {
+      let opened = P::open(Endpoint::Microphone, device, Arc::new(Watchdog::default())).and_then(
+        |mut capture| {
+          // Paused until the owner takes it, so an unattended queue cannot overflow.
+          capture.set_paused(true);
+          capture.begin()?;
+          Ok(capture)
+        },
+      );
+      // A closed receiver is a recording that ended meanwhile.
+      let _ = reply.try_send(opened);
+    })
+    .map_err(|e| EngineError::io("microphone reopening thread", e))?;
+  Ok(opening)
 }
 /// A microphone capture error that means the device went away (unplugged, a Bluetooth headset
 /// switched off or changed mode), which the recording survives with silence.
@@ -118,11 +211,14 @@ fn microphone_lost<P: AudioPlatform>(error: &EngineError) -> bool {
   error.kind == ErrorKind::DeviceLost || P::device_lost(error)
 }
 struct Pipeline<P: AudioPlatform> {
-  encoder: Watched<P::Encoder>,
+  /// One encoder per track, given the same frames in lockstep.
+  encoders: Vec<(Track, Watched<P::Encoder>)>,
   /// System audio; `None` when only the microphone is recorded.
   system: Option<Source<P::Capture>>,
   microphone: Option<Microphone<P::Capture>>,
   pcm: Vec<i16>,
+  /// One source's samples for its own track.
+  stem: Vec<i16>,
   /// Float frames of each source for one chunk, mixed into `pcm`.
   system_pcm: Vec<f32>,
   microphone_pcm: Vec<f32>,
@@ -187,15 +283,15 @@ impl<P: AudioPlatform> Pipeline<P> {
           Ok(Some(packet)) => mic.source.normalizer.ingest(packet)?,
           Ok(None) => break,
           Err(error) if microphone_lost::<P>(&error) => {
-            // The video and system audio go on; the microphone records silence from here.
-            eprintln!("Microphone lost: {error}");
-            mic.source.capture = None;
-            mic.lost.store(true, Ordering::Release);
+            mic.lose(&error, P::MICROPHONE_RETRY);
             break;
           },
           Err(error) => return Err(error),
         }
       }
+    }
+    if process && let Some(mic) = &mut self.microphone {
+      mic.recover::<P>()?;
     }
     if process && !self.synthetic {
       let now = P::now()?;
@@ -206,16 +302,41 @@ impl<P: AudioPlatform> Pipeline<P> {
     Ok(())
   }
   fn output(&mut self) -> Result<()> {
-    while let Some(packet) = self
-      .encoder
-      .output()
-      .inspect_err(|error| self.watchdog.remember(error))?
-    {
-      self.output.try_send(packet).map_err(|e| {
-        let error = EngineError::new(ErrorKind::Saturation, "AAC output", e.to_string());
-        self.watchdog.remember(&error);
-        error
-      })?;
+    for (track, encoder) in &mut self.encoders {
+      while let Some(mut packet) = encoder
+        .output()
+        .inspect_err(|error| self.watchdog.remember(error))?
+      {
+        packet.track = *track;
+        self.output.try_send(packet).map_err(|e| {
+          let error = EngineError::new(ErrorKind::Saturation, "AAC output", e.to_string());
+          self.watchdog.remember(&error);
+          error
+        })?;
+      }
+    }
+    Ok(())
+  }
+  /// Gives every track its samples of the chunk starting at `first`. The microphone's own track
+  /// is muted like the mix: what the user muted is nowhere in the file.
+  fn encode(&mut self, first: u64, samples: usize) -> Result<()> {
+    for (track, encoder) in &mut self.encoders {
+      let source = match track {
+        Track::SystemAudio if !self.synthetic => Some(&self.system_pcm),
+        Track::MicrophoneAudio if !self.synthetic => Some(&self.microphone_pcm),
+        _ => None,
+      };
+      let pcm = if let Some(source) = source {
+        for (sample, value) in self.stem[..samples].iter_mut().zip(source) {
+          *sample = to_i16(*value);
+        }
+        &self.stem[..samples]
+      } else {
+        &self.pcm[..samples]
+      };
+      encoder
+        .input(pcm, first)
+        .inspect_err(|error| self.watchdog.remember(error))?;
     }
     Ok(())
   }
@@ -279,10 +400,7 @@ impl<P: AudioPlatform> Pipeline<P> {
           self.pcm[index * 2 + 1] = value;
         }
       }
-      self
-        .encoder
-        .input(&self.pcm[..samples], first)
-        .inspect_err(|error| self.watchdog.remember(error))?;
+      self.encode(first, samples)?;
       self.output()?;
     }
     Ok(())
@@ -328,16 +446,29 @@ impl<P: AudioPlatform> Pipeline<P> {
     Ok(())
   }
   /// Stops every endpoint; the first failure is returned after all of them were asked to stop.
+  /// A microphone that disappears right here already gave its audio, so it is only logged.
   fn finish_captures(&mut self) -> Result<()> {
-    let mut first = None;
-    for source in self.sources() {
-      if let Some(capture) = source.capture.take()
+    let mut result = Ok(());
+    if let Some(capture) = self
+      .system
+      .as_mut()
+      .and_then(|source| source.capture.take())
+    {
+      result = capture.finish();
+    }
+    if let Some(mic) = &mut self.microphone {
+      if let Some(capture) = mic.source.capture.take()
         && let Err(error) = capture.finish()
       {
-        first.get_or_insert(error);
+        if microphone_lost::<P>(&error) {
+          eprintln!("Microphone lost at the end: {error}");
+        } else {
+          result = result.and(Err(error));
+        }
       }
+      mic.reopen = Reopen::Idle;
     }
-    first.map_or(Ok(()), Err)
+    result
   }
   fn microphone(&mut self, audible: bool, media: u64) -> Result<()> {
     let mic = self.microphone.as_mut().ok_or_else(|| {
@@ -356,7 +487,7 @@ impl<P: AudioPlatform> Pipeline<P> {
 pub(crate) struct AudioService<P: AudioPlatform> {
   pub source: Option<AudioSourceInfo>,
   pub microphone_source: Option<AudioSourceInfo>,
-  microphone_lost: Arc<AtomicBool>,
+  presence: Presence,
   control: SyncSender<Request>,
   packets: Receiver<EncodedPacket>,
   fatal: Receiver<EngineError>,
@@ -383,10 +514,10 @@ impl<P: AudioPlatform> AudioService<P> {
     if !inputs.system && !inputs.microphone {
       return Err(EngineError::protocol("An audio track needs a source"));
     }
-    let microphone_lost = Arc::new(AtomicBool::new(false));
-    let lost = microphone_lost.clone();
+    let presence = Presence::default();
+    let reported = presence.clone();
     let (control, requests) = mpsc::sync_channel::<Request>(4);
-    let (output, packets) = mpsc::sync_channel(100);
+    let (output, packets) = mpsc::sync_channel(100 * inputs.tracks.len().max(1));
     let (failed, fatal) = mpsc::sync_channel(1);
     let (ready_tx, ready) = mpsc::sync_channel(1);
     let (metrics_tx, diagnostics) = mpsc::sync_channel(1);
@@ -406,7 +537,22 @@ impl<P: AudioPlatform> AudioService<P> {
         let result = (|| {
           let startup = watchdog.begin(Stage::AudioEncode, crate::limits::PREPARE_TIMEOUT)?;
           let _runtime = P::runtime(&watchdog)?;
-          let encoder = Watched::new(P::encoder()?, watchdog.clone(), Stage::AudioEncode);
+          let tracks = if inputs.tracks.is_empty() {
+            &[Track::Audio]
+          } else {
+            inputs.tracks
+          };
+          let encoders = tracks
+            .iter()
+            .map(|track| {
+              let encoder = Watched::new(P::encoder()?, watchdog.clone(), Stage::AudioEncode);
+              Ok((*track, encoder))
+            })
+            .collect::<Result<Vec<_>>>()?;
+          let extra = encoders
+            .first()
+            .map(|(_, encoder)| encoder.extra().to_vec())
+            .ok_or_else(|| EngineError::protocol("Audio pipeline without a track"))?;
           let open = |endpoint, device: Option<String>| -> Result<Option<P::Capture>> {
             if synthetic {
               return Ok(None);
@@ -420,18 +566,24 @@ impl<P: AudioPlatform> AudioService<P> {
           };
           let microphone = if inputs.microphone {
             Some(Microphone {
-              source: Source::new(open(Endpoint::Microphone, inputs.microphone_device)?),
+              source: Source::new(open(
+                Endpoint::Microphone,
+                inputs.microphone_device.clone(),
+              )?),
               mutes: MuteTimeline::default(),
-              lost,
+              presence: reported,
+              device: inputs.microphone_device,
+              reopen: Reopen::Idle,
             })
           } else {
             None
           };
           let mut p = Pipeline::<P> {
-            encoder,
+            encoders,
             system,
             microphone,
             pcm: vec![0; 960],
+            stem: vec![0; 960],
             system_pcm: vec![0.0; 960],
             microphone_pcm: vec![0.0; 960],
             synthetic,
@@ -444,7 +596,7 @@ impl<P: AudioPlatform> AudioService<P> {
           };
           ready_tx
             .send(Ok((
-              p.encoder.extra().to_vec(),
+              extra,
               info(p.system.as_ref()),
               info(p.microphone.as_ref().map(|mic| &mic.source)),
             )))
@@ -478,9 +630,11 @@ impl<P: AudioPlatform> AudioService<P> {
                       // Do not acknowledge completed audio while a native Stop can still fail.
                       p.finish_captures()
                         .inspect_err(|error| watchdog.remember(error))?;
-                      p.encoder
-                        .drain()
-                        .inspect_err(|error| watchdog.remember(error))?;
+                      for (_, encoder) in &mut p.encoders {
+                        encoder
+                          .drain()
+                          .inspect_err(|error| watchdog.remember(error))?;
+                      }
                       p.output()?;
                     },
                   }
@@ -564,7 +718,7 @@ impl<P: AudioPlatform> AudioService<P> {
     Ok(Self {
       source,
       microphone_source,
-      microphone_lost,
+      presence,
       control,
       packets,
       fatal,
@@ -639,9 +793,13 @@ impl<P: AudioPlatform> AudioService<P> {
   pub fn microphone(&self, audible: bool, media: u64) -> Result<()> {
     self.request(Control::Microphone(audible, media))
   }
-  /// The microphone disappeared during the recording; it recorded silence since.
+  /// The microphone is gone right now; it records silence until it can be reopened.
   pub fn microphone_lost(&self) -> bool {
-    self.microphone_lost.load(Ordering::Acquire)
+    self.presence.lost.load(Ordering::Acquire)
+  }
+  /// The microphone was gone for some part of the recording.
+  pub fn microphone_interrupted(&self) -> bool {
+    self.presence.interrupted.load(Ordering::Acquire)
   }
   pub fn advance(&self, until: u64) {
     self.target.store(until, Ordering::Release);
@@ -724,6 +882,9 @@ impl<P: AudioPlatform> AudioSource for AudioService<P> {
   fn microphone_lost(&self) -> bool {
     AudioService::microphone_lost(self)
   }
+  fn microphone_interrupted(&self) -> bool {
+    AudioService::microphone_interrupted(self)
+  }
   fn advance(&self, until: u64) {
     AudioService::advance(self, until)
   }
@@ -741,6 +902,8 @@ impl<P: AudioPlatform> AudioSource for AudioService<P> {
   }
 }
 
+#[cfg(test)]
+mod reconnect_tests;
 #[cfg(test)]
 #[allow(clippy::expect_used, clippy::panic)] // Deliberate failing assertions in test-only fixtures.
 mod tests {
@@ -766,7 +929,7 @@ mod tests {
       AudioService {
         source: None,
         microphone_source: None,
-        microphone_lost: Arc::new(AtomicBool::new(false)),
+        presence: Presence::default(),
         control,
         packets,
         fatal,

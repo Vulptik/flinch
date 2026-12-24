@@ -563,3 +563,35 @@ fn out_of_order_calls_are_explicit_protocol_errors() {
   );
   assert!(normalizer.process_ready(EPOCH + 2 * SECOND).is_err());
 }
+#[test]
+fn a_new_endpoint_is_placed_by_its_own_dates_whatever_its_positions() {
+  // A reopened microphone counts from zero again: its packets looked like repeats of, or came
+  // before, those of the endpoint it replaces.
+  let mut normalizer = Normalizer::default();
+  normalizer.map(EPOCH, 0).expect("map");
+  let mut early = packet(0, 480, 0.25);
+  early.read_qpc_100ns = Some(early.qpc_100ns);
+  early.qpc_100ns += SECOND / 100;
+  normalizer.ingest(early).expect("biased first endpoint");
+  let lead = normalizer.diagnostics().causal_lead_100ns;
+  assert!(lead > 0);
+  normalizer.new_endpoint().expect("replaced");
+  let mut replacement = packet(4800, 480, 0.5);
+  replacement.raw_device_position = 600000;
+  replacement.read_qpc_100ns = Some(replacement.qpc_100ns);
+  normalizer.ingest(replacement).expect("new endpoint");
+  normalizer.cut(SECOND / 5).expect("cut");
+  let out = collect(&mut normalizer, SECOND / 5);
+  assert_eq!(out.len(), 9600 * 2);
+  let level = |frame: usize| (f32::from(out[frame * 2]) / 32767.0 * 100.0).round();
+  assert_eq!(
+    (level(240), level(2400), level(5040), level(7200)),
+    (25.0, 0.0, 50.0, 0.0)
+  );
+  let diagnostics = normalizer.diagnostics();
+  assert_eq!(diagnostics.duplicate_packets, 0);
+  assert_eq!(
+    diagnostics.causal_lead_100ns, lead,
+    "the largest is still reported"
+  );
+}

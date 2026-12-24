@@ -20,28 +20,14 @@ fn cadence_accepts_only_supported_rates_within_frame_time_rounding() {
 }
 
 #[test]
-fn keyframes_fall_on_the_recorders_slot_boundaries() {
+fn pictures_take_the_recorders_slot_whatever_way_their_time_was_rounded() {
   for fps in SUPPORTED_FPS {
-    let gop = u64::from(keyframe_interval(fps));
-    let mut group = None;
-    let keys: Vec<u64> = (0..gop * 2 + gop / 2)
-      .filter(|index| {
-        keyframe(
-          time::frame_time(*index, fps).expect("time"),
-          fps,
-          &mut group,
-        )
-        .expect("key")
-      })
-      .collect();
-    assert_eq!(keys, vec![0, gop, gop * 2], "{fps} FPS");
+    for index in [0, 1, 2, 299, 300, 301, 1_199, 1_200, 431_999] {
+      let time = time::frame_time(index, fps).expect("time");
+      assert_eq!(slot_index(time, fps).expect("slot"), index, "{fps} FPS");
+      assert_eq!(slot_index(time + 1, fps).expect("slot"), index, "{fps} FPS");
+    }
   }
-  // A lost slot that skips a boundary still starts the next group.
-  let gop = u64::from(keyframe_interval(30));
-  let mut group = None;
-  assert!(keyframe(0, 30, &mut group).expect("first"));
-  assert!(!keyframe(time::frame_time(gop - 2, 30).expect("t"), 30, &mut group).expect("same"));
-  assert!(keyframe(time::frame_time(gop + 1, 30).expect("t"), 30, &mut group).expect("next"));
 }
 
 #[test]
@@ -160,7 +146,15 @@ fn requests_are_refused_before_any_device_or_file_is_touched() {
   let input = root.path().join("absent.mp4");
   let output = root.path().join("out.mp4");
   let refuse = |encoder, quality, adapter| {
-    reencode(&input, &output, encoder, quality, adapter).expect_err("refused")
+    reencode(
+      &input,
+      &output,
+      encoder,
+      quality,
+      Keyframes::Adaptive,
+      adapter,
+    )
+    .expect_err("refused")
   };
   let cqp = Quality::Cqp { i: 23, p: 23 };
   for encoder in [EncoderKind::Auto, EncoderKind::MediaFoundation] {
@@ -192,28 +186,31 @@ fn software_reencodes_on_warp_score_finer_qps_higher_and_cost_more_bytes() {
   let input = root.path().join("reference.mp4");
   let seconds = 3;
   fixture(&input, seconds);
-  let run = |qp: u8| {
-    let output = root.path().join(format!("qp{qp}.mp4"));
+  let run = |qp: u8, period: u32| {
+    let output = root.path().join(format!("qp{qp}.key{period}.mp4"));
     let report = reencode(
       &input,
       &output,
       EncoderKind::Software,
       Quality::Cqp { i: qp, p: qp },
+      Keyframes::Every(period),
       AdapterChoice::Warp,
     )
     .expect("re-encode");
     assert!(output.exists());
     report
   };
-  let fine = run(12);
-  let coarse = run(44);
+  let fine = run(12, KEYFRAME_SECONDS);
+  let coarse = run(44, KEYFRAME_SECONDS);
+  // The encoder takes a keyframe on every boundary it is asked to, not only on its own period.
+  assert_eq!(run(44, 1).keyframes, u64::from(seconds));
   for report in [&fine, &coarse] {
     assert_eq!((report.width, report.height, report.fps), (512, 64, 60));
     assert_eq!(report.frames, u64::from(seconds * 60));
     assert_eq!(report.conversion, ConversionKind::Cpu);
     assert_eq!(report.adapter, "WARP");
     assert!((report.duration_seconds - f64::from(seconds)).abs() < 0.001);
-    // One keyframe per started interval, as a recording forces them.
+    // One keyframe per started interval.
     assert_eq!(
       report.keyframes,
       u64::from((seconds * 60).div_ceil(keyframe_interval(60)))
@@ -248,6 +245,7 @@ fn software_reencodes_on_warp_score_finer_qps_higher_and_cost_more_bytes() {
     &fine.output,
     EncoderKind::Software,
     Quality::Cqp { i: 12, p: 12 },
+    Keyframes::Adaptive,
     AdapterChoice::Warp,
   )
   .expect_err("existing");
@@ -274,6 +272,7 @@ fn a_damaged_reference_is_refused_and_leaves_no_output() {
     &output,
     EncoderKind::Software,
     Quality::Cqp { i: 23, p: 23 },
+    Keyframes::Adaptive,
     AdapterChoice::Warp,
   )
   .expect_err("truncated");

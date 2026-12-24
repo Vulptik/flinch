@@ -713,6 +713,7 @@ pub(crate) mod tests {
       audio_device: None,
       microphone: false,
       microphone_device: None,
+      separate_audio: false,
       output: std::path::PathBuf::new(),
       trace_frames: false,
       region: None,

@@ -653,6 +653,34 @@ fn tilted_lines_get_the_upright_box_around_their_corners() {
 }
 
 #[test]
+fn scaling_matches_the_reference_filter_within_one_level() {
+  let image = image::DynamicImage::ImageRgba8(fixture()).to_rgb8();
+  let (width, height) = image.dimensions();
+  let sizes = [
+    (width / 2, height / 2),
+    (width * 3 / 2, height * 3 / 2),
+    (width / 3 + 1, LINE_HEIGHT),
+    (8, LINE_HEIGHT),
+    (width, height),
+  ];
+  for (w, h) in sizes {
+    let fast = scaled(&image, w, h).expect("scaled");
+    let reference = imageops::resize(&image, w, h, imageops::FilterType::Triangle);
+    assert_eq!(fast.dimensions(), (w, h));
+    let worst = fast
+      .as_raw()
+      .iter()
+      .zip(reference.as_raw())
+      .map(|(a, b)| a.abs_diff(*b))
+      .max();
+    assert!(worst.is_some_and(|worst| worst <= 1), "{w}x{h}: {worst:?}");
+  }
+  let pixel = RgbImage::from_pixel(1, 1, image::Rgb([9, 90, 200]));
+  let grown = scaled(&pixel, 32, LINE_HEIGHT).expect("one pixel");
+  assert!(grown.pixels().all(|p| p.0 == [9, 90, 200]));
+}
+
+#[test]
 #[ignore = "timing measurement"]
 fn detection_stage_timing() {
   let image = fixture();
@@ -670,7 +698,7 @@ fn detection_stage_timing() {
   println!("load {:?}", t.elapsed());
   let (w, h) = detection_size(2560, 1440, 1.0);
   let t = Instant::now();
-  let resized = imageops::resize(&rgb, w, h, imageops::FilterType::Triangle);
+  let resized = scaled(&rgb, w, h).expect("scaled");
   println!("resize {w}x{h} {:?}", t.elapsed());
   let (wu, hu) = (w as usize, h as usize);
   let t = Instant::now();

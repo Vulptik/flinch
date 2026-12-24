@@ -4,64 +4,41 @@
 //! edges and corner marks, and lets the pointer through; the toolbar is painted with Skia
 //! (`recording_bar.rs`), shown opaque and cut to its rounded shape. Both sit outside the recorded
 //! area, as on Wayland, so the X11 recording (which reads the screen as shown) never includes
-//! them. Placement, the border's marks and the grip's drag are the Wayland HUD's (`super`).
+//! them. Placement, the border's marks and the grip's drag are the Wayland HUD's (`super`); only here
+//! may the area cross monitors, since only X11 records several at once.
 
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow};
-use std::os::fd::AsFd;
-use x11rb::connection::{Connection, RequestConnection};
+use x11rb::connection::Connection;
 use x11rb::protocol::Event;
 use x11rb::protocol::shape::{self, ConnectionExt as _};
 use x11rb::protocol::xproto::{
   ChangeWindowAttributesAux, ConfigureWindowAux, ConnectionExt as _, CreateGCAux, CreateWindowAux,
-  Cursor, EventMask, Gcontext, ImageFormat, Rectangle, StackMode, Window, WindowClass,
+  Cursor, EventMask, Gcontext, Rectangle, StackMode, Window, WindowClass,
 };
 use x11rb::rust_connection::RustConnection;
 
-use super::{FillsOutput, IDLE_TICK, MOTION_TICK, border_bounds, drag_target, placement};
+use super::{
+  FillsOutput, IDLE_TICK, MOTION_TICK, Placement, border_bounds, drag_target, overlaps, placement,
+};
+use crate::monitors::MonitorInfo;
 use crate::overlay::recording_bar::{
   Click, HoverTarget, TOOLBAR_GAP, TimerTextStyle, ToolbarModel, paint_toolbar, toolbar_hover,
   toolbar_layout,
 };
 use crate::overlay::skia_canvas as canvas;
+use crate::overlay::x11_window;
 use crate::screenshot::annotations::RECT;
 
 /// The primary button, as X11 numbers it.
 const BUTTON_LEFT: u8 = 1;
-/// Toolbar pixels at least this opaque are kept; its soft shadow is cut away.
-const SHAPE_ALPHA: u8 = 200;
 /// The cursor font's arrow, open hand and moving hand (`X11/cursorfont.h`).
 const GLYPH_ARROW: u16 = 68;
 const GLYPH_HAND: u16 = 60;
 const GLYPH_MOVE: u16 = 52;
-
-/// Each row's runs of pixels at least `SHAPE_ALPHA` opaque, as rectangles, from BGRA rows.
-fn opaque_runs(pixels: &[u8], width: usize, height: usize) -> Vec<Rectangle> {
-  let mut runs = Vec::new();
-  for (y, row) in pixels.chunks_exact(width * 4).take(height).enumerate() {
-    let mut start = None;
-    for x in 0..=width {
-      let opaque = x < width && row[x * 4 + 3] >= SHAPE_ALPHA;
-      match (opaque, start) {
-        (true, None) => start = Some(x),
-        (false, Some(from)) => {
-          runs.push(Rectangle {
-            x: from as i16,
-            y: y as i16,
-            width: (x - from) as u16,
-            height: 1,
-          });
-          start = None;
-        },
-        _ => {},
-      }
-    }
-  }
-  runs
-}
 
 /// The border's edges and corner marks inside `shown`, relative to it.
 fn border_rects(outer: RECT, shown: RECT) -> Vec<Rectangle> {
@@ -109,6 +86,117 @@ fn accent_pixel() -> u32 {
   (u32::from(red) << 16) | (u32::from(green) << 8) | u32::from(blue)
 }
 
+/// Part of the X screen: its top-left and size.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Extent {
+  origin: (i32, i32),
+  size: (i32, i32),
+}
+
+impl Extent {
+  /// `rect`, on the X screen, relative to this part.
+  fn relative(&self, rect: RECT) -> RECT {
+    RECT {
+      left: rect.left - self.origin.0,
+      top: rect.top - self.origin.1,
+      right: rect.right - self.origin.0,
+      bottom: rect.bottom - self.origin.1,
+    }
+  }
+}
+
+/// Where the border goes, and the monitors the toolbar may go on, the preferred one first. An area
+/// on one monitor stays on it; an area across several is bordered over their bounding box, with
+/// the toolbar whole on one of them, the one under the area's middle if it has room.
+fn arrange(
+  selection: (f64, f64, f64, f64),
+  monitors: &[(Option<String>, MonitorInfo)],
+) -> Result<(Placement, Vec<Extent>)> {
+  let area = RECT {
+    left: selection.0.floor() as i32,
+    top: selection.1.floor() as i32,
+    right: selection.2.ceil() as i32,
+    bottom: selection.3.ceil() as i32,
+  };
+  let bounds = |monitor: &MonitorInfo| RECT {
+    left: monitor.x,
+    top: monitor.y,
+    right: monitor.x + monitor.width as i32,
+    bottom: monitor.y + monitor.height as i32,
+  };
+  let mut touched: Vec<RECT> = monitors
+    .iter()
+    .map(|(_, monitor)| bounds(monitor))
+    .filter(|monitor| overlaps(*monitor, area))
+    .collect();
+  let extent = |rect: &RECT| Extent {
+    origin: (rect.left, rect.top),
+    size: (rect.right - rect.left, rect.bottom - rect.top),
+  };
+  let Some(whole) = touched
+    .iter()
+    .copied()
+    .reduce(|a, b| RECT {
+      left: a.left.min(b.left),
+      top: a.top.min(b.top),
+      right: a.right.max(b.right),
+      bottom: a.bottom.max(b.bottom),
+    })
+    .filter(|_| touched.len() > 1)
+  else {
+    let placed = placement(selection, monitors)?;
+    let on = Extent {
+      origin: placed.origin,
+      size: placed.size,
+    };
+    return Ok((placed, vec![on]));
+  };
+  let middle = (
+    (area.left + area.right).div_euclid(2),
+    (area.top + area.bottom).div_euclid(2),
+  );
+  touched.sort_by_key(|monitor| {
+    !(monitor.left <= middle.0
+      && middle.0 < monitor.right
+      && monitor.top <= middle.1
+      && middle.1 < monitor.bottom)
+  });
+  let screen = extent(&whole);
+  let placed = Placement {
+    output: String::new(),
+    size: screen.size,
+    region: screen.relative(area),
+    origin: screen.origin,
+  };
+  Ok((placed, touched.iter().map(extent).collect()))
+}
+
+/// The first of `screens` with room for a toolbar of `size` off `avoid` (on the X screen), and
+/// its place there.
+fn toolbar_place(
+  screens: &[Extent],
+  avoid: RECT,
+  size: (i32, i32),
+) -> Option<(Extent, (i32, i32))> {
+  screens.iter().find_map(|screen| {
+    let mut avoid = screen.relative(avoid);
+    if screens.len() > 1 {
+      // Beside the part of the area this monitor shows.
+      avoid.left = avoid.left.max(0);
+      avoid.top = avoid.top.max(0);
+      avoid.right = avoid.right.min(screen.size.0);
+      avoid.bottom = avoid.bottom.min(screen.size.1);
+    }
+    crate::overlay::core::placement::toolbar_spot_outside(
+      (0, 0, screen.size.0, screen.size.1),
+      (avoid.left, avoid.top, avoid.right, avoid.bottom),
+      size,
+      TOOLBAR_GAP,
+    )
+    .map(|position| (*screen, position))
+  })
+}
+
 /// A grip drag, in the output's pixels.
 #[derive(Clone, Copy)]
 struct Drag {
@@ -119,7 +207,8 @@ struct Drag {
 pub(super) struct Hud {
   connection: RustConnection,
   depth: u8,
-  /// The output's top-left on the X screen; positions below are relative to it.
+  /// The top-left on the X screen of the output the toolbar is on; positions below are relative to
+  /// it.
   origin: (i32, i32),
   output_size: (i32, i32),
   avoid: RECT,
@@ -150,10 +239,7 @@ impl Hud {
     style: TimerTextStyle,
   ) -> Result<Self> {
     let (connection, number) = x11rb::connect(None).context("Cannot connect to the X display")?;
-    connection
-      .extension_information(shape::X11_EXTENSION_NAME)
-      .context("Cannot ask the X display for its extensions")?
-      .ok_or_else(|| anyhow!("The X display cannot shape windows (no Shape extension)"))?;
+    x11_window::require_shapes(&connection)?;
     let screen = connection
       .setup()
       .roots
@@ -161,32 +247,10 @@ impl Hud {
       .ok_or_else(|| anyhow!("The X display has no screen {number}"))?;
     let (root, depth, visual) = (screen.root, screen.root_depth, screen.root_visual);
     let monitors = crate::monitors::named_monitors().map_err(|error| anyhow!(error))?;
-    let placement = placement(selection, &monitors)?;
+    let (placement, screens) = arrange(selection, &monitors)?;
     let (outer, shown) = border_bounds(placement.region, placement.size).ok_or(FillsOutput)?;
 
-    let font = connection.generate_id()?;
-    connection.open_font(font, b"cursor")?;
-    let mut cursors = [0; 3];
-    for (cursor, glyph) in cursors
-      .iter_mut()
-      .zip([GLYPH_ARROW, GLYPH_HAND, GLYPH_MOVE])
-    {
-      *cursor = connection.generate_id()?;
-      connection.create_glyph_cursor(
-        *cursor,
-        font,
-        font,
-        glyph,
-        glyph + 1,
-        0,
-        0,
-        0,
-        u16::MAX,
-        u16::MAX,
-        u16::MAX,
-      )?;
-    }
-    connection.close_font(font)?;
+    let cursors = x11_window::font_cursors(&connection, [GLYPH_ARROW, GLYPH_HAND, GLYPH_MOVE])?;
 
     let border = connection.generate_id()?;
     let width = (shown.right - shown.left) as u16;
@@ -240,12 +304,27 @@ impl Hud {
     if let Some(metrics) = model.refit(&mut kit, style)? {
       model.metrics = metrics;
     }
+    let bordered = RECT {
+      left: placement.origin.0 + outer.left,
+      top: placement.origin.1 + outer.top,
+      right: placement.origin.0 + outer.right,
+      bottom: placement.origin.1 + outer.bottom,
+    };
+    let size = (model.metrics.width, model.metrics.height);
+    let place = toolbar_place(&screens, bordered, size);
+    let on = place.map_or(
+      Extent {
+        origin: placement.origin,
+        size: placement.size,
+      },
+      |(screen, _)| screen,
+    );
     let mut hud = Self {
       connection,
       depth,
-      origin: placement.origin,
-      output_size: placement.size,
-      avoid: outer,
+      origin: on.origin,
+      output_size: on.size,
+      avoid: on.relative(bordered),
       border,
       toolbar: None,
       gc,
@@ -260,14 +339,8 @@ impl Hud {
       style,
       pixels: Vec::new(),
     };
-    let size = (hud.model.metrics.width, hud.model.metrics.height);
-    match crate::overlay::core::placement::toolbar_spot_outside(
-      (0, 0, placement.size.0, placement.size.1),
-      (outer.left, outer.top, outer.right, outer.bottom),
-      size,
-      TOOLBAR_GAP,
-    ) {
-      Some(position) => {
+    match place {
+      Some((_, position)) => {
         let toolbar = hud.connection.generate_id()?;
         hud.connection.create_window(
           depth,
@@ -324,35 +397,17 @@ impl Hud {
     if self.shaped != size {
       // The shape comes from the toolbar at full opacity, before any fade.
       self.draw(size, false)?;
-      let runs = opaque_runs(&self.pixels, size.0 as usize, size.1 as usize);
-      self
-        .connection
-        .shape_rectangles(
-          shape::SO::SET,
-          shape::SK::BOUNDING,
-          x11rb::protocol::xproto::ClipOrdering::YX_SORTED,
-          toolbar,
-          0,
-          0,
-          &runs,
-        )?
-        .check()
-        .context("Cannot shape the recording toolbar")?;
+      x11_window::cut_to_shape(&self.connection, toolbar, &self.pixels, size)?;
       self.shaped = size;
     }
     self.draw(size, true)?;
-    // BGRA rows are what a 24-bit TrueColor ZPixmap holds; the alpha byte is ignored.
-    self.connection.put_image(
-      ImageFormat::Z_PIXMAP,
+    x11_window::show_pixels(
+      &self.connection,
       toolbar,
       self.gc,
-      size.0 as u16,
-      size.1 as u16,
-      0,
-      0,
-      0,
       self.depth,
       &self.pixels,
+      size,
     )?;
     Ok(())
   }
@@ -557,22 +612,7 @@ impl Hud {
 
   /// Waits up to `timeout` for the X display, then handles what arrived.
   fn wait(&mut self, timeout: Duration) -> Result<()> {
-    self.connection.flush()?;
-    {
-      let fd = self.connection.stream().as_fd();
-      let mut fds = [rustix::event::PollFd::new(
-        &fd,
-        rustix::event::PollFlags::IN,
-      )];
-      let timeout = rustix::event::Timespec {
-        tv_sec: timeout.as_secs() as i64,
-        tv_nsec: i64::from(timeout.subsec_nanos()),
-      };
-      match rustix::event::poll(&mut fds, Some(&timeout)) {
-        Ok(_) | Err(rustix::io::Errno::INTR) => {},
-        Err(error) => return Err(error.into()),
-      }
-    }
+    x11_window::wait(&self.connection, timeout)?;
     // Events read while waiting for a reply are queued too, so the queue is drained either way.
     while let Some(event) = self.connection.poll_for_event()? {
       self.handle(event)?;
@@ -631,22 +671,6 @@ mod tests {
   use super::*;
 
   #[test]
-  fn opaque_runs_follow_each_row() {
-    // 4x2 BGRA: row 0 opaque in columns 1..3, row 1 in 0 and 3; the shadow (alpha 100) is cut.
-    let pixel = |alpha: u8| [0, 0, 0, alpha];
-    let rows = [
-      [pixel(0), pixel(255), pixel(255), pixel(100)],
-      [pixel(255), pixel(100), pixel(0), pixel(200)],
-    ];
-    let pixels: Vec<u8> = rows.iter().flatten().flatten().copied().collect();
-    let runs: Vec<_> = opaque_runs(&pixels, 4, 2)
-      .into_iter()
-      .map(|r| (r.x, r.y, r.width, r.height))
-      .collect();
-    assert_eq!(runs, [(1, 0, 2, 1), (0, 1, 1, 1), (3, 1, 1, 1)]);
-  }
-
-  #[test]
   fn the_border_is_its_edges_and_marks_inside_what_shows() {
     let outer = RECT {
       left: -4,
@@ -670,6 +694,89 @@ mod tests {
         .any(|r| (i32::from(r.x) + i32::from(r.width), r.width) == (100, 1)),
       "right edge"
     );
+  }
+
+  fn monitor(name: &str, x: i32, y: i32, width: u32, height: u32) -> (Option<String>, MonitorInfo) {
+    (
+      Some(name.to_owned()),
+      MonitorInfo {
+        id: name.to_owned(),
+        name: name.to_owned(),
+        x,
+        y,
+        width,
+        height,
+        is_primary: x == 0,
+        dpi_scale: 1.0,
+        logical_x: x,
+        logical_y: y,
+        logical_width: width,
+        logical_height: height,
+      },
+    )
+  }
+
+  #[test]
+  fn an_area_across_monitors_is_bordered_whole_with_its_toolbar_on_one() {
+    let monitors = [
+      monitor("left", 0, 0, 1366, 768),
+      monitor("right", 1366, 0, 1920, 1080),
+    ];
+    let (left, right) = (
+      Extent {
+        origin: (0, 0),
+        size: (1366, 768),
+      },
+      Extent {
+        origin: (1366, 0),
+        size: (1920, 1080),
+      },
+    );
+    let (placed, screens) = arrange((1000.0, 100.0, 1800.0, 500.0), &monitors).unwrap();
+    assert_eq!((placed.origin, placed.size), ((0, 0), (3286, 1080)));
+    let region = placed.region;
+    assert_eq!(
+      (region.left, region.top, region.right, region.bottom),
+      (1000, 100, 1800, 500)
+    );
+    assert_eq!(
+      screens,
+      [right, left],
+      "the middle (1400) is on the right one"
+    );
+    let (outer, _) = border_bounds(placed.region, placed.size).unwrap();
+    let (on, position) = toolbar_place(&screens, outer, (300, 46)).unwrap();
+    assert_eq!(on, right);
+    assert_eq!(
+      position,
+      (outer.right - 300 - 1366, outer.bottom + TOOLBAR_GAP)
+    );
+
+    // Covering all of the right monitor leaves room only on the left one, beside the area.
+    let tall = RECT {
+      left: 500,
+      top: 0,
+      right: 3286,
+      bottom: 1080,
+    };
+    let place = toolbar_place(&screens, tall, (300, 46)).unwrap();
+    assert_eq!(place, (left, (500 - TOOLBAR_GAP - 300, 768 - 46)));
+  }
+
+  #[test]
+  fn an_area_on_one_monitor_keeps_to_it() {
+    let monitors = [
+      monitor("left", 0, 0, 1366, 768),
+      monitor("right", 1366, 0, 1920, 1080),
+    ];
+    let selection = (1366.0, 100.0, 1800.0, 500.0);
+    let (placed, screens) = arrange(selection, &monitors).unwrap();
+    assert_eq!(placed, placement(selection, &monitors).unwrap());
+    assert_eq!((placed.output.as_str(), screens.len()), ("right", 1));
+    // Every monitor whole leaves the border no room.
+    let (all, _) = arrange((0.0, 0.0, 3286.0, 1080.0), &monitors).unwrap();
+    assert!(border_bounds(all.region, all.size).is_none());
+    assert!(arrange((-90.0, 0.0, -10.0, 50.0), &monitors).is_err());
   }
 
   #[test]

@@ -46,6 +46,7 @@ async fn synthetic_recording_commands_pause_resume_and_publish_only_a_valid_fina
     active_kind: crate::state::ActiveRecordingKind::Video,
   };
   let temp = prepared.temp_output_path.clone();
+  let launched = std::time::Instant::now();
   assert_eq!(
     startup::launch_video_recorder(&app, prepared.clone(), RecordingPresentationMode::Silent)
       .await
@@ -108,6 +109,7 @@ async fn synthetic_recording_commands_pause_resume_and_publish_only_a_valid_fina
   );
   controls.request_pause(true);
   wait_for(|| controls.paused()).await;
+  let paused = std::time::Instant::now();
   assert!(controls.paused());
   assert!(
     crate::commands::current_recording_session(&app)
@@ -115,6 +117,9 @@ async fn synthetic_recording_commands_pause_resume_and_publish_only_a_valid_fina
       .paused
   );
   assert!(!output.exists());
+  // Long enough to show in the file's length if it were recorded.
+  tokio::time::sleep(Duration::from_secs(1)).await;
+  let paused = paused.elapsed();
   controls.request_pause(false);
   wait_for(|| !controls.paused()).await;
   assert!(!controls.paused());
@@ -124,6 +129,7 @@ async fn synthetic_recording_commands_pause_resume_and_publish_only_a_valid_fina
     .await
     .unwrap()
     .unwrap();
+  let stopped = launched.elapsed();
   assert!(updates.load(std::sync::atomic::Ordering::Relaxed) >= 2);
   assert!(controls.stop_requested());
   assert!(crate::commands::current_recording_session(&app).is_none());
@@ -144,7 +150,13 @@ async fn synthetic_recording_commands_pause_resume_and_publish_only_a_valid_fina
   ));
   // Two recorded segments around a pause: the paused time is not recorded.
   let seconds = crate::video::controller::ScriptedSession::recorded_seconds(&output).unwrap();
-  assert!((4.0..5.0).contains(&seconds), "{seconds}");
+  // A loaded machine records longer segments, but never more than the time it was not paused
+  // (and two frames of rounding).
+  let active = (stopped - paused).as_secs_f64();
+  assert!(
+    seconds >= 4.0 && seconds <= active + 2.0 / 30.0,
+    "{seconds} of {active}"
+  );
 }
 
 #[tokio::test]

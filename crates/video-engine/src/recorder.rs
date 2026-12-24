@@ -6,6 +6,7 @@ use crate::{
   artifact::{self, SessionArtifact},
   audio::normalize::AudioDiagnostics,
   control::Interrupts,
+  keyframes::{KeyframePacer, Keyframes},
   limits,
   metrics::{
     EncoderReport, ReportSlot, WriterReport,
@@ -136,7 +137,7 @@ pub(crate) trait PacketWriter: Sized {
     path: &Path,
     dimensions: (u32, u32, u32),
     extra: Vec<u8>,
-    audio_extra: Option<Vec<u8>>,
+    audio: Option<AudioLayout>,
     watchdog: Arc<Watchdog>,
   ) -> Result<Self>;
   fn push(&self, packet: EncodedPacket) -> Result<()>;
@@ -157,7 +158,10 @@ pub(crate) trait AudioSource {
   fn pause(&self, cut: u64) -> Result<()>;
   fn finish(&self, cut: u64) -> Result<()>;
   fn microphone(&self, audible: bool, media: u64) -> Result<()>;
+  /// The microphone is gone right now.
   fn microphone_lost(&self) -> bool;
+  /// The microphone was gone at some point.
+  fn microphone_interrupted(&self) -> bool;
   fn advance(&self, until: u64);
   fn poll(&self) -> Result<Option<EncodedPacket>>;
   fn counts(&self) -> (u64, u64);
@@ -201,6 +205,7 @@ pub(crate) struct PreparedSession<M: Media> {
   pub(crate) first_encoded: bool,
   pub(crate) last_progress: Instant,
   pub(crate) last_slot: Option<u32>,
+  pub(crate) keyframes: KeyframePacer,
   /// The last frame's picture, written at Stop for the saved recording's notification.
   pub(crate) thumbnail: Option<crate::thumbnail::Thumbnail>,
   pub(crate) last_source_qpc_100ns: Option<u64>,
@@ -209,7 +214,8 @@ pub(crate) struct PreparedSession<M: Media> {
   /// Present-phase tracking under the hybrid sync policy; `None` when the display's rate is not a
   /// whole multiple of the frame rate, or for synthetic sources.
   pub(crate) phase_lock: Option<time::PhaseLock>,
-  pub(crate) audio_packets_queued: u64,
+  /// Packets given to the writer, by `Track::index`.
+  pub(crate) audio_packets_queued: [u64; Track::COUNT],
   pub(crate) conversion_dirty: bool,
   pub(crate) content_dirty: bool,
   pub(crate) capture_recovery: Option<CaptureRecovery>,
@@ -293,6 +299,7 @@ impl<M: Media> PreparedSession<M> {
       artifact,
       snapshot,
       scheduler: Scheduler::new(spec.fps)?,
+      keyframes: KeyframePacer::new(spec.fps, Keyframes::Adaptive),
       spec,
       timeline: Timeline::default(),
       epoch: 0,
@@ -305,7 +312,7 @@ impl<M: Media> PreparedSession<M> {
       last_source_qpc_100ns: None,
       last_dated: None,
       phase_lock,
-      audio_packets_queued: 0,
+      audio_packets_queued: [0; Track::COUNT],
       conversion_dirty: true,
       content_dirty: true,
       capture_recovery: None,
@@ -366,19 +373,20 @@ impl<M: Media> PreparedSession<M> {
         let Some(packet) = audio.poll()? else {
           break;
         };
+        let track = packet.track.index();
         self
           .writer
           .as_ref()
           .ok_or_else(|| EngineError::protocol("Writer unavailable"))?
           .push(packet)?;
-        self.audio_packets_queued = self
-          .audio_packets_queued
+        self.audio_packets_queued[track] = self.audio_packets_queued[track]
           .checked_add(1)
           .ok_or_else(|| EngineError::protocol("Audio packet counter overflow"))?;
       }
       (self.snapshot.audio_frames, self.snapshot.audio_silence) = audio.counts();
       self.snapshot.audio_diagnostics = audio.diagnostics();
       self.snapshot.microphone_lost = audio.microphone_lost();
+      self.snapshot.microphone_interrupted = audio.microphone_interrupted();
     }
     Ok(())
   }
@@ -543,14 +551,18 @@ impl<M: Media> PreparedSession<M> {
           self.last_cursor = Some(cursor_key);
           // Publish recorded GPU commands before the encoder's native owner consumes the texture.
           self.gpu.flush();
+          let keyframe = self.keyframes.due(slot.index);
           if self.encoder.submit_with_source(
             &self.gpu.surfaces()[index as usize],
             index,
             slot.pts,
             slot.duration,
-            slot.index % u64::from(crate::types::keyframe_interval(self.spec.fps)) == 0,
+            keyframe,
             self.last_source_qpc_100ns,
           )? {
+            if keyframe {
+              self.keyframes.submitted(slot.index);
+            }
             if self.spec.trace_frames {
               self.journal.push(&serde_json::json!({"kind":"video_input_queued","index":slot.index,"source_qpc_100ns":self.last_source_qpc_100ns,"presents":self.capture.take_presents(),"queued_qpc_100ns":M::qpc()?}))?;
             }
@@ -575,13 +587,19 @@ impl<M: Media> PreparedSession<M> {
         break;
       };
       self.snapshot.frames_encoded += 1;
+      self
+        .keyframes
+        .encoded(packet.keyframe, packet.data.len() as u64);
       self.last_progress = Instant::now();
       if self.writer.is_none() {
         self.writer = Some(M::Writer::start_with_watchdog(
           &self.artifact.partial,
           (self.gpu.width(), self.gpu.height(), self.spec.fps),
           self.encoder.extra().to_vec(),
-          self.aac.as_ref().map(|a| a.extra().to_vec()),
+          self.aac.as_ref().map(|audio| AudioLayout {
+            extra: audio.extra().to_vec(),
+            tracks: self.spec.audio_tracks(),
+          }),
           self.watchdog.clone(),
         )?);
         self.writer_metrics = self.writer.as_ref().map(PacketWriter::metrics_handle);
@@ -1001,6 +1019,10 @@ impl<M: Media> PreparedSession<M> {
         "elapsed_us": realigning.elapsed().as_micros() as u64,
       }),
     )?;
+    let tracks = self.spec.audio_tracks();
+    if tracks.len() > 1 {
+      crate::interop::prefer_first_audio(&self.artifact.partial)?;
+    }
     let check = crate::recovery::inspect(&self.artifact.partial)?;
     if check.chunk_straddles != 0 {
       return Err(EngineError::new(
@@ -1012,8 +1034,12 @@ impl<M: Media> PreparedSession<M> {
         ),
       ));
     }
-    check.validate_recording(self.spec.audio_track(), self.spec.fps, cut)?;
-    check.validate_packet_counts(self.snapshot.frames_encoded, self.audio_packets_queued)?;
+    check.validate_recording(tracks.len(), self.spec.fps, cut)?;
+    let audio: Vec<u64> = tracks
+      .iter()
+      .map(|track| self.audio_packets_queued[track.index()])
+      .collect();
+    check.validate_packet_counts(self.snapshot.frames_encoded, &audio)?;
     artifact::write_json(&self.artifact.directory.join("container.json"), &check)?;
     self.snapshot.bytes_written = std::fs::metadata(&self.artifact.partial)
       .map_err(|e| EngineError::io("final file size", e))?

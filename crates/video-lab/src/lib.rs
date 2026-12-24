@@ -434,6 +434,7 @@ pub fn options(args: &[OsString], scenario: bool) -> Result<Options> {
     audio_device: None,
     microphone: false,
     microphone_device: None,
+    separate_audio: false,
     output: PathBuf::new(),
     trace_frames: false,
     region: None,

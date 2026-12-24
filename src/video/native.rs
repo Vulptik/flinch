@@ -46,6 +46,16 @@ fn capture_from(
   }
 }
 
+/// Whether recordings here can highlight clicks. On Linux only the X11 screen shows apps where the
+/// pointer is and what it presses; Show Clicks, perhaps on from another desktop, is then left out
+/// rather than failing the recording, and Settings says so.
+pub(crate) fn highlights_clicks() -> bool {
+  #[cfg(target_os = "linux")]
+  return crate::x11::recorded_directly();
+  #[cfg(not(target_os = "linux"))]
+  true
+}
+
 /// Map a planned recording onto one display of the native engine.
 ///
 /// The capture rectangle is in physical virtual-desktop pixels. Sizes round down to even, as
@@ -146,7 +156,7 @@ fn session_spec_with(
     },
     quality: Quality::Cqp { i: qp, p: qp },
     cursor: capture.show_cursor,
-    clicks: capture.show_clicks,
+    clicks: capture.show_clicks && highlights_clicks(),
     audio: video.audio.enabled,
     audio_device: None,
     microphone: video.microphone.is_some(),
@@ -154,6 +164,10 @@ fn session_spec_with(
       .microphone
       .as_ref()
       .and_then(|microphone| microphone.device.clone()),
+    separate_audio: video
+      .microphone
+      .as_ref()
+      .is_some_and(|microphone| microphone.separate_tracks),
     output: output.to_path_buf(),
     trace_frames: false,
     region: region.then_some(Region {
@@ -294,6 +308,21 @@ mod tests {
     );
     assert!(cropped.cursor);
     assert_eq!(cropped.output, Path::new("out.mp4"));
+  }
+
+  /// The engine refuses highlights where it cannot see clicks, which would fail the recording.
+  #[test]
+  fn clicks_are_asked_for_only_where_they_can_be_seen() {
+    let video = VideoConfig::default();
+    let mut capture = area(0, 0, 640, 360);
+    assert!(!map(&video, &capture).expect("plain").clicks);
+    capture.show_clicks = true;
+    assert_eq!(
+      map(&video, &capture).expect("clicks").clicks,
+      highlights_clicks()
+    );
+    #[cfg(not(target_os = "linux"))]
+    assert!(highlights_clicks());
   }
 
   #[test]

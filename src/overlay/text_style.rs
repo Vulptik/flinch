@@ -28,13 +28,13 @@ impl TextStyle {
     semibold: false,
     leading: false,
   };
-  #[cfg(windows)]
+  #[cfg(any(windows, target_os = "linux"))]
   pub const TITLE: Self = Self {
     size: 15.0,
     semibold: true,
     leading: true,
   };
-  #[cfg(windows)]
+  #[cfg(any(windows, target_os = "linux"))]
   pub const DETAILS: Self = Self {
     size: 13.0,
     semibold: false,

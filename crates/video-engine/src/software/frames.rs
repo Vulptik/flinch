@@ -6,8 +6,8 @@ use crate::{
   gif::Nv12,
   metrics::timings::Timings,
   recorder::{
-    Acquisition, CaptureSource, ClickOverlay, CursorLayer, DisplaySource, GpuClock, Media, Pacer,
-    Picture, PointerShape,
+    Acquisition, CaptureSource, CursorLayer, DisplaySource, GpuClock, Media, Pacer, Picture,
+    PointerShape,
   },
   thumbnail::{self, Thumbnail},
   types::*,
@@ -74,7 +74,6 @@ pub(crate) struct Frames {
   width: u32,
   height: u32,
   /// A frame with click marks drawn in, made the first time marks show.
-  #[cfg(target_os = "macos")]
   scratch: std::sync::OnceLock<Plane>,
 }
 impl Frames {
@@ -105,13 +104,11 @@ impl Frames {
       region,
       width,
       height,
-      #[cfg(target_os = "macos")]
       scratch: std::sync::OnceLock::new(),
     })
   }
   /// `source` with `marks` drawn in, in the scratch plane, so the desktop cache keeps the
   /// screen's own pixels.
-  #[cfg(target_os = "macos")]
   pub(crate) fn marked(&self, source: &Plane, marks: &[crate::clicks::Mark]) -> &Plane {
     let scratch = self.scratch.get_or_init(|| Plane::new(source.lock().len()));
     {
@@ -120,7 +117,7 @@ impl Frames {
       if target.len() == source.len() {
         target.copy_from_slice(&source);
       }
-      crate::macos::clicks::blend(
+      super::clicks::blend(
         &mut target,
         self.display.0 as usize * 4,
         self.display.0,
@@ -261,21 +258,10 @@ impl CaptureSource<Frames> for Synthetic {
   }
 }
 
-/// A piece Linux does not have yet; a session never holds one.
+/// The cursor composition these platforms do not need: their sources draw the pointer.
 pub(crate) enum Absent {}
 impl CursorLayer<Frames> for Absent {
   fn compose<'a>(&mut self, _: &'a Frames, _: &PointerShape) -> Result<&'a Plane> {
-    match *self {}
-  }
-}
-impl ClickOverlay<Frames> for Absent {
-  fn tick(&mut self, _: u64) -> bool {
-    match *self {}
-  }
-  fn pause(&mut self) {
-    match *self {}
-  }
-  fn paint<'a>(&mut self, _: &'a Frames, _: &'a Plane, _: u64) -> Result<&'a Plane> {
     match *self {}
   }
 }

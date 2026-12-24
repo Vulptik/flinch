@@ -27,7 +27,7 @@ pub(crate) trait Container: Sized + 'static {
     height: u32,
     fps: u32,
     extra: &[u8],
-    audio_extra: Option<&[u8]>,
+    audio: Option<&AudioLayout>,
   ) -> Result<Self>;
   fn write(&mut self, packet: EncodedPacket) -> Result<()>;
   /// Finalize; `video_end` is the stop cut the last video packet must reach (100 ns).
@@ -62,13 +62,13 @@ impl<C: Container> Writer<C> {
     height: u32,
     fps: u32,
     extra: Vec<u8>,
-    audio_extra: Option<Vec<u8>>,
+    audio: Option<AudioLayout>,
   ) -> Result<Self> {
     Self::start_with_watchdog(
       path,
       (width, height, fps),
       extra,
-      audio_extra,
+      audio,
       std::sync::Arc::new(Watchdog::default()),
     )
   }
@@ -76,14 +76,14 @@ impl<C: Container> Writer<C> {
     path: &Path,
     dimensions: (u32, u32, u32),
     extra: Vec<u8>,
-    audio_extra: Option<Vec<u8>>,
+    audio: Option<AudioLayout>,
     watchdog: std::sync::Arc<Watchdog>,
   ) -> Result<Self> {
     let (width, height, fps) = dimensions;
     let path = path.to_owned();
     let metrics = std::sync::Arc::new(ReportSlot::default());
     let reports = metrics.clone();
-    let (sender, receiver) = mpsc::sync_channel(256);
+    let (sender, receiver) = mpsc::sync_channel(crate::limits::WRITER_PACKETS);
     let (done, completion) = mpsc::sync_channel(1);
     let (ready_tx, ready) = mpsc::sync_channel(1);
     let outstanding = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -99,7 +99,7 @@ impl<C: Container> Writer<C> {
           let startup = watchdog.begin(Stage::Write, crate::limits::PREPARE_TIMEOUT)?;
           let _runtime = C::runtime(&watchdog)?;
           let mut mux = Watched::new(
-            C::create(&path, width, height, fps, &extra, audio_extra.as_deref())?,
+            C::create(&path, width, height, fps, &extra, audio.as_ref())?,
             watchdog.clone(),
             Stage::Write,
           );
@@ -367,10 +367,10 @@ impl<C: Container> PacketWriter for Writer<C> {
     path: &Path,
     dimensions: (u32, u32, u32),
     extra: Vec<u8>,
-    audio_extra: Option<Vec<u8>>,
+    audio: Option<AudioLayout>,
     watchdog: std::sync::Arc<Watchdog>,
   ) -> Result<Self> {
-    Writer::start_with_watchdog(path, dimensions, extra, audio_extra, watchdog)
+    Writer::start_with_watchdog(path, dimensions, extra, audio, watchdog)
   }
   fn push(&self, packet: EncodedPacket) -> Result<()> {
     Writer::push(self, packet)
@@ -401,7 +401,7 @@ mod tests {
     fn runtime(_: &std::sync::Arc<Watchdog>) -> Result<()> {
       Ok(())
     }
-    fn create(_: &Path, _: u32, _: u32, _: u32, _: &[u8], _: Option<&[u8]>) -> Result<Self> {
+    fn create(_: &Path, _: u32, _: u32, _: u32, _: &[u8], _: Option<&AudioLayout>) -> Result<Self> {
       Err(EngineError::protocol("Unused test container"))
     }
     fn write(&mut self, _: EncodedPacket) -> Result<()> {

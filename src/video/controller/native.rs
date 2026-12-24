@@ -180,10 +180,10 @@ impl Launch for crate::video::screencast::ScreenStream {
   }
 }
 
-/// An X11 recording's worker, launched at Prepare for the monitor the recording is on: it reads
-/// that monitor's rectangle of the X screen itself (X11 has no portal), from the `DISPLAY` it
-/// inherits. Monitors are in X screen pixels on X11 (`monitors::linux`), so the spec's monitor
-/// identity is the rectangle.
+/// An X11 recording's worker, launched at Prepare for the monitor the recording is on (the spec
+/// names any others it spans): it reads the area from the X screen itself (X11 has no portal), over
+/// the `DISPLAY` it inherits. Monitors are in X screen pixels on X11 (`monitors::linux`), so the
+/// spec's monitor identity is the rectangle.
 #[cfg(target_os = "linux")]
 struct X11Screen;
 #[cfg(target_os = "linux")]
@@ -331,7 +331,7 @@ fn shares_whole_monitor(shared: Option<(i32, i32)>, monitor: Option<(u32, u32)>)
 /// Wayland (and inside Flatpak) once the portal has shared the screen.
 #[cfg(target_os = "linux")]
 pub(super) fn launch_worker() -> std::result::Result<Box<dyn Host>, EngineError> {
-  if crate::x11::session() && !crate::app::desktop_entry::sandboxed() {
+  if crate::x11::recorded_directly() {
     return Ok(Box::new(PreparedHost::<X11Screen>::default()));
   }
   Ok(Box::new(PreparedHost::<
@@ -894,7 +894,7 @@ fn finish(recorder: &mut VideoRecorder) -> Result<PathBuf> {
     .and_then(|thumbnail| session_thumbnail(thumbnail, &native.session_directory));
   let claimed = outcome.snapshot;
   log_session(&claimed, &clock);
-  recorder.microphone_lost = claimed.microphone_lost;
+  recorder.microphone_interrupted = claimed.microphone_interrupted;
   let output = match (outcome.kind, outcome.output, outcome.error) {
     (OutcomeKind::Completed, Some(output), None) => output,
     // Lost slots or a recreated source still leave a complete file; it passes the same check.
@@ -934,7 +934,7 @@ fn finish(recorder: &mut VideoRecorder) -> Result<PathBuf> {
       check_output(
         &inspection,
         &claimed,
-        recorder.config.audio_track(),
+        recorder.config.audio_tracks(),
         fps,
         elapsed,
       )
@@ -1086,7 +1086,7 @@ impl SessionSummary {
 pub(super) fn check_output(
   inspection: &Inspection,
   claimed: &SessionSnapshot,
-  audio: bool,
+  audio: usize,
   fps: u32,
   elapsed: Duration,
 ) -> std::result::Result<(), String> {
@@ -1106,7 +1106,7 @@ pub(super) fn check_output(
       inspection.chunk_straddles
     ));
   }
-  let expected_tracks = 1 + usize::from(audio);
+  let expected_tracks = 1 + audio;
   if inspection.tracks != expected_tracks || inspection.track_media.len() != expected_tracks {
     return Err(format!(
       "{} tracks instead of {expected_tracks}",
@@ -1133,8 +1133,19 @@ pub(super) fn check_output(
       video.start_100ns, video.end_100ns, claimed.media_100ns
     ));
   }
-  if audio {
-    let sound = track(b"soun", b"mp4a").ok_or("no AAC audio track")?;
+  let sounds = || {
+    inspection
+      .track_media
+      .iter()
+      .filter(|t| t.handler.as_ref() == Some(b"soun") && t.codec.as_ref() == Some(b"mp4a"))
+  };
+  if sounds().count() != audio {
+    return Err(format!(
+      "no AAC audio in every track: {} of {audio}",
+      sounds().count()
+    ));
+  }
+  for sound in sounds() {
     // One AAC packet (1024 frames at 48 kHz) plus one video frame.
     if sound.samples == 0 || sound.end_100ns.abs_diff(video.end_100ns) > frame + 213_334 {
       return Err(format!(

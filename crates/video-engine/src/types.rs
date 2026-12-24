@@ -176,14 +176,15 @@ impl Default for Quality {
 /// Cadences the app records: video 30/60, GIF 15/30, plus the 120 FPS high-refresh path.
 pub const SUPPORTED_FPS: [u32; 4] = [15, 30, 60, 120];
 
-/// Seconds between forced keyframes (IDR pictures). The recorder forces one on each boundary and
-/// every encoder gets the same period, so no encoder inserts keyframes of its own. Ten seconds
+/// Longest time between forced keyframes (IDR pictures), in seconds. The recorder forces one on each
+/// boundary, and earlier ones in moving footage (`crate::keyframes`). Every encoder gets the same
+/// period, so no encoder inserts keyframes of its own. Ten seconds
 /// (x264's usual 250 frames at 30 FPS is about eight) cut text and UI recordings by about 60%
 /// against two at equal quality, and moving footage by about 1% (measured with
 /// `flinch-video-lab reencode`). Players still seek to any frame.
 pub const KEYFRAME_SECONDS: u32 = 10;
 
-/// Frames from one forced keyframe to the next at `fps`.
+/// Most frames from one forced keyframe to the next at `fps`.
 pub const fn keyframe_interval(fps: u32) -> u32 {
   fps.saturating_mul(KEYFRAME_SECONDS)
 }
@@ -208,6 +209,10 @@ pub struct SessionSpec {
   /// The microphone endpoint id; `None` follows the Windows default microphone.
   #[serde(default)]
   pub microphone_device: Option<String>,
+  /// Beside the mix, also write system audio and the microphone as tracks of their own. Only a
+  /// recording with both has something to separate.
+  #[serde(default)]
+  pub separate_audio: bool,
   pub output: PathBuf,
   pub trace_frames: bool,
   /// Area to record, in the selected display's pixels; `None` records the whole display. With
@@ -274,6 +279,16 @@ impl SessionSpec {
   /// Whether the recording has an AAC track: system audio, a microphone or both.
   pub fn audio_track(&self) -> bool {
     self.audio || self.microphone
+  }
+  /// The recording's AAC tracks, in file order. The mix comes first, as players play the first.
+  pub fn audio_tracks(&self) -> &'static [Track] {
+    if self.audio && self.microphone && self.separate_audio {
+      &[Track::Audio, Track::SystemAudio, Track::MicrophoneAudio]
+    } else if self.audio_track() {
+      &[Track::Audio]
+    } else {
+      &[]
+    }
   }
   /// What the recording's audio track carries, as the source report names it.
   pub fn audio_mode(&self) -> &'static str {
@@ -407,9 +422,12 @@ pub struct SessionSnapshot {
   pub surfaces: u32,
   pub audio_frames: u64,
   pub audio_silence: u64,
-  /// The microphone disappeared mid-recording and recorded silence since.
+  /// The microphone is gone right now and records silence until it can be reopened.
   #[serde(default)]
   pub microphone_lost: bool,
+  /// The microphone was gone for some part of the recording, even if it came back.
+  #[serde(default)]
+  pub microphone_interrupted: bool,
   /// The microphone is muted from the recording controls.
   #[serde(default)]
   pub microphone_muted: bool,
@@ -471,7 +489,32 @@ pub struct RecordingOutcome {
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub enum Track {
   Video,
+  /// Everything recorded, mixed: the track players play.
   Audio,
+  /// System audio alone, for editing.
+  SystemAudio,
+  /// The microphone alone, for editing.
+  MicrophoneAudio,
+}
+impl Track {
+  /// Tracks a recording can have.
+  pub const COUNT: usize = 4;
+  /// Position in the file, video first.
+  pub fn index(self) -> usize {
+    match self {
+      Self::Video => 0,
+      Self::Audio => 1,
+      Self::SystemAudio => 2,
+      Self::MicrophoneAudio => 3,
+    }
+  }
+}
+/// The AAC tracks of a recording, in file order; every one has the same configuration.
+#[derive(Clone, Debug)]
+pub struct AudioLayout {
+  /// The AudioSpecificConfig (or its Media Foundation form) the container stores.
+  pub extra: Vec<u8>,
+  pub tracks: &'static [Track],
 }
 #[derive(Clone, Debug)]
 pub struct EncodedPacket {
@@ -553,6 +596,7 @@ mod tests {
       audio_device: None,
       microphone: false,
       microphone_device: None,
+      separate_audio: false,
       output: "test.mp4".into(),
       trace_frames: false,
       region: None,
@@ -641,6 +685,7 @@ mod tests {
       audio_device: None,
       microphone: false,
       microphone_device: None,
+      separate_audio: false,
       output: "area.mp4".into(),
       trace_frames: false,
       region: Some(Region {

@@ -35,6 +35,15 @@ impl VideoConfig {
   pub fn audio_track(&self) -> bool {
     self.audio.enabled || self.microphone.is_some()
   }
+  /// How many audio tracks the recording has, as the engine's `SessionSpec::audio_tracks` decides.
+  pub fn audio_tracks(&self) -> usize {
+    let separate = self.microphone.as_ref().is_some_and(|m| m.separate_tracks);
+    if self.audio.enabled && separate {
+      3
+    } else {
+      usize::from(self.audio_track())
+    }
+  }
 }
 
 impl Default for VideoConfig {
@@ -102,6 +111,9 @@ impl VideoConfig {
 pub struct MicrophoneConfig {
   /// Endpoint id; `None` is the Windows default microphone
   pub device: Option<String>,
+  /// Beside the mix, write system audio and the microphone as tracks of their own.
+  #[serde(default)]
+  pub separate_tracks: bool,
 }
 
 /// Audio recording configuration

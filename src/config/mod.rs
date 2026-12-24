@@ -146,6 +146,9 @@ pub struct Config {
   /// Record a microphone with videos, mixed with system audio.
   #[serde(default)]
   pub record_microphone: bool,
+  /// Beside that mix, write system audio and the microphone as tracks of their own.
+  #[serde(default)]
+  pub separate_audio_tracks: bool,
   /// The chosen microphone's endpoint id; None follows the Windows default microphone.
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub microphone_device: Option<String>,
@@ -236,6 +239,7 @@ impl Default for Config {
       record_active_window_shortcut: defaults::default_record_active_window_shortcut(),
       record_audio: defaults::default_record_audio(),
       record_microphone: false,
+      separate_audio_tracks: false,
       microphone_device: None,
       microphone_name: None,
       show_cursor: defaults::default_show_cursor(),

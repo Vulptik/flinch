@@ -23,6 +23,7 @@
   "record_active_window_shortcut": "",
   "record_audio": false,
   "record_microphone": false,
+  "separate_audio_tracks": false,
   "show_cursor": true,
   "gif_show_cursor": true,
   "show_clicks": false,

@@ -160,7 +160,8 @@ export component SettingsWindow inherits Window {
     pure function shown-label(result: SearchResult) -> string {
         if (result.target == "screenshot-quality" && !SettingsState.quality-shown) || (result.target == "large-png-as-jpg" && !SettingsState.large-png-shown) { return Copy.screenshots_format; }
         if result.target == "files-single-folder-subfolder-template" && !SettingsState.subfolder-shown { return Copy.system_save_location; }
-        if result.target == "video-microphone" && !SettingsState.microphone { return Copy.videos_record_microphone; }
+        if (result.target == "video-microphone" || result.target == "video-separate-audio") && !SettingsState.microphone { return Copy.videos_record_microphone; }
+        if result.target == "video-separate-audio" && !SettingsState.audio { return Copy.videos_record_audio; }
         if !SettingsState.notifications && (result.target == "notifications-sound" || result.target == "notifications-duration" || result.target == "notifications-position" || result.target == "notifications-test") { return Copy.notifications_enabled; }
         // Where the desktop places notifications itself, only the test is left of the position.
         if result.target == "notifications-position" && !SettingsState.notification-position-supported { return Copy.notifications_test; }

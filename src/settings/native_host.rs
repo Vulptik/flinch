@@ -339,6 +339,11 @@ pub(super) fn connect_presenter(
   window
     .global::<SettingsState>()
     .on_action(move |action| receive_action(generation, action.as_str()));
+  // Until the desktop says otherwise; later refreshes keep its answer, so the page never jumps.
+  #[cfg(not(windows))]
+  window
+    .global::<SettingsState>()
+    .set_notification_position_supported(false);
   refresh(window, &Config::current(&app))?;
   window.global::<Interaction>().set_editable(false);
   VIEW.with(|view| {
@@ -381,19 +386,22 @@ fn refresh(window: &SettingsWindow, config: &Config) -> Result<(), String> {
     .into(),
   };
   ui::apply_snapshot(window, &snapshot, &presentation)?;
-  // Linux desktops place notifications themselves, and some keep them up for their own time.
+  // Most Linux desktops place notifications themselves, and some keep them up for their own time.
   #[cfg(not(windows))]
   {
-    window
-      .global::<SettingsState>()
-      .set_notification_position_supported(false);
+    let state = window.global::<SettingsState>();
+    if !crate::video::native::highlights_clicks() {
+      state.set_clicks_supported(false);
+      state.set_clicks(false);
+      state.set_gif_clicks(false);
+    }
     let weak = window.as_weak();
     crate::app::runtime::spawn(async move {
-      let managed = crate::overlay::notification::duration_managed_by_desktop().await;
+      let applied = crate::overlay::notification::settings_applied().await;
       if let Err(error) = weak.upgrade_in_event_loop(move |window| {
-        window
-          .global::<SettingsState>()
-          .set_notification_duration_managed(managed);
+        let state = window.global::<SettingsState>();
+        state.set_notification_position_supported(applied.position);
+        state.set_notification_duration_managed(!applied.duration);
       }) {
         tracing::debug!(%error, "Settings closed before the notification service answered");
       }

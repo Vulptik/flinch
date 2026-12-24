@@ -132,6 +132,7 @@ fn headless_production_adapters_preserve_edits_errors_search_and_close_contracts
   about_actions();
   text_panel_states();
   screenshot_toggles();
+  unsupported_clicks();
   tray::menu_states();
   tray::recent_states();
   tray::recent_captures_window();
@@ -322,6 +323,10 @@ fn snapshot_and_edits() {
       ("gif-clicks", GifShowClicks(snapshot.gif_show_clicks)),
       ("microphone", RecordMicrophone(snapshot.record_microphone)),
       ("microphone-index", Microphone(None)),
+      (
+        "separate-audio",
+        SeparateAudio(snapshot.separate_audio_tracks),
+      ),
       ("capture-delay-index", CaptureDelay(snapshot.capture_delay)),
       ("magnifier", SelectionMagnifier(true)),
       ("copy-text-direct", CopyTextDirect(true)),
@@ -627,6 +632,43 @@ fn screenshot_toggles() {
   assert!(state.get_page_has_error().row_data(7).expect("Tools"));
 }
 
+/// Where recordings cannot highlight clicks both switches say so and change nothing.
+fn unsupported_clicks() {
+  use PreferenceEdit::*;
+  let window = SettingsWindow::new().expect("headless component");
+  window.window().set_size(slint::LogicalSize::new(
+    RENDER_WIDTH as f32,
+    RENDER_HEIGHT as f32,
+  ));
+  window.show().expect("offscreen component");
+  window.global::<Interaction>().set_motion_enabled(false);
+  window.global::<Interaction>().set_editable(true);
+  let edits = Rc::new(RefCell::new(Vec::new()));
+  let received = edits.clone();
+  connect_edits(&window, move |edit| received.borrow_mut().push(edit));
+  let state = window.global::<SettingsState>();
+  for locale in LOCALES {
+    apply_snapshot(&window, &defaults(), &presentation(locale, "msix")).expect("snapshot");
+    for (page, name, y) in [(4, "videos", 403.0), (3, "gifs", 487.0)] {
+      window.set_page(page);
+      state.set_clicks_supported(true);
+      render_errors(&window, &format!("{locale}-{name}-clicks"));
+      crate::interaction_check::click_content(window.window(), 594.0, y);
+      assert!(
+        matches!(
+          edits.borrow_mut().pop(),
+          Some(Ok(ShowClicks(_) | GifShowClicks(_)))
+        ),
+        "{locale} {name}: the point is the switch"
+      );
+      state.set_clicks_supported(false);
+      render_errors(&window, &format!("{locale}-{name}-clicks-unsupported"));
+      crate::interaction_check::click_content(window.window(), 594.0, y + 7.0);
+      assert!(edits.borrow().is_empty(), "{locale} {name}: disabled");
+    }
+  }
+}
+
 /// Every sidebar item opens its own page.
 fn sidebar_pages() {
   let window = SettingsWindow::new().expect("headless component");
@@ -762,6 +804,14 @@ fn search_reveals() {
   hidden("subfolder", subfolder, "system_save_location");
   state.set_microphone(false);
   hidden("microphone", "video-microphone", "videos_record_microphone");
+  hidden(
+    "separate",
+    "video-separate-audio",
+    "videos_record_microphone",
+  );
+  state.set_microphone(true);
+  state.set_audio(false);
+  hidden("separate", "video-separate-audio", "videos_record_audio");
   state.set_notification_position_supported(false);
   hidden("corner", "notifications-position", "notifications_test");
   state.set_notifications(false);

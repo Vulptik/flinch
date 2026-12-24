@@ -2,7 +2,7 @@
 //! host handed over, the X11 screen, or the synthetic source.
 use super::session::{Opening, Portal, PreparedSession, Source};
 use super::supervisor::INHERITED_FD;
-use super::x11::Area;
+use super::x11::Screen;
 use crate::{EngineError, ErrorKind, Result};
 use std::os::fd::{FromRawFd, OwnedFd};
 
@@ -39,8 +39,8 @@ pub fn worker(arguments: &[String]) -> Result<()> {
 fn source(arguments: &[String]) -> Result<Source> {
   match arguments {
     [flag] if flag == SYNTHETIC_ARGUMENT => Ok(Source::Synthetic),
-    [flag, area] if flag == X11_SCREEN_ARGUMENT => Area::parse(area)
-      .map(|area| Source::Stream(Opening::X11(area)))
+    [flag, area] if flag == X11_SCREEN_ARGUMENT => Screen::parse(area)
+      .map(|screen| Source::Stream(Opening::X11(screen)))
       .ok_or_else(|| EngineError::protocol("Invalid X11 monitor area")),
     [flag, node] if flag == PIPEWIRE_NODE_ARGUMENT => stream(node, None),
     [flag, node, size_flag, size]
@@ -105,12 +105,7 @@ mod tests {
     ));
     assert!(matches!(
       source(&[X11_SCREEN_ARGUMENT.into(), "0,0,1366x768".into()]),
-      Ok(Source::Stream(Opening::X11(Area {
-        x: 0,
-        y: 0,
-        width: 1366,
-        height: 768
-      })))
+      Ok(Source::Stream(Opening::X11(_)))
     ));
     for arguments in [
       vec![],

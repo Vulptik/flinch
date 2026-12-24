@@ -150,6 +150,7 @@ pub enum PreferenceEdit {
   RecordMicrophone(bool),
   /// `None` follows the system's default microphone.
   Microphone(Option<MicrophoneChoice>),
+  SeparateAudio(bool),
   SaveLocation(String),
   /// `None` restores the mode's built-in folder.
   SaveFolder(FolderTarget, Option<String>),
@@ -189,6 +190,7 @@ impl PreferenceEdit {
       Self::GifShowClicks(_) => 39,
       Self::RecordMicrophone(_) => 40,
       Self::Microphone(_) => 41,
+      Self::SeparateAudio(_) => 42,
       Self::SaveLocation(_) => 15,
       Self::SaveFolder(target, _) => target.slot(),
       Self::Filename(_) | Self::ResetFilename => 16,
@@ -207,7 +209,7 @@ pub struct EditDraft {
 
 /// How many preference slots exist: the draft, the inline error list and every presenter that
 /// writes one share this count. Every `slot()` is below it.
-pub const SLOT_COUNT: usize = 42;
+pub const SLOT_COUNT: usize = 43;
 
 impl Default for EditDraft {
   fn default() -> Self {
@@ -613,6 +615,7 @@ mod tests {
       GifShowClicks(false),
       RecordMicrophone(true),
       Microphone(None),
+      SeparateAudio(true),
       SelectionMagnifier(true),
       CopyTextDirect(true),
       CaptureDelay(5),

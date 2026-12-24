@@ -33,6 +33,8 @@ pub const CAPTURE_RETRY_SPACING: Duration = Duration::from_secs(1);
 /// Ordinary recreation attempts after duplication access is lost; refusals while the secure
 /// desktop shows are not counted.
 pub const CAPTURE_RECREATION_ATTEMPTS: u8 = 2;
+/// Pause between attempts to reopen a microphone lost during a recording.
+pub const MICROPHONE_RETRY: Duration = Duration::from_secs(1);
 pub const STOP_TIMEOUT: Duration = Duration::from_secs(10);
 /// Longest wait for the next encoded packet while inputs are pending. A slow encoder is not a
 /// failure: its refused inputs are lost slots and the recording is Degraded and keeps
@@ -240,6 +242,10 @@ pub struct ProgressWatch {
   limit: Duration,
 }
 
+/// Packets waiting for the MP4 writer: over two seconds of 120 FPS video with three AAC tracks (47
+/// packets a second each), so the media span below is what bounds the backlog.
+pub const WRITER_PACKETS: usize = 640;
+
 /// Includes the packet currently inside the native sink. Tracks may be interleaved.
 /// The two-second media span is a backlog bound, so it is measured within each track: a starved
 /// hardware encoder delivers video seconds behind live audio, and a cross-track span failed such
@@ -253,7 +259,7 @@ pub struct PacketBudget {
 impl Default for PacketBudget {
   fn default() -> Self {
     Self {
-      pending: VecDeque::with_capacity(257),
+      pending: VecDeque::with_capacity(WRITER_PACKETS + 1),
       bytes: 0,
       high_bytes: 0,
       high_count: 0,
@@ -265,7 +271,7 @@ impl PacketBudget {
     let same = || self.pending.iter().filter(|p| p.1 == track).map(|p| p.2);
     let min = same().min().unwrap_or(pts).min(pts);
     let max = same().max().unwrap_or(pts).max(pts);
-    if self.pending.len() >= 257
+    if self.pending.len() > WRITER_PACKETS
       || bytes > PACKET_LIMIT.saturating_sub(self.bytes)
       || max - min > 2 * crate::time::SECOND
     {

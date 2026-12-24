@@ -33,9 +33,12 @@ const PROCESSING_REFRESH: Duration = Duration::from_secs(1);
 /// The `userInfo` key holding the file a click reveals.
 const PATH_KEY: &str = "path";
 
-/// macOS decides how long a banner stays, so Flinch's duration does nothing.
-pub(crate) async fn duration_managed_by_desktop() -> bool {
-  true
+/// macOS places banners and decides how long they stay, so Flinch's settings for both do nothing.
+pub(crate) async fn settings_applied() -> super::types::SettingsApplied {
+  super::types::SettingsApplied {
+    position: false,
+    duration: false,
+  }
 }
 
 /// Shows a plain notification with no settings check, for the startup moments before the

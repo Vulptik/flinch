@@ -8,6 +8,7 @@ pub mod convert;
 pub mod gif;
 pub mod host;
 pub mod interop;
+pub mod keyframes;
 pub mod limits;
 #[cfg(target_os = "linux")]
 pub mod linux;

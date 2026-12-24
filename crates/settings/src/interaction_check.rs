@@ -31,6 +31,7 @@ pub const FIELDS: &[&str] = &[
   "audio",
   "microphone",
   "microphone-index",
+  "separate-audio",
   "cursor",
   "gif-cursor",
   "clicks",
@@ -393,7 +394,9 @@ pub fn run(window: &SettingsWindow) -> Result<usize, String> {
     snapshot.custom_single_folder = Some("fixture".into());
     snapshot.custom_screenshots_folder = Some("fixture".into());
     snapshot.custom_videos_folder = Some("fixture".into());
+    // Separate Audio Tracks shows once there are two sources to separate.
     snapshot.record_microphone = true;
+    snapshot.record_audio = true;
     let presentation = Presentation {
       locale: locale.into(),
       subfolder_preview: "fixture".into(),
@@ -786,6 +789,12 @@ pub fn run(window: &SettingsWindow) -> Result<usize, String> {
         RecordMicrophone(!snapshot.record_microphone),
       ),
       (
+        "separate-audio",
+        4,
+        653.5,
+        SeparateAudio(!snapshot.separate_audio_tracks),
+      ),
+      (
         "gif-cursor",
         3,
         438.0,
@@ -817,7 +826,8 @@ pub fn run(window: &SettingsWindow) -> Result<usize, String> {
         .window()
         .take_snapshot()
         .map_err(|error| error.to_string())?;
-      click_content(window.window(), 594.0, y);
+      let scrolled = reveal(window, y);
+      click_content(window.window(), 594.0, y + scrolled);
       expect(
         &edits,
         expected.clone(),
@@ -835,6 +845,7 @@ pub fn run(window: &SettingsWindow) -> Result<usize, String> {
         ShowClicks(value) => ShowClicks(!value),
         GifShowClicks(value) => GifShowClicks(!value),
         RecordMicrophone(value) => RecordMicrophone(!value),
+        SeparateAudio(value) => SeparateAudio(!value),
         SelectionMagnifier(value) => SelectionMagnifier(!value),
         CopyTextDirect(value) => CopyTextDirect(!value),
         _ => return Err("Unexpected toggle fixture".into()),
@@ -846,6 +857,7 @@ pub fn run(window: &SettingsWindow) -> Result<usize, String> {
         original,
         &format!("{locale}/{field}: keyboard toggle"),
       )?;
+      unreveal(window, scrolled);
       count += 2;
     }
     window.set_page(5);

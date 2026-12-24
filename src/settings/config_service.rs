@@ -301,6 +301,7 @@ mod tests {
         ("show_clicks", ShowClicks(value)),
         ("gif_show_clicks", GifShowClicks(value)),
         ("record_microphone", RecordMicrophone(value)),
+        ("separate_audio_tracks", SeparateAudio(value)),
         ("selection_magnifier", SelectionMagnifier(value)),
         ("copy_text_direct", CopyTextDirect(value)),
         ("screenshot_large_png_as_jpg", LargePngAsJpg(value)),

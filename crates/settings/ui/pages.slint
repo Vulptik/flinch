@@ -141,8 +141,10 @@ export global SettingsState {
     in-out property <bool> cursor;
     in-out property <bool> gif-cursor;
     in-out property <bool> clicks;
+    in property <bool> clicks-supported: true;
     in-out property <bool> gif-clicks;
     in-out property <bool> microphone;
+    in-out property <bool> separate-audio;
     in-out property <[string]> microphone-options: [""];
     in-out property <[string]> microphone-ids: [""];
     in-out property <[string]> microphone-names: [""];
@@ -218,7 +220,7 @@ export global SettingsState {
     in-out property <string> save-error;
     in-out property <bool> confirm-invalid-close;
     in-out property <int> focus-invalid;
-    in-out property <[string]> field-errors: ["", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", ""];
+    in-out property <[string]> field-errors: ["", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", ""];
     // Settings that only show when they apply. A failed save keeps its row, and its message, in view.
     out property <bool> large-png-shown: format-index == 0 || field-errors[35] != "";
     out property <bool> quality-shown: format-index != 0 || large-png-index == 1 || field-errors[7] != "";
@@ -229,7 +231,7 @@ export global SettingsState {
         field-errors[2] != "" || field-errors[3] != "" || field-errors[4] != "" || field-errors[5] != "",
         field-errors[18] != "" || field-errors[30] != "" || shortcut-conflicts[7] || shortcut-unconfirmed[7] || field-errors[32] != "" || shortcut-conflicts[8] || shortcut-unconfirmed[8] || field-errors[34] != "" || shortcut-conflicts[9] || shortcut-unconfirmed[9] || field-errors[37] != "" || shortcut-conflicts[10] || shortcut-unconfirmed[10] || field-errors[19] != "" || field-errors[20] != "" || field-errors[21] != "" || field-errors[22] != "" || field-errors[23] != "" || field-errors[24] != "" || shortcut-conflicts[0] || shortcut-unconfirmed[0] || shortcut-conflicts[1] || shortcut-unconfirmed[1] || shortcut-conflicts[2] || shortcut-unconfirmed[2] || shortcut-conflicts[3] || shortcut-unconfirmed[3] || shortcut-conflicts[4] || shortcut-unconfirmed[4] || shortcut-conflicts[5] || shortcut-unconfirmed[5] || shortcut-conflicts[6] || shortcut-unconfirmed[6],
         field-errors[6] != "" || field-errors[7] != "" || field-errors[35] != "" || field-errors[8] != "" || field-errors[9] != "" || field-errors[26] != "" || field-errors[39] != "",
-        field-errors[10] != "" || field-errors[11] != "" || field-errors[12] != "" || field-errors[13] != "" || field-errors[14] != "" || field-errors[38] != "" || field-errors[40] != "" || field-errors[41] != "" || microphone-problem != "",
+        field-errors[10] != "" || field-errors[11] != "" || field-errors[12] != "" || field-errors[13] != "" || field-errors[14] != "" || field-errors[38] != "" || field-errors[40] != "" || field-errors[41] != "" || field-errors[42] != "" || microphone-problem != "",
         field-errors[15] != "" || field-errors[16] != "" || field-errors[17] != "" || field-errors[27] != "" || field-errors[28] != "" || field-errors[29] != "" || filename-error != "" || subfolder-error != "",
         false,
         field-errors[31] != "" || field-errors[33] != "" || field-errors[36] != "",
@@ -452,7 +454,7 @@ export component Pages inherits VerticalLayout {
             Divider {}
             ToggleRow { error: SettingsState.field-errors[26]; label: Copy.gif_show_cursor; checked <=> SettingsState.gif-cursor; edited => { SettingsState.edit-request("gif-cursor"); } }
             Divider {}
-            ToggleRow { error: SettingsState.field-errors[39]; label: Copy.gif_show_clicks; checked <=> SettingsState.gif-clicks; edited => { SettingsState.edit-request("gif-clicks"); } }
+            ToggleRow { error: SettingsState.field-errors[39]; label: Copy.gif_show_clicks; enabled: SettingsState.clicks-supported; description: SettingsState.clicks-supported ? "" : Copy.show_clicks_unavailable; checked <=> SettingsState.gif-clicks; edited => { SettingsState.edit-request("gif-clicks"); } }
         }
     }
     if SettingsState.page == 4: VerticalLayout {
@@ -469,7 +471,7 @@ export component Pages inherits VerticalLayout {
             Divider {}
             ToggleRow { error: SettingsState.field-errors[14]; label: Copy.videos_show_cursor; checked <=> SettingsState.cursor; edited => { SettingsState.edit-request("cursor"); } }
             Divider {}
-            ToggleRow { error: SettingsState.field-errors[38]; label: Copy.videos_show_clicks; checked <=> SettingsState.clicks; edited => { SettingsState.edit-request("clicks"); } }
+            ToggleRow { error: SettingsState.field-errors[38]; label: Copy.videos_show_clicks; enabled: SettingsState.clicks-supported; description: SettingsState.clicks-supported ? "" : Copy.show_clicks_unavailable; checked <=> SettingsState.clicks; edited => { SettingsState.edit-request("clicks"); } }
         }
         SectionHeader { label: Copy.videos_microphone_upper; }
         Card {
@@ -477,6 +479,9 @@ export component Pages inherits VerticalLayout {
             if SettingsState.microphone: Divider {}
             if SettingsState.microphone: SelectRow { error: SettingsState.field-errors[41]; label: Copy.videos_microphone; options: SettingsState.microphone-options; control-width: 240px; current-index <=> SettingsState.microphone-index; edited => { SettingsState.edit-request("microphone-index"); } }
             if SettingsState.microphone: LevelRow { label: Copy.videos_microphone_level; level: SettingsState.microphone-level; problem: SettingsState.microphone-problem; }
+            // With one source there is nothing to separate.
+            if SettingsState.microphone && SettingsState.audio: Divider {}
+            if SettingsState.microphone && SettingsState.audio: ToggleRow { error: SettingsState.field-errors[42]; label: Copy.videos_separate_audio; description: Copy.videos_separate_audio_description; checked <=> SettingsState.separate-audio; edited => { SettingsState.edit-request("separate-audio"); } }
         }
         // Linux records the screen the desktop's sharing dialog gave it, and remembers that choice.
         if Interaction.linux: SectionHeader { label: Copy.videos_screen_sharing_upper; }

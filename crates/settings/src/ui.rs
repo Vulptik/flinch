@@ -133,6 +133,7 @@ fn read_edit(window: &SettingsWindow, field: &str) -> Result<PreferenceEdit, Str
     "clicks" => ShowClicks(state.get_clicks()),
     "gif-clicks" => GifShowClicks(state.get_gif_clicks()),
     "microphone" => RecordMicrophone(state.get_microphone()),
+    "separate-audio" => SeparateAudio(state.get_separate_audio()),
     "microphone-index" => {
       let index = usize::try_from(state.get_microphone_index())
         .map_err(|_| "Invalid microphone selection")?;
@@ -302,6 +303,7 @@ pub fn apply_snapshot(
   state.set_clicks(snapshot.show_clicks);
   state.set_gif_clicks(snapshot.gif_show_clicks);
   state.set_microphone(snapshot.record_microphone);
+  state.set_separate_audio(snapshot.separate_audio_tracks);
   apply_microphones(window, snapshot, &presentation.locale)?;
   state.set_magnifier(snapshot.selection_magnifier);
   state.set_copy_text_direct(snapshot.copy_text_direct);

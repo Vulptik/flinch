@@ -2,7 +2,8 @@
 //! Wayland lets no app place its own card in a screen corner, so the shell draws them and picks
 //! their place. One task on the worker runtime owns the session connection: it shows requests in
 //! order, opens the file's folder when a notification is clicked, and keeps a processing notice
-//! current until its work completes (`deliver`, which `super::queue` runs).
+//! current until its work completes (`deliver`, which `super::queue` runs). An X11 session may
+//! have no notification service; there Flinch shows its own cards (`super::card`).
 
 use std::{
   collections::{HashMap, VecDeque},
@@ -15,7 +16,10 @@ use futures_util::StreamExt;
 use tokio::sync::mpsc;
 use zbus::{Structure, Variant};
 
-use super::types::{ClickAction, NotificationRequest, ProcessingFeedback, ThumbnailImage};
+use super::card::{self, Card};
+use super::types::{
+  ClickAction, NotificationRequest, ProcessingFeedback, SettingsApplied, ThumbnailImage,
+};
 
 /// Clicks are remembered for this many recent notifications; older ones are long gone.
 const CLICK_MEMORY: usize = 32;
@@ -29,15 +33,17 @@ const DEFAULT_ACTION: &str = "default";
 /// Notification services that keep each card up for their own time, whatever the app asks.
 const TIMEOUT_IGNORED: [&str; 2] = ["gnome-shell", "notify-osd"];
 
+/// How long the service gets to take a notification, starting first if it must.
+const SEND_TIMEOUT: Duration = Duration::from_secs(5);
 /// How long the service gets to name itself.
 const SERVER_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// The desktop's notification service, by the name it reports once connected.
 static SERVER: OnceLock<String> = OnceLock::new();
 
-/// Whether this desktop decides how long notifications stay, so Flinch's duration does nothing.
-/// The service is asked once; if it cannot be reached, Flinch's duration is assumed to apply.
-pub(crate) async fn duration_managed_by_desktop() -> bool {
+/// Which notification settings apply here. The service is asked until it answers once; where none
+/// answers, Flinch's duration is assumed to apply, and an X11 session gets Flinch's own cards.
+pub(crate) async fn settings_applied() -> SettingsApplied {
   if SERVER.get().is_none() {
     match Desktop::connect().await {
       Ok(desktop) => remember_server(&desktop).await,
@@ -46,7 +52,14 @@ pub(crate) async fn duration_managed_by_desktop() -> bool {
       },
     }
   }
-  SERVER.get().is_some_and(|name| ignores_timeout(name))
+  applied(SERVER.get().map(String::as_str), crate::x11::session())
+}
+
+fn applied(server: Option<&str>, x11: bool) -> SettingsApplied {
+  SettingsApplied {
+    position: server.is_none() && x11,
+    duration: !server.is_some_and(ignores_timeout),
+  }
 }
 
 async fn remember_server(desktop: &Desktop) {
@@ -68,23 +81,70 @@ fn ignores_timeout(server: &str) -> bool {
 /// Shows a plain notification with no settings check, for the startup moments before the
 /// manager exists.
 pub(crate) async fn show_text(title: &str, body: &str) -> anyhow::Result<()> {
-  let desktop = Desktop::connect().await?;
-  desktop
-    .send(0, &Content::text(title, body), -1)
-    .await
-    .map(|_| ())
+  let sent = match Desktop::connect().await {
+    Ok(desktop) => desktop.post(&Content::text(title, body), -1).await,
+    Err(error) => Err(error),
+  };
+  let Err(error) = sent else {
+    return Ok(());
+  };
+  if !crate::x11::session() {
+    return Err(error);
+  }
+  own_card(Card::new(
+    NotificationRequest {
+      title: title.to_owned(),
+      body: body.to_owned(),
+      thumbnail: None,
+      click_action: None,
+      play_sound: false,
+      critical: true,
+      completed: None,
+      processing: None,
+    },
+    &crate::config::Config::default(),
+  ))
+}
+
+/// Shows Flinch's own card, where the desktop took no notification.
+fn own_card(card: Card) -> anyhow::Result<()> {
+  static FIRST: std::sync::Once = std::sync::Once::new();
+  FIRST.call_once(|| {
+    tracing::info!("This desktop shows no notifications; Flinch shows its own cards");
+  });
+  card::show(card)
+}
+
+/// Opens the folder of a clicked notification's capture.
+pub(super) fn open_folder(path: PathBuf) {
+  crate::app::runtime::spawn(async move {
+    if let Err(error) = crate::app::platform::reveal_in_folder(path).await {
+      tracing::warn!(error = %format!("{error:#}"), "Cannot open the capture's folder");
+    }
+  });
 }
 
 pub(super) async fn deliver(mut requests: mpsc::Receiver<NotificationRequest>) {
   let mut desktop = match Desktop::connect().await {
     Ok(desktop) => desktop,
     Err(error) => {
+      let cards = crate::x11::session();
       tracing::warn!(
         error = %format!("{error:#}"),
-        "Desktop notifications unavailable; notifications are logged instead"
+        cards,
+        "Desktop notifications unavailable; they show as Flinch's own cards or are logged"
       );
       while let Some(request) = requests.recv().await {
-        tracing::info!(title = %request.title, body = %request.body, "Notification");
+        if !cards {
+          tracing::info!(title = %request.title, body = %request.body, "Notification");
+          continue;
+        }
+        let Some(config) = super::queue::admit(&request).await else {
+          continue;
+        };
+        if let Err(error) = own_card(Card::new(request, &config)) {
+          tracing::error!(error = %format!("{error:#}"), "Notification failed");
+        }
       }
       return;
     },
@@ -240,8 +300,17 @@ impl Desktop {
     } else {
       i32::try_from(config.notification_duration_ms).unwrap_or(i32::MAX)
     };
-    let id = match self.send(0, &content, timeout).await {
+    let id = match self.post(&content, timeout).await {
       Ok(id) => id,
+      Err(error) if crate::x11::session() => {
+        tracing::debug!(error = %format!("{error:#}"), "No notification service took this");
+        drop(content);
+        let title = request.title.clone();
+        if let Err(error) = own_card(Card::new(request, &config)) {
+          tracing::error!(error = %format!("{error:#}"), title, "Notification failed");
+        }
+        return;
+      },
       Err(error) => {
         tracing::error!(error = %format!("{error:#}"), title = %request.title, "Notification failed");
         return;
@@ -261,6 +330,14 @@ impl Desktop {
         feedback,
         completed: request.completed,
       });
+    }
+  }
+
+  /// Sends a new notification, giving up on a service that does not answer.
+  async fn post(&self, content: &Content<'_>, timeout: i32) -> anyhow::Result<u32> {
+    match tokio::time::timeout(SEND_TIMEOUT, self.send(0, content, timeout)).await {
+      Ok(sent) => sent,
+      Err(_) => anyhow::bail!("The notification service did not answer"),
     }
   }
 
@@ -311,11 +388,7 @@ impl Desktop {
     if let Some(index) = self.clicks.iter().position(|(click, _)| *click == id)
       && let Some((_, path)) = self.clicks.remove(index)
     {
-      crate::app::runtime::spawn(async move {
-        if let Err(error) = crate::app::platform::reveal_in_folder(path).await {
-          tracing::warn!(error = %format!("{error:#}"), "Cannot open the capture's folder");
-        }
-      });
+      open_folder(path);
     }
   }
 
@@ -385,6 +458,15 @@ fn image_data(thumbnail: &ThumbnailImage) -> anyhow::Result<Variant<'static>> {
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  #[test]
+  fn the_corner_applies_only_to_flinchs_own_cards() {
+    let settings = |position, duration| SettingsApplied { position, duration };
+    assert_eq!(applied(None, true), settings(true, true));
+    assert_eq!(applied(None, false), settings(false, true));
+    assert_eq!(applied(Some("dunst"), true), settings(false, true));
+    assert_eq!(applied(Some("gnome-shell"), true), settings(false, false));
+  }
 
   #[test]
   fn only_services_known_to_ignore_timeouts_manage_the_duration() {

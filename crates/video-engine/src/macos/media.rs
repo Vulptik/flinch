@@ -61,7 +61,7 @@ impl Media for Mac {
   type Gpu = Frames;
   type Capture = Capture<ScreenStream>;
   type Compositor = Absent;
-  type Clicks = super::clicks::ClickLayer;
+  type Clicks = crate::software::clicks::ClickLayer;
   type GpuTimers = NoGpuTimers;
   type Encoder = VideoToolboxService;
   type Writer = crate::writer::Writer<Mp4Writer>;

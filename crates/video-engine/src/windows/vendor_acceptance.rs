@@ -242,6 +242,7 @@ fn run(source: &Source, encoder: EncoderKind, case: Case, folder: &std::path::Pa
       audio_device: None,
       microphone: false,
       microphone_device: None,
+      separate_audio: false,
       output: "vendor.mp4".into(),
       trace_frames: false,
       region: None,

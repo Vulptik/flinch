@@ -252,6 +252,7 @@ fn prepare_video_capture_plan_in_directory(
       .record_microphone
       .then(|| crate::video::config::MicrophoneConfig {
         device: config.microphone_device.clone(),
+        separate_tracks: config.separate_audio_tracks,
       }),
     recording_profile: RecordingProfile::Standard,
   };

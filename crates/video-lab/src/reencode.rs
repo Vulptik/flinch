@@ -1,11 +1,12 @@
 //! `reencode REFERENCE.mp4 OUTPUT_DIR --encoder amf|nvenc|qsv|software (--qp LIST | --bitrate LIST)
-//! [--warp]`: one reference recording through one encoder at several qualities, each scored
+//! [--keyframes adaptive|SECONDS] [--warp]`: one reference recording through one encoder at several qualities, each scored
 //! against the reference (see `flinch_video_engine::windows::reencode`). Offscreen; no desktop,
 //! audio, window or input.
 use crate::console;
 use flinch_video_engine::{
   EngineError, Result,
-  types::{EncoderKind, Quality},
+  keyframes::Keyframes,
+  types::{EncoderKind, KEYFRAME_SECONDS, Quality},
   windows::reencode::{self, AdapterChoice},
 };
 use std::{
@@ -22,6 +23,7 @@ pub struct Plan {
   pub directory: PathBuf,
   pub encoder: EncoderKind,
   pub qualities: Vec<Quality>,
+  pub keyframes: Keyframes,
   pub adapter: AdapterChoice,
 }
 
@@ -54,6 +56,7 @@ pub fn plan(args: &[OsString]) -> Result<Plan> {
   };
   let mut encoder = None;
   let mut qualities: Option<Vec<Quality>> = None;
+  let mut keyframes = Keyframes::Adaptive;
   let mut adapter = AdapterChoice::Display;
   let mut index = 0;
   while index < rest.len() {
@@ -82,6 +85,22 @@ pub fn plan(args: &[OsString]) -> Result<Plan> {
             ));
           },
         })
+      },
+      "--keyframes" => {
+        keyframes = match value {
+          "adaptive" => Keyframes::Adaptive,
+          seconds => Keyframes::Every(
+            seconds
+              .parse()
+              .ok()
+              .filter(|seconds| (1..=KEYFRAME_SECONDS).contains(seconds))
+              .ok_or_else(|| {
+                EngineError::protocol(format!(
+                  "--keyframes must be adaptive or 1 to {KEYFRAME_SECONDS} seconds"
+                ))
+              })?,
+          ),
+        };
       },
       "--qp" | "--bitrate" if qualities.is_some() => {
         return Err(EngineError::protocol("Use either --qp or --bitrate, once"));
@@ -124,11 +143,12 @@ pub fn plan(args: &[OsString]) -> Result<Plan> {
     directory: PathBuf::from(directory),
     encoder,
     qualities,
+    keyframes,
     adapter,
   })
 }
 
-/// `reference.amf.qp23.mp4`, `reference.software.warp.vbr8000000.mp4`.
+/// `reference.amf.qp23.mp4`, `reference.amf.qp23.key2.mp4` (a fixed keyframe period), `reference.software.warp.vbr8000000.mp4`.
 pub fn output_name(plan: &Plan, quality: Quality) -> Result<PathBuf> {
   let stem = plan
     .input
@@ -150,11 +170,13 @@ pub fn output_name(plan: &Plan, quality: Quality) -> Result<PathBuf> {
     Quality::Cqp { i, p } => format!("qp{i}-{p}"),
     Quality::Vbr { bitrate } => format!("vbr{bitrate}"),
   };
-  Ok(
-    plan
-      .directory
-      .join(format!("{stem}.{encoder}{adapter}.{quality}.mp4")),
-  )
+  let keyframes = match plan.keyframes {
+    Keyframes::Adaptive => String::new(),
+    Keyframes::Every(seconds) => format!(".key{seconds}"),
+  };
+  Ok(plan.directory.join(format!(
+    "{stem}.{encoder}{adapter}.{quality}{keyframes}.mp4"
+  )))
 }
 
 pub fn command(args: &[OsString]) -> Result<()> {
@@ -162,7 +184,15 @@ pub fn command(args: &[OsString]) -> Result<()> {
   std::fs::create_dir_all(&plan.directory)
     .map_err(|error| EngineError::io("reencode directory", error))?;
   let runs = execute(&plan, |input, output, quality| {
-    reencode::reencode(input, output, plan.encoder, quality, plan.adapter).and_then(|report| {
+    reencode::reencode(
+      input,
+      output,
+      plan.encoder,
+      quality,
+      plan.keyframes,
+      plan.adapter,
+    )
+    .and_then(|report| {
       serde_json::to_value(report).map_err(|e| EngineError::protocol(e.to_string()))
     })
   })?;
@@ -266,6 +296,36 @@ mod tests {
         "9",
       ],
       &["ref.mp4", "out", "--encoder", "amf", "--qp"],
+      &[
+        "ref.mp4",
+        "out",
+        "--encoder",
+        "amf",
+        "--qp",
+        "23",
+        "--keyframes",
+        "0",
+      ],
+      &[
+        "ref.mp4",
+        "out",
+        "--encoder",
+        "amf",
+        "--qp",
+        "23",
+        "--keyframes",
+        "11",
+      ],
+      &[
+        "ref.mp4",
+        "out",
+        "--encoder",
+        "amf",
+        "--qp",
+        "23",
+        "--keyframes",
+        "x",
+      ],
       &["ref.mp4", "out", "--encoder", "amf", "--qp", "23", "--warp"],
       &[
         "ref.mp4",
@@ -308,6 +368,12 @@ mod tests {
       output_name(&parsed, Quality::Cqp { i: 21, p: 23 }).expect("name"),
       PathBuf::from("out").join("desk.nvenc.qp21-23.mp4")
     );
+    parsed.keyframes = Keyframes::Every(2);
+    assert_eq!(
+      output_name(&parsed, Quality::Cqp { i: 23, p: 23 }).expect("name"),
+      PathBuf::from("out").join("desk.nvenc.qp23.key2.mp4")
+    );
+    parsed.keyframes = Keyframes::Adaptive;
     parsed.encoder = EncoderKind::Software;
     parsed.adapter = AdapterChoice::Warp;
     assert_eq!(

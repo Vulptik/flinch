@@ -44,6 +44,32 @@ impl NotificationRequest {
   }
 }
 
+/// Which notification settings do something on this desktop.
+#[cfg(not(windows))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct SettingsApplied {
+  /// The corner: only Flinch's own cards follow it.
+  pub(crate) position: bool,
+  /// The duration, which some services ignore.
+  pub(crate) duration: bool,
+}
+
+#[cfg(any(windows, target_os = "linux"))]
+const MARGIN: i32 = 16;
+/// Kept clear at the top or bottom screen edge on top of the margin, as above the taskbar.
+#[cfg(any(windows, target_os = "linux"))]
+const EDGE_CLEARANCE: i32 = 50;
+
+/// The text as one line a toast can show.
+#[cfg(any(windows, target_os = "linux"))]
+pub(super) fn single_line(text: &str) -> String {
+  text
+    .chars()
+    .take(512)
+    .map(|c| if c.is_control() { ' ' } else { c })
+    .collect()
+}
+
 /// Which corner of the screen the toast appears in.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum NotificationPosition {
@@ -71,6 +97,23 @@ impl NotificationPosition {
   /// Returns true if the toast is positioned at the bottom.
   pub fn is_bottom(&self) -> bool {
     matches!(self, Self::BottomLeft | Self::BottomRight)
+  }
+
+  /// The top-left of a toast of `size` in this corner of `monitor` (left, top, width, height).
+  #[cfg(any(windows, target_os = "linux"))]
+  pub(super) fn place(self, monitor: (i32, i32, i32, i32), size: (i32, i32)) -> (i32, i32) {
+    let (left, top, width, height) = monitor;
+    let x = if self.slides_from_right() {
+      left + width - size.0 - MARGIN
+    } else {
+      left + MARGIN
+    };
+    let y = if self.is_bottom() {
+      top + height - size.1 - MARGIN - EDGE_CLEARANCE
+    } else {
+      top + MARGIN + EDGE_CLEARANCE
+    };
+    (x, y)
   }
 }
 
@@ -103,6 +146,18 @@ mod tests {
     assert!(NotificationPosition::TopRight.slides_from_right());
     assert!(!NotificationPosition::BottomLeft.slides_from_right());
     assert!(NotificationPosition::BottomRight.slides_from_right());
+  }
+
+  #[test]
+  #[cfg(any(windows, target_os = "linux"))]
+  fn a_toast_sits_in_its_corner_of_the_monitor() {
+    use NotificationPosition as P;
+    let monitor = (1920, -100, 1280, 720);
+    let place = |position: P| position.place(monitor, (340, 76));
+    assert_eq!(place(P::TopLeft), (1936, -34));
+    assert_eq!(place(P::TopRight), (2844, -34));
+    assert_eq!(place(P::BottomLeft), (1936, 478));
+    assert_eq!(place(P::BottomRight), (2844, 478));
   }
 
   #[test]

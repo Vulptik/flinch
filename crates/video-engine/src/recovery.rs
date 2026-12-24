@@ -92,11 +92,15 @@ pub struct TrackMedia {
 impl Inspection {
   /// Each compressed native packet is submitted as one container sample.
   /// Call after validate_recording has checked track identities and cardinality.
-  pub fn validate_packet_counts(&self, video: u64, audio: u64) -> Result<()> {
+  /// `audio` counts each audio track's packets, in file order.
+  pub fn validate_packet_counts(&self, video: u64, audio: &[u64]) -> Result<()> {
+    let mut audio = audio.iter().copied();
     for track in &self.track_media {
       let expected = match track.handler {
         Some(handler) if &handler == b"vide" => video,
-        Some(handler) if &handler == b"soun" => audio,
+        Some(handler) if &handler == b"soun" => audio
+          .next()
+          .ok_or_else(|| malformed("The recording has an audio track nobody wrote"))?,
         _ => {
           return Err(malformed(
             "Cannot account packets for an unknown track handler",
@@ -113,12 +117,13 @@ impl Inspection {
     Ok(())
   }
   /// Checks the requested native recording contract; still does not decode sample payloads.
-  pub fn validate_recording(&self, audio: bool, fps: u32, cutoff: u64) -> Result<()> {
+  /// `audio` is how many audio tracks were recorded.
+  pub fn validate_recording(&self, audio: usize, fps: u32, cutoff: u64) -> Result<()> {
     if self.truncated
       || self.fragments == 0
       || cutoff == 0
       || self.tracks != self.track_media.len()
-      || self.track_media.len() != if audio { 2 } else { 1 }
+      || self.track_media.len() != 1 + audio
     {
       return Err(malformed(&format!(
         "Final recording contract failed: truncated={}, fragments={}, cutoff={cutoff}, tracks={}, observed={}, expected={}",
@@ -126,7 +131,7 @@ impl Inspection {
         self.fragments,
         self.tracks,
         self.track_media.len(),
-        if audio { 2 } else { 1 }
+        1 + audio
       )));
     }
     let video_tolerance = crate::time::frame_time(1, fps)? + 1;
@@ -138,7 +143,7 @@ impl Inspection {
           video_tracks += 1;
           video_tolerance
         },
-        (Some(handler), Some(codec)) if audio && &handler == b"soun" && &codec == b"mp4a" => {
+        (Some(handler), Some(codec)) if audio > 0 && &handler == b"soun" && &codec == b"mp4a" => {
           audio_tracks += 1;
           video_tolerance + crate::time::scale(1024, crate::time::SECOND, 48000)? + 1
         },
@@ -159,9 +164,9 @@ impl Inspection {
         )));
       }
     }
-    if video_tracks != 1 || audio_tracks != usize::from(audio) {
+    if video_tracks != 1 || audio_tracks != audio {
       return Err(malformed(
-        "Final recording requires exactly one video and the requested audio track",
+        "Final recording requires exactly one video and the requested audio tracks",
       ));
     }
     Ok(())
@@ -361,9 +366,9 @@ fn movie(bytes: &[u8]) -> Result<BTreeMap<u32, TrackInfo>> {
       info.size = size;
     }
   }
-  if tracks.is_empty() || tracks.len() > 2 {
+  if tracks.is_empty() || tracks.len() > crate::types::Track::COUNT {
     return Err(malformed(
-      "Expected one video track and at most one audio track",
+      "Expected one video track and at most three audio tracks",
     ));
   }
   Ok(tracks)
@@ -713,6 +718,9 @@ pub fn recover(input: &Path, output: &Path) -> Result<Inspection> {
   drop(destination);
   // The recovered prefix must play to its end in Windows players too.
   crate::interop::realign(output, || Ok(()))?;
+  if report.tracks > 2 {
+    crate::interop::prefer_first_audio(output)?;
+  }
   Ok(report)
 }
 
@@ -770,9 +778,9 @@ mod tests {
       ..Default::default()
     };
     valid
-      .validate_recording(false, 60, cutoff)
+      .validate_recording(0, 60, cutoff)
       .expect("valid boundary contract");
-    assert!(valid.validate_recording(false, 0, cutoff).is_err());
+    assert!(valid.validate_recording(0, 0, cutoff).is_err());
     for changed in 0..7 {
       let mut report = valid.clone();
       match changed {
@@ -785,7 +793,7 @@ mod tests {
         _ => report.track_media[0].codec = None,
       }
       assert!(
-        report.validate_recording(false, 60, cutoff).is_err(),
+        report.validate_recording(0, 60, cutoff).is_err(),
         "case {changed}"
       );
     }
@@ -793,7 +801,7 @@ mod tests {
     duplicate.tracks = 2;
     duplicate.track_media.push(duplicate.track_media[0].clone());
     assert!(
-      duplicate.validate_recording(true, 60, cutoff).is_err(),
+      duplicate.validate_recording(1, 60, cutoff).is_err(),
       "two video tracks do not satisfy an audio request"
     );
     for data in [
@@ -1099,15 +1107,15 @@ mod tests {
       crate::time::scale(1024, crate::time::SECOND, 48000).expect("AAC frame")
     );
     report
-      .validate_packet_counts(2, 1)
+      .validate_packet_counts(2, &[1])
       .expect("conserved packets");
-    assert!(report.validate_packet_counts(3, 1).is_err());
-    assert!(report.validate_packet_counts(2, 0).is_err());
+    assert!(report.validate_packet_counts(3, &[1]).is_err());
+    assert!(report.validate_packet_counts(2, &[0]).is_err());
     let mut unknown = report.clone();
     unknown.track_media[1].handler = Some(*b"text");
     assert!(
       unknown
-        .validate_packet_counts(2, 1)
+        .validate_packet_counts(2, &[1])
         .expect_err("unknown handler")
         .reason
         .contains("unknown track handler")
@@ -1144,12 +1152,14 @@ mod tests {
       ]
       .concat(),
     );
-    let three = atom(
+    let five = atom(
       b"moov",
       &[
         atom(b"trak", &track(1, 60, b"vide", b"avc1", false)),
         atom(b"trak", &track(2, 48000, b"soun", b"mp4a", false)),
         atom(b"trak", &track(3, 48000, b"soun", b"mp4a", false)),
+        atom(b"trak", &track(4, 48000, b"soun", b"mp4a", false)),
+        atom(b"trak", &track(5, 48000, b"soun", b"mp4a", false)),
       ]
       .concat(),
     );
@@ -1181,9 +1191,9 @@ mod tests {
         "Duplicate track id",
       ),
       (
-        "three tracks",
-        [ftyp.clone(), three].concat(),
-        "at most one audio track",
+        "five tracks",
+        [ftyp.clone(), five].concat(),
+        "at most three audio tracks",
       ),
       ("no track id", [ftyp.clone(), unnumbered].concat(), "no id"),
       (

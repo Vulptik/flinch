@@ -72,6 +72,8 @@ pub(crate) mod text_style;
 #[cfg(windows)]
 pub(crate) mod theme;
 pub mod types;
+#[cfg(target_os = "linux")]
+pub(crate) mod x11_window;
 
 use anyhow::Result;
 use std::future::Future;

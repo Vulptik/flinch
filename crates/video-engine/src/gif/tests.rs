@@ -68,6 +68,51 @@ fn few_colors_are_kept_exactly_and_many_are_trained_into_255() {
 }
 
 #[test]
+fn refining_moves_colors_to_the_samples_they_stand_for_and_never_adds_error() {
+  let error = |palette: &[[u8; 3]], colors: &[([u8; 3], u32)]| -> u64 {
+    colors
+      .iter()
+      .map(|(color, count)| {
+        let nearest = palette
+          .iter()
+          .map(|candidate| {
+            (0..3)
+              .map(|c| u64::from(color[c].abs_diff(candidate[c])).pow(2))
+              .sum::<u64>()
+          })
+          .min()
+          .expect("palette");
+        nearest * u64::from(*count)
+      })
+      .sum()
+  };
+  // Two clusters and a color no sample is nearest to, which keeps its place.
+  let clusters = [([10, 10, 10], 3), ([14, 10, 10], 1), ([200, 0, 0], 5)];
+  assert_eq!(
+    refine(vec![[40, 40, 40], [180, 20, 20], [0, 255, 255]], &clusters),
+    [[11, 10, 10], [200, 0, 0], [0, 255, 255]]
+  );
+  // More colors than one thread's share, unevenly weighted.
+  let mut colors: Vec<([u8; 3], u32)> = (0..40_000u32)
+    .map(|i| {
+      let color = [(i % 251) as u8, (i / 157) as u8, (i * 7 % 239) as u8];
+      (color, 1 + i % 13)
+    })
+    .collect();
+  colors.sort_unstable();
+  let cut = median_cut(colors.clone(), COLORS);
+  let refined = refine(cut.clone(), &colors);
+  assert_eq!(refined.len(), COLORS);
+  assert!(
+    error(&refined, &colors) * 100 < error(&cut, &colors) * 97,
+    "{} against {}",
+    error(&refined, &colors),
+    error(&cut, &colors)
+  );
+  assert_eq!(refine(cut, &colors), refined, "the same every time");
+}
+
+#[test]
 fn palette_sampling_stays_within_its_budget_across_long_recordings() {
   let frame: Vec<u8> = (0..1920 * 1080 * 3).map(|i| (i % 251) as u8).collect();
   let mut sampler = PaletteSampler::default();

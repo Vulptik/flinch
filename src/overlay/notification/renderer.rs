@@ -1,4 +1,4 @@
-use super::types::NotificationRequest;
+use super::types::{NotificationRequest, single_line};
 use crate::error::ErrorExt;
 use crate::overlay::{
   chrome::{Renderer, Scene, TextStyle},
@@ -140,14 +140,6 @@ fn render_preview(
     pixels[offset + 3] = (alpha + u16::from(pixels[offset + 3]) * (255 - alpha) / 255) as u8;
   }
   Ok(())
-}
-
-fn single_line(text: &str) -> String {
-  text
-    .chars()
-    .take(512)
-    .map(|c| if c.is_control() { ' ' } else { c })
-    .collect()
 }
 
 pub const fn toast_width() -> i32 {

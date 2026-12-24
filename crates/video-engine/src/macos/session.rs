@@ -34,7 +34,7 @@ impl Platform for Mac {
   type Stream = ScreenStream;
   type Opening = Display;
   type AudioPlatform = MacAudio;
-  fn check(spec: &SessionSpec, synthetic: bool) -> Result<()> {
+  fn check(spec: &SessionSpec, opening: Option<&Display>) -> Result<()> {
     let refuse = |stage: &str, reason: &str| {
       Err(EngineError::new(
         ErrorKind::Capability,
@@ -42,7 +42,7 @@ impl Platform for Mac {
         reason.to_owned(),
       ))
     };
-    let wanted = if synthetic {
+    let wanted = if opening.is_none() {
       CaptureKind::Synthetic
     } else {
       CaptureKind::Auto
@@ -64,8 +64,8 @@ impl Platform for Mac {
     }
     Ok(())
   }
-  fn clicks(display: &Display) -> Option<super::clicks::ClickLayer> {
-    Some(super::clicks::ClickLayer::new(display.id, display.size))
+  fn clicks(display: &Display) -> Option<crate::software::clicks::ClickLayer> {
+    Some(super::clicks::layer(display.id, display.size))
   }
   fn open(display: Display, spec: &SessionSpec) -> Result<(ScreenStream, (u32, u32))> {
     let stream = ScreenStream::connect(Target {

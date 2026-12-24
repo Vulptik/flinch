@@ -477,6 +477,7 @@ fn spec() -> SessionSpec {
     audio_device: None,
     microphone: false,
     microphone_device: None,
+    separate_audio: false,
     output: "fixture.mp4".into(),
     trace_frames: false,
     region: None,

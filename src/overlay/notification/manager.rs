@@ -29,7 +29,6 @@ type SpawnResult = Option<(
 // Animation
 const ANIMATION_TIMER_ID: usize = 100;
 const ANIMATION_TIMER_INTERVAL_MS: u32 = 16; // ~60fps
-const MARGIN: i32 = 16;
 const NOTIFICATION_CHANNEL_CAPACITY: usize = 16;
 const MAX_QUEUED_NOTIFICATIONS: usize = 16;
 
@@ -982,21 +981,7 @@ fn compute_target_position(
     },
   };
 
-  let x = if pos.slides_from_right() {
-    mx + mw - toast_w - MARGIN
-  } else {
-    mx + MARGIN
-  };
-
-  // BASE_OFFSET_Y adds a fixed clearance from the screen edge (e.g. above the taskbar)
-  // on top of MARGIN.
-  const BASE_OFFSET_Y: i32 = 50;
-  let y = if pos.is_bottom() {
-    my + mh - toast_h - MARGIN - BASE_OFFSET_Y
-  } else {
-    my + MARGIN + BASE_OFFSET_Y
-  };
-
+  let (x, y) = pos.place((mx, my, mw, mh), (toast_w, toast_h));
   let offscreen_x = if pos.slides_from_right() {
     mx + mw
   } else {
