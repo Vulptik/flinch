@@ -6,6 +6,8 @@
 // Literal parts between tokens are validated against Windows filename rules.
 // Tokens are expanded at capture time using FilenameContext.
 
+pub mod matching;
+
 use chrono::{DateTime, Local};
 
 /// All supported template tokens, in the order shown to the user.

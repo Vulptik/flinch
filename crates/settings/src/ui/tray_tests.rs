@@ -537,6 +537,77 @@ fn drag_out(window: &RecentCapturesWindow, left: f32, top: f32) {
   assert!(!window.get_peeking());
 }
 
+/// A capture whose drive is not connected offers only its removal; the offer to add older captures
+/// takes a yes or a no; and the host hears when the page scrolls.
+fn away_and_older(
+  window: &RecentCapturesWindow,
+  tiles: &Rc<VecModel<RecentTile>>,
+  left: f32,
+  top: f32,
+  acts: &Rc<RefCell<Vec<(i32, String)>>>,
+) {
+  let (width, height) = (window.get_panel_width(), window.get_panel_height());
+  window.set_forget_label("Remove from History".into());
+  let here = tiles.row_data(0).expect("a tile");
+  tiles.set_row_data(
+    0,
+    RecentTile {
+      away: true,
+      time: "Drive not connected".into(),
+      ..here.clone()
+    },
+  );
+  let button_y = top + 6.0 + 5.0 + 2.0 + 14.0;
+  let only = left + 146.0 - 6.0 - 5.0 - 2.0 - 14.0;
+  hover(window.window(), left + 70.0, top + 110.0);
+  hover(window.window(), only, button_y);
+  crate::interaction_check::click(window.window(), only, button_y);
+  assert_eq!(acts.borrow_mut().pop(), Some((0, "delete".to_string())));
+  hover(window.window(), only - 28.0, button_y);
+  crate::interaction_check::click(window.window(), only - 28.0, button_y);
+  assert!(acts.borrow().is_empty(), "no other button is there");
+  let answers = Rc::new(RefCell::new(Vec::new()));
+  let received = answers.clone();
+  window.on_offer_answered(move |add| received.borrow_mut().push(add));
+  window.set_offer_label("Found 132 older captures in your save folders.".into());
+  window.set_offer_add_label("Add to History".into());
+  window.set_offer_no_label("No Thanks".into());
+  render(window.window(), width, height, "history-older-and-away");
+  // The panel ends 8 px from the window's edge and the bar 12 px before that; it is 50 px high.
+  let bar_y = 8.0 + 34.0 + 8.0 + 25.0;
+  crate::interaction_check::click(window.window(), width - 8.0 - 12.0 - 30.0, bar_y);
+  let add = window.get_offer_add_label();
+  assert_eq!(*answers.borrow(), [true], "{add}");
+  let no = width - 8.0 - 12.0 - 150.0;
+  crate::interaction_check::click(window.window(), no, bar_y);
+  assert_eq!(*answers.borrow(), [true, false]);
+  window.set_offer_label("".into());
+  tiles.set_row_data(0, here);
+  let moves = Rc::new(Cell::new(0));
+  let received = moves.clone();
+  window.on_view_moved(move || received.set(received.get() + 1));
+  let rows = window.get_rows_height();
+  window.set_rows_height(5000.0);
+  let wheel = |delta_y: f32| {
+    window
+      .window()
+      .dispatch_event(slint::platform::WindowEvent::PointerScrolled {
+        position: slint::LogicalPosition::new(left + 300.0, top + 200.0),
+        delta_x: 0.0,
+        delta_y,
+      });
+    slint::platform::update_timers_and_animations();
+  };
+  wheel(-120.0);
+  assert_eq!(window.get_content_scroll_y(), 120.0);
+  assert!(moves.get() > 0, "the host moves the tiles along");
+  wheel(120.0);
+  window.set_rows_height(rows);
+  slint::platform::update_timers_and_animations();
+  window.set_selected(0);
+  acts.borrow_mut().clear();
+}
+
 /// History: moving from a tile onto its buttons keeps them lit, so each one clicks; a click
 /// chooses a tile and a double-click opens it; Ctrl+F searches and Space opens quick look.
 pub(super) fn recent_captures_window() {
@@ -544,7 +615,10 @@ pub(super) fn recent_captures_window() {
   window
     .global::<crate::ui::Interaction>()
     .set_motion_enabled(false);
-  let tile = |name: &str, kind: &str, x: f32| RecentTile {
+  let tile = |index: i32, name: &str, kind: &str, x: f32| RecentTile {
+    index,
+    away: false,
+    entering: true,
     name: name.into(),
     time: "14:32".into(),
     kind: kind.into(),
@@ -554,10 +628,19 @@ pub(super) fn recent_captures_window() {
     x,
     y: 28.0,
   };
-  window.set_tiles(ModelRc::new(VecModel::from(vec![
-    tile("a.png", "image", 0.0),
-    tile("b.mp4", "video", 156.0),
-  ])));
+  let tiles = Rc::new(VecModel::from(vec![
+    tile(0, "a.png", "image", 0.0),
+    tile(1, "b.mp4", "video", 156.0),
+  ]));
+  window.set_tiles(ModelRc::from(tiles.clone()));
+  window.set_tile_count(2);
+  let all = tiles.clone();
+  window.on_tile_at(move |index, _| {
+    usize::try_from(index)
+      .ok()
+      .and_then(|index| all.row_data(index))
+      .unwrap_or_default()
+  });
   window.set_rows_height(28.0 + 136.0 + 12.0);
   window.set_headings(ModelRc::new(VecModel::from(vec![RecentHeading {
     label: "TODAY".into(),
@@ -663,6 +746,7 @@ pub(super) fn recent_captures_window() {
   // Delete moves the chosen capture to the trash.
   key(slint::platform::Key::Delete.into());
   assert_eq!(acts.borrow_mut().pop(), Some((0, "delete".to_string())));
+  away_and_older(&window, &tiles, left, top, &acts);
   drag_out(&window, left, top);
   slint::platform::update_timers_and_animations();
   assert!(acts.borrow().is_empty(), "a drag opens nothing");

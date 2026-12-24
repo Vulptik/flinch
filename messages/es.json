@@ -74,6 +74,8 @@
   "annotation_tool_redo_macos": "Rehacer (⇧⌘Z)",
   "annotation_tool_redact_text_macos": "Ocultar todo el texto (⇧B)\nMayús-clic: solo texto sensible (⇧⌘B)",
   "recent_error_missing": "Esta captura se movió o se eliminó.",
+  "recent_error_away": "La unidad de esta captura no está conectada.",
+  "recent_error_older": "No se pudieron añadir tus capturas anteriores.",
   "recent_error_open": "No se pudo abrir esta captura.",
   "recent_error_copy": "No se pudo copiar esta captura.",
   "recent_error_drag": "No se pudo arrastrar esta captura.",

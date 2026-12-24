@@ -74,6 +74,8 @@
   "annotation_tool_redo_macos": "Wiederholen (⇧⌘Z)",
   "annotation_tool_redact_text_macos": "Gesamten Text schwärzen (⇧B)\nUmschalt-Klick: nur sensiblen Text (⇧⌘B)",
   "recent_error_missing": "Diese Aufnahme wurde verschoben oder gelöscht.",
+  "recent_error_away": "Das Laufwerk dieser Aufnahme ist nicht verbunden.",
+  "recent_error_older": "Deine älteren Aufnahmen konnten nicht hinzugefügt werden.",
   "recent_error_open": "Diese Aufnahme konnte nicht geöffnet werden.",
   "recent_error_copy": "Diese Aufnahme konnte nicht kopiert werden.",
   "recent_error_drag": "Diese Aufnahme konnte nicht gezogen werden.",

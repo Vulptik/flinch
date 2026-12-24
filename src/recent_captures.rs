@@ -1,23 +1,32 @@
-//! The last saved captures: the newest few in the tray menu, all of them in the Recent Captures
-//! window, to open, copy, pin or show in their folder. Kept in `recent-captures.json` beside the
-//! settings, newest first, so the list survives restarts. A file that was moved or deleted drops
-//! off the list.
+//! Every saved capture: the newest few in the tray menu, all of them in the History window, to open,
+//! copy, pin or show in their folder. Kept in `history.jsonl` beside the settings (see `store`) until
+//! the capture is deleted. One on a drive that is not connected stays listed; see `presence`.
 
 use crate::app::context::AppHandle;
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
-use std::io::Write;
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
+mod older;
+mod presence;
 pub(crate) mod previews;
+mod store;
 mod trash;
 
-/// How many captures the list keeps, for the Recent Captures window.
-pub const KEEP: usize = 100;
-/// How many of them the tray menu lists.
+pub use presence::Presence;
+
+/// How many of the newest captures keep their preview on disk, about 50 MB. Older ones get theirs from
+/// the capture when they come into view.
+const PREVIEWS: usize = 1000;
+/// How many captures the tray menu lists.
 pub const MENU: usize = 5;
-const FILE: &str = "recent-captures.json";
+/// How many of the newest captures the menu considers to find that many still on disk.
+const MENU_REACH: usize = 50;
+/// The shortest time between two looks at which captures were deleted.
+const TIDY_EVERY: Duration = Duration::from_secs(60 * 60);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -54,8 +63,21 @@ fn store_path(app: &AppHandle) -> Result<Option<PathBuf>> {
     settings
       .parent()
       .context("Configuration path has no parent directory")?
-      .join(FILE),
+      .join(store::FILE),
   ))
+}
+
+/// Runs `work` on the history, with a list from an earlier version moved over first; None when no
+/// history is kept.
+fn with_store<T>(app: &AppHandle, work: impl FnOnce(&Path) -> Result<T>) -> Result<Option<T>> {
+  let Some(store) = store_path(app)? else {
+    return Ok(None);
+  };
+  let _guard = STORE
+    .lock()
+    .map_err(|_| anyhow::anyhow!("History lock poisoned"))?;
+  store::migrate(&store)?;
+  work(&store).map(Some)
 }
 
 /// Adds a saved capture and refreshes the tray menu and the Recent Captures window. The list is a
@@ -97,61 +119,201 @@ fn record_with(app: &AppHandle, path: &Path, kind: CaptureKind, preview: Option<
     kind,
     saved_at: chrono::Utc::now().timestamp(),
   };
-  let recorded = store_path(app).and_then(|store| {
-    let Some(store) = store else {
-      return Ok(None);
-    };
-    let _guard = STORE
-      .lock()
-      .map_err(|_| anyhow::anyhow!("Recent captures lock poisoned"))?;
-    record_in(&store, entry.clone(), |path| path.is_file())?;
-    Ok(Some(store))
+  let recorded = with_store(app, |store| {
+    store::add(store, &entry)?;
+    Ok(store.to_path_buf())
   });
   match recorded {
     Ok(Some(store)) => {
       if let Some(preview) = preview {
         previews::write_later(&store, &entry, preview);
       }
+      tidy_later(app);
     },
     Ok(None) => {},
     Err(error) => {
-      tracing::warn!(%error, path = %path.display(), "Failed to add a recent capture");
+      tracing::warn!(error = format!("{error:#}"), path = %path.display(), "Failed to add a recent capture");
     },
   }
   crate::app::tray::update_tray_recording_state(app);
 }
 
-/// Captures still on disk, newest first.
-pub fn list(app: &AppHandle) -> Vec<RecentCapture> {
-  listed(app, KEEP)
-}
-
-/// The captures the tray menu lists.
-pub fn menu_list(app: &AppHandle) -> Vec<RecentCapture> {
-  listed(app, MENU)
-}
-
-fn listed(app: &AppHandle, count: usize) -> Vec<RecentCapture> {
-  let loaded = store_path(app).and_then(|store| {
-    let Some(store) = store else {
-      return Ok(Vec::new());
-    };
-    let _guard = STORE
-      .lock()
-      .map_err(|_| anyhow::anyhow!("Recent captures lock poisoned"))?;
-    Ok(load(&store))
-  });
-  match loaded {
-    Ok(entries) => entries
-      .into_iter()
-      .filter(|entry| entry.path.is_file())
-      .take(count)
-      .collect(),
+/// Everything in the history, newest first, without looking for the files.
+pub fn entries(app: &AppHandle) -> Vec<RecentCapture> {
+  match with_store(app, store::load) {
+    Ok(library) => library.unwrap_or_default().captures,
     Err(error) => {
-      tracing::warn!(%error, "Failed to read recent captures");
+      tracing::warn!(error = format!("{error:#}"), "Failed to read the history");
       Vec::new()
     },
   }
+}
+
+/// Captures still on disk, newest first.
+#[cfg(test)]
+pub fn list(app: &AppHandle) -> Vec<RecentCapture> {
+  entries(app)
+    .into_iter()
+    .filter(|capture| capture.path.is_file())
+    .collect()
+}
+
+/// The captures the tray menu lists: the newest still on disk.
+pub fn menu_list(app: &AppHandle) -> Vec<RecentCapture> {
+  let mut drives = presence::Drives::default();
+  match with_store(app, |store| store::newest(store, MENU_REACH)) {
+    Ok(newest) => newest
+      .unwrap_or_default()
+      .into_iter()
+      .filter(|capture| drives.presence(&capture.path) == Presence::Here)
+      .take(MENU)
+      .collect(),
+    Err(error) => {
+      tracing::warn!(
+        error = format!("{error:#}"),
+        "Failed to read recent captures"
+      );
+      Vec::new()
+    },
+  }
+}
+
+/// What the History window shows of the entries, once their files were looked up.
+pub struct Listing {
+  /// Newest first, without those deleted or moved.
+  pub captures: Vec<RecentCapture>,
+  /// Those whose drive is not connected.
+  pub away: HashSet<PathBuf>,
+}
+
+/// Looks every capture's file up. A drive that does not answer can hold this up for a long time.
+pub fn look_up(entries: Vec<RecentCapture>) -> Listing {
+  let mut drives = presence::Drives::default();
+  let mut away = HashSet::new();
+  let captures = entries
+    .into_iter()
+    .filter(|capture| match drives.presence(&capture.path) {
+      Presence::Here => true,
+      Presence::Away => {
+        away.insert(capture.path.clone());
+        true
+      },
+      Presence::Moved | Presence::Gone => false,
+    })
+    .collect();
+  Listing { captures, away }
+}
+
+/// Forgets deleted captures and the previews nobody needs, on a thread, at most once an hour: the
+/// pictures of what was deleted should not stay behind.
+pub fn tidy_later(app: &AppHandle) {
+  static TIDIED: Mutex<Option<Instant>> = Mutex::new(None);
+  // Tests tidy by hand; a thread would race their folders.
+  if cfg!(test) {
+    return;
+  }
+  let Ok(mut tidied) = TIDIED.lock() else {
+    return;
+  };
+  if tidied.is_some_and(|at| at.elapsed() < TIDY_EVERY) {
+    return;
+  }
+  *tidied = Some(Instant::now());
+  drop(tidied);
+  let app = app.clone();
+  let spawned = std::thread::Builder::new()
+    .name("history-tidy".into())
+    .spawn(move || {
+      if let Err(error) = tidy(&app) {
+        tracing::warn!(error = format!("{error:#}"), "Failed to tidy the history");
+      }
+    });
+  if let Err(error) = spawned {
+    tracing::warn!(%error, "Cannot start tidying the history");
+  }
+}
+
+fn tidy(app: &AppHandle) -> Result<()> {
+  let mut drives = presence::Drives::default();
+  let mut gone = HashSet::new();
+  let mut hidden = HashSet::new();
+  // The files are looked up without the lock, so a slow drive never holds up a capture.
+  for capture in entries(app) {
+    match drives.presence(&capture.path) {
+      Presence::Here | Presence::Away => {},
+      Presence::Moved => {
+        hidden.insert(capture.path);
+      },
+      Presence::Gone => {
+        gone.insert(capture.path);
+      },
+    }
+  }
+  with_store(app, |store| {
+    // One saved again under the same name meanwhile is not gone.
+    gone.retain(|path| !path.is_file());
+    if !gone.is_empty() {
+      store::remove(store, &gone)?;
+    }
+    let kept: Vec<RecentCapture> = store::load(store)?
+      .captures
+      .into_iter()
+      .take(PREVIEWS)
+      .filter(|capture| !hidden.contains(&capture.path))
+      .collect();
+    previews::prune(store, &kept);
+    Ok(())
+  })?;
+  Ok(())
+}
+
+/// Captures in the save folders the history does not list, to offer once. None when the offer was
+/// answered before, or there is nothing to offer. `stop` ends the search early.
+pub fn older(app: &AppHandle, stop: impl Fn() -> bool) -> Option<Vec<RecentCapture>> {
+  use flinch_settings::edit::FolderTarget;
+  let library = match with_store(app, store::load) {
+    Ok(library) => library?,
+    Err(error) => {
+      tracing::warn!(error = format!("{error:#}"), "Failed to read the history");
+      return None;
+    },
+  };
+  if library.answered {
+    return None;
+  }
+  let config = crate::config::Config::current(app);
+  let roots = [
+    FolderTarget::Together,
+    FolderTarget::Screenshots,
+    FolderTarget::Videos,
+  ]
+  .map(|target| config.folder_root(target));
+  let patterns = older::patterns(config.effective_filename_template());
+  let found = older::find(&roots, &library.captures, &patterns, stop);
+  if !found.captures.is_empty() {
+    return Some(found.captures);
+  }
+  // From here on every capture is listed as it is saved, so there is nothing to look for again.
+  if found.complete
+    && let Err(error) = answer_older(app, Vec::new())
+  {
+    tracing::warn!(
+      error = format!("{error:#}"),
+      "Failed to note that no older captures exist"
+    );
+  }
+  None
+}
+
+/// Adds the older captures the user accepted, none when declined, and never offers again.
+pub fn answer_older(app: &AppHandle, accepted: Vec<RecentCapture>) -> Result<()> {
+  with_store(app, |store| {
+    if !accepted.is_empty() {
+      store::merge(store, accepted)?;
+    }
+    store::answer(store)
+  })?;
+  Ok(())
 }
 
 /// Where the listed captures' previews are kept, when there is a list at all.
@@ -168,64 +330,17 @@ pub fn preview_folder(app: &AppHandle) -> Option<PathBuf> {
 /// Drops one capture, for example after it was found missing or deleted. The file
 /// itself stays.
 pub fn forget(app: &AppHandle, path: &Path) {
-  let forgotten = store_path(app).and_then(|store| {
-    let Some(store) = store else {
-      return Ok(());
-    };
-    let _guard = STORE
-      .lock()
-      .map_err(|_| anyhow::anyhow!("Recent captures lock poisoned"))?;
-    let mut entries = load(&store);
-    entries.retain(|entry| entry.path != path);
-    save(&store, &entries)?;
-    previews::prune(&store, &entries);
+  let forgotten = with_store(app, |store| {
+    let removed = store::remove(store, &HashSet::from([path.to_path_buf()]))?;
+    previews::remove(store, &removed);
     Ok(())
   });
   if let Err(error) = forgotten {
-    tracing::warn!(%error, "Failed to remove a recent capture");
+    tracing::warn!(
+      error = format!("{error:#}"),
+      "Failed to remove a recent capture"
+    );
   }
-}
-
-fn record_in(store: &Path, entry: RecentCapture, exists: impl Fn(&Path) -> bool) -> Result<()> {
-  let mut entries = load(store);
-  entries.retain(|old| old.path != entry.path && exists(&old.path));
-  entries.insert(0, entry);
-  entries.truncate(KEEP);
-  save(store, &entries)?;
-  previews::prune(store, &entries);
-  Ok(())
-}
-
-/// A missing file is an empty list; a damaged one is logged and starts over, since the list is
-/// rebuilt by the next capture.
-fn load(store: &Path) -> Vec<RecentCapture> {
-  match std::fs::read(store) {
-    Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_else(|error| {
-      tracing::warn!(%error, "Recent captures list unreadable; starting a new one");
-      Vec::new()
-    }),
-    Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
-    Err(error) => {
-      tracing::warn!(%error, "Failed to read recent captures list");
-      Vec::new()
-    },
-  }
-}
-
-fn save(store: &Path, entries: &[RecentCapture]) -> Result<()> {
-  let directory = store
-    .parent()
-    .context("Recent captures path has no parent directory")?;
-  std::fs::create_dir_all(directory).context("Failed to create settings folder")?;
-  let mut file =
-    tempfile::NamedTempFile::new_in(directory).context("Failed to create recent captures file")?;
-  file
-    .write_all(&serde_json::to_vec_pretty(entries)?)
-    .context("Failed to write recent captures")?;
-  file
-    .persist(store)
-    .context("Failed to replace recent captures")?;
-  Ok(())
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -237,15 +352,30 @@ pub enum Action {
   Pin,
   /// Moves the file to the Recycle Bin or trash and takes it off the list.
   Delete,
+  /// Takes it off the list alone, for one whose drive is not connected.
+  Forget,
 }
 
-/// A listed capture is no longer on disk: says so and takes it off the list.
-pub fn report_missing(app: &AppHandle, path: &Path) {
-  tracing::warn!(path = %path.display(), "Recent capture is no longer on disk");
-  forget(app, path);
+/// A listed capture cannot be used: says why, and takes a deleted one off the list. One whose drive
+/// is not connected, or whose whole folder is missing, may come back.
+pub fn report_missing(app: &AppHandle, path: &Path, presence: Presence) {
+  tracing::warn!(path = %path.display(), ?presence, "Recent capture is not on disk");
+  if presence == Presence::Gone {
+    forget(app, path);
+  }
   crate::app::tray::update_tray_recording_state(app);
   let labels = crate::i18n::tray(&crate::i18n::get_lang(app));
-  crate::notifications::show_error(app, labels.recent, "recent_error_missing");
+  let body = if presence == Presence::Away {
+    "recent_error_away"
+  } else {
+    "recent_error_missing"
+  };
+  crate::notifications::show_error(app, labels.recent, body);
+}
+
+/// Where a capture's file is now.
+pub fn presence(path: &Path) -> Presence {
+  presence::Drives::default().presence(path)
 }
 
 /// Runs a tray action on a listed capture. Each failure is reported to the user, and a capture
@@ -253,9 +383,20 @@ pub fn report_missing(app: &AppHandle, path: &Path) {
 pub async fn act(app: AppHandle, capture: RecentCapture, action: Action) {
   let lang = crate::i18n::get_lang(&app);
   let labels = crate::i18n::tray(&lang);
-  if !capture.path.is_file() {
-    report_missing(&app, &capture.path);
+  if action == Action::Forget {
+    forget(&app, &capture.path);
+    crate::app::tray::update_tray_recording_state(&app);
     return;
+  }
+  let path = capture.path.clone();
+  match tokio::task::spawn_blocking(move || presence(&path)).await {
+    Ok(Presence::Here) => {},
+    Ok(presence) => {
+      report_missing(&app, &capture.path, presence);
+      return;
+    },
+    // The action itself then says what is wrong with the file.
+    Err(error) => tracing::error!(%error, "Cannot look a capture up"),
   }
   let (result, body_key) = match action {
     Action::Open => (
@@ -276,6 +417,7 @@ pub async fn act(app: AppHandle, capture: RecentCapture, action: Action) {
       trash::move_to_trash(capture.path.clone()).await,
       "recent_error_delete",
     ),
+    Action::Forget => (Ok(()), "recent_error_delete"),
   };
   match result {
     Ok(()) if action == Action::Copy => notify_copied(&app, labels, &capture.path).await,
@@ -423,7 +565,7 @@ pub fn captures_folder(
 /// Opens the folder `kind` saves to, or the newest capture's, reporting a folder that cannot be
 /// opened.
 pub async fn open_folder(app: AppHandle, kind: Option<CaptureKind>) {
-  let kind = kind.or_else(|| list(&app).first().map(|capture| capture.kind));
+  let kind = kind.or_else(|| menu_list(&app).first().map(|capture| capture.kind));
   let config = crate::config::Config::current(&app);
   let folder =
     match crate::app::runtime::spawn_blocking(move || captures_folder(&config, kind, Path::is_dir))
@@ -618,69 +760,171 @@ mod tests {
     }
   }
 
-  #[test]
-  fn newest_first_without_duplicates_and_at_most_the_limit() {
-    let folder = tempfile::tempdir().unwrap();
-    let store = folder.path().join(FILE);
-    let total = KEEP as i64 + 2;
-    for index in 0..total {
-      record_in(
-        &store,
-        entry(&format!("{index}.png"), CaptureKind::Screenshot, index),
-        |_| true,
-      )
-      .unwrap();
-    }
-    record_in(
-      &store,
-      entry("4.png", CaptureKind::Screenshot, total),
-      |_| true,
-    )
-    .unwrap();
-    let names: Vec<_> = load(&store)
-      .into_iter()
-      .map(|entry| entry.path.display().to_string())
-      .collect();
-    assert_eq!(names.len(), KEEP);
-    assert_eq!(names[..3], ["4.png", "101.png", "100.png"]);
-    // The two oldest left; 4.png moved to the front instead of appearing twice.
-    assert_eq!(names.last().map(String::as_str), Some("2.png"));
-    assert_eq!(names.iter().filter(|name| *name == "4.png").count(), 1);
-  }
-
-  #[test]
-  fn deleted_files_drop_off_and_every_kind_round_trips() {
-    let folder = tempfile::tempdir().unwrap();
-    let store = folder.path().join(FILE);
-    record_in(&store, entry("gone.mp4", CaptureKind::Recording, 1), |_| {
-      true
-    })
-    .unwrap();
-    record_in(&store, entry("kept.gif", CaptureKind::Gif, 2), |_| true).unwrap();
-    record_in(
-      &store,
-      entry("new.png", CaptureKind::Screenshot, 3),
-      |path| path != Path::new("gone.mp4"),
-    )
-    .unwrap();
-    assert_eq!(
-      load(&store),
-      [
-        entry("new.png", CaptureKind::Screenshot, 3),
-        entry("kept.gif", CaptureKind::Gif, 2),
-      ]
+  fn isolated(folder: &Path) -> AppHandle {
+    let app = AppHandle::isolated(
+      crate::config::Config {
+        language: "en".into(),
+        ..Default::default()
+      },
+      PathBuf::new(),
     );
+    app.isolate_config_path(folder.join("config.json"));
+    app
+  }
+
+  fn listed(app: &AppHandle) -> Vec<String> {
+    entries(app)
+      .iter()
+      .filter_map(|capture| Some(capture.path.file_name()?.to_string_lossy().into_owned()))
+      .collect()
+  }
+
+  /// A path on a drive that is not there.
+  fn unplugged() -> PathBuf {
+    if cfg!(windows) {
+      ('D'..='Z')
+        .map(|letter| PathBuf::from(format!(r"{letter}:\")))
+        .find(|root| !root.exists())
+        .expect("a free drive letter")
+        .join("usb.png")
+    } else {
+      PathBuf::from("/run/media/nobody/flinch-test/usb.png")
+    }
   }
 
   #[test]
-  fn a_missing_or_damaged_list_starts_empty_and_the_next_capture_repairs_it() {
+  fn captures_past_the_old_limit_stay_and_the_menu_shows_the_newest_on_disk() {
     let folder = tempfile::tempdir().unwrap();
-    let store = folder.path().join(FILE);
-    assert!(load(&store).is_empty());
-    std::fs::write(&store, b"{not json").unwrap();
-    assert!(load(&store).is_empty());
-    record_in(&store, entry("a.png", CaptureKind::Screenshot, 1), |_| true).unwrap();
-    assert_eq!(load(&store).len(), 1);
+    let app = isolated(folder.path());
+    for index in 0..130 {
+      let path = folder.path().join(format!("{index}.png"));
+      std::fs::write(&path, b"png").unwrap();
+      record(&app, &path, CaptureKind::Screenshot);
+    }
+    record(&app, &unplugged(), CaptureKind::Screenshot);
+    std::fs::remove_file(folder.path().join("128.png")).unwrap();
+    assert_eq!(entries(&app).len(), 131);
+    let menu: Vec<_> = menu_list(&app)
+      .iter()
+      .map(|capture| capture.path.file_stem().unwrap().to_owned())
+      .collect();
+    assert_eq!(menu, ["129", "127", "126", "125", "124"]);
+  }
+
+  #[test]
+  fn a_capture_on_an_unplugged_drive_is_never_forgotten_on_its_own() {
+    let folder = tempfile::tempdir().unwrap();
+    let app = isolated(folder.path());
+    let usb = unplugged();
+    let deleted = folder.path().join("deleted.png");
+    let renamed = folder.path().join("month").join("renamed.png");
+    record(&app, &usb, CaptureKind::Screenshot);
+    record(&app, &deleted, CaptureKind::Screenshot);
+    record(&app, &renamed, CaptureKind::Screenshot);
+    let previews = preview_folder(&app).unwrap();
+    std::fs::create_dir_all(&previews).unwrap();
+    for capture in entries(&app) {
+      std::fs::write(previews::file(&previews, &capture), b"png").unwrap();
+    }
+    let listing = look_up(entries(&app));
+    assert_eq!(listing.captures.len(), 1, "only the unplugged one is shown");
+    assert!(listing.away.contains(&usb));
+    tidy(&app).unwrap();
+    let mut left = listed(&app);
+    left.sort();
+    assert_eq!(left, ["renamed.png", "usb.png"]);
+    assert_eq!(
+      std::fs::read_dir(&previews).unwrap().count(),
+      1,
+      "no picture of a deleted capture stays"
+    );
+    // The folder comes back, and its capture with it.
+    std::fs::create_dir(folder.path().join("month")).unwrap();
+    std::fs::write(&renamed, b"png").unwrap();
+    assert_eq!(look_up(entries(&app)).captures.len(), 2);
+  }
+
+  #[tokio::test]
+  async fn an_unplugged_capture_says_so_and_leaves_only_when_asked() {
+    let folder = tempfile::tempdir().unwrap();
+    let app = isolated(folder.path());
+    let usb = unplugged();
+    record(&app, &usb, CaptureKind::Screenshot);
+    let capture = entries(&app).remove(0);
+    for action in [Action::Open, Action::Delete] {
+      act(app.clone(), capture.clone(), action).await;
+    }
+    assert_eq!(listed(&app), ["usb.png"]);
+    let away = crate::i18n::native_settings("en", "recent_error_away").unwrap();
+    let requests = app
+      .try_state::<crate::overlay::notification::NotificationManager>()
+      .expect("notifications")
+      .take_test_requests();
+    assert_eq!(requests.len(), 2);
+    assert!(requests.iter().all(|request| request.body == away));
+    act(app.clone(), capture, Action::Forget).await;
+    assert!(listed(&app).is_empty());
+  }
+
+  #[tokio::test]
+  async fn forgetting_a_capture_that_came_back_keeps_its_file() {
+    let folder = tempfile::tempdir().unwrap();
+    let app = isolated(folder.path());
+    let path = folder.path().join("a.png");
+    std::fs::write(&path, b"png").unwrap();
+    record(&app, &path, CaptureKind::Screenshot);
+    let capture = entries(&app).remove(0);
+    act(app.clone(), capture, Action::Forget).await;
+    assert!(listed(&app).is_empty());
+    assert!(path.is_file());
+  }
+
+  #[test]
+  fn older_captures_are_offered_until_answered() {
+    let folder = tempfile::tempdir().unwrap();
+    let saves = folder.path().join("saves");
+    std::fs::create_dir(&saves).unwrap();
+    let text = |name: &str| Some(folder.path().join(name).to_string_lossy().into_owned());
+    let app = AppHandle::isolated(
+      crate::config::Config {
+        custom_single_folder: text("saves"),
+        custom_screenshots_folder: text("saves"),
+        custom_videos_folder: text("saves"),
+        ..Default::default()
+      },
+      PathBuf::new(),
+    );
+    app.isolate_config_path(folder.path().join("config.json"));
+    let old = saves.join("2026-01-02_03-04-05-006_chrome_screenshot.png");
+    std::fs::write(&old, b"png").unwrap();
+    assert_eq!(older(&app, || false).map(|found| found.len()), Some(1));
+    let found = older(&app, || false).expect("asked again until answered");
+    answer_older(&app, found).unwrap();
+    assert_eq!(entries(&app)[0].path, old);
+    std::fs::write(
+      saves.join("2026-01-03_03-04-05-006_chrome_screenshot.png"),
+      b"png",
+    )
+    .unwrap();
+    assert!(older(&app, || false).is_none(), "never asked twice");
+  }
+
+  #[test]
+  fn with_nothing_older_the_folders_are_searched_once() {
+    let folder = tempfile::tempdir().unwrap();
+    let text = Some(folder.path().join("none").to_string_lossy().into_owned());
+    let app = AppHandle::isolated(
+      crate::config::Config {
+        custom_single_folder: text.clone(),
+        custom_screenshots_folder: text.clone(),
+        custom_videos_folder: text,
+        ..Default::default()
+      },
+      PathBuf::new(),
+    );
+    app.isolate_config_path(folder.path().join("config.json"));
+    assert!(older(&app, || false).is_none());
+    assert!(with_store(&app, store::load).unwrap().unwrap().answered);
   }
 
   #[test]
@@ -767,7 +1011,7 @@ mod tests {
       Action::Open,
     )
     .await;
-    assert_eq!(load(&folder.path().join(FILE)).len(), 1);
+    assert_eq!(entries(&app).len(), 1);
     let missing =
       crate::i18n::native_settings(&crate::i18n::get_lang(&app), "recent_error_missing").unwrap();
     let requests = app
@@ -1009,11 +1253,11 @@ mod tests {
     forget(&app, &capture);
     assert!(capture.exists());
     assert_eq!(std::fs::read(&blocker).unwrap(), b"file");
-    // A store that cannot be read (a folder in its place) is an empty list, not an error.
-    let as_folder = folder.path().join("store");
-    std::fs::create_dir(&as_folder).unwrap();
-    assert!(load(&as_folder).is_empty());
-    assert!(save(Path::new(""), &[]).is_err());
+    // A history that cannot be read (a folder in its place) is an empty list, not an error.
+    let as_folder = tempfile::tempdir().unwrap();
+    std::fs::create_dir(as_folder.path().join(store::FILE)).unwrap();
+    let app = isolated(as_folder.path());
+    assert!(entries(&app).is_empty() && menu_list(&app).is_empty());
   }
 
   #[cfg(windows)]

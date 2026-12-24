@@ -1,11 +1,14 @@
-//! The History window: every listed capture as a tile, newest first, grouped by day, filtered by
+//! The History window: every capture as a tile, newest first, grouped by day and month, filtered by
 //! type and searched by name, with a larger quick look. The window and what it shows stay on the UI
-//! owner thread; workers list the captures (their files may sit on a slow drive), read their
-//! previews and quick look pictures, delivering each as it is ready.
+//! owner thread. Only the tiles around the view exist, however long the history is. Workers look the
+//! captures up (their files may sit on a slow or missing drive) and read the previews and quick look
+//! pictures in view, delivering each as it is ready.
 
 use super::{drag_out, placement};
 use crate::app::context::AppHandle;
-use crate::recent_captures::{self, Action, CaptureKind, RecentCapture, previews};
+use crate::recent_captures::{
+  self, Action, CaptureKind, Listing, Presence, RecentCapture, previews,
+};
 use flinch_settings::slint::{
   self, ComponentHandle, Image, Model, ModelRc, Rgba8Pixel, SharedPixelBuffer, SharedString,
   VecModel,
@@ -15,14 +18,20 @@ use flinch_settings::ui::{
 };
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::mpsc;
+use std::time::Duration;
 
 /// A capture and its save time, the key its preview is kept under.
 type Key = (PathBuf, i64);
 
-/// What the footer says about a capture besides its name and time, read on the listing worker.
+/// Pixels across and down that a tile's picture is cut to.
+type Side = (u32, u32);
+
+/// What the footer says about a capture besides its name and time, read with its preview.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 struct Meta {
   bytes: Option<u64>,
@@ -43,21 +52,89 @@ struct View {
   app: AppHandle,
   /// Everything listed, newest first.
   captures: Vec<RecentCapture>,
+  /// Those whose drive is not connected.
+  away: HashSet<PathBuf>,
   /// The captures the current filter and search show, in tile order.
   shown: Vec<RecentCapture>,
   filter: Option<CaptureKind>,
   /// The search text, lowercased; only names that contain it are shown.
   query: String,
-  meta: HashMap<Key, Meta>,
-  previews: HashMap<Key, Image>,
-  tiles: Rc<VecModel<RecentTile>>,
-  /// Each tile's place, for moving up and down by row.
+  /// Each shown capture's heading and place.
+  groups: Vec<Group>,
   positions: Vec<(f32, f32)>,
+  /// The shown captures that have a tile now: those in view and a screenful either way.
+  realized: Range<usize>,
+  tiles: Rc<VecModel<RecentTile>>,
+  /// For the tiles that exist: their pictures, what the footer says, and the picture size each was
+  /// last read for, whether or not that worked.
+  previews: HashMap<Key, (Image, Side)>,
+  meta: HashMap<Key, Meta>,
+  read: HashMap<Key, Side>,
+  /// Reads previews while the window is open; ends when this is dropped.
+  loader: Option<mpsc::Sender<Request>>,
+  /// The day the grid was last filled, while the window is open.
+  filled: Option<chrono::NaiveDate>,
+  /// Older captures found in the save folders, waiting for an answer.
+  offer: Vec<RecentCapture>,
+  /// Whether the save folders were searched for them since the window opened.
+  looked: bool,
+}
+
+impl View {
+  fn new(app: &AppHandle, window: RecentCapturesWindow) -> Self {
+    let tiles = Rc::new(VecModel::default());
+    window.set_tiles(ModelRc::from(tiles.clone()));
+    Self {
+      window,
+      app: app.clone(),
+      captures: Vec::new(),
+      away: HashSet::new(),
+      shown: Vec::new(),
+      filter: None,
+      query: String::new(),
+      groups: Vec::new(),
+      positions: Vec::new(),
+      realized: 0..0,
+      tiles,
+      previews: HashMap::new(),
+      meta: HashMap::new(),
+      read: HashMap::new(),
+      loader: None,
+      filled: None,
+      offer: Vec::new(),
+      looked: false,
+    }
+  }
+}
+
+/// What the loader reads next, nearest the middle of the view first.
+struct Request {
+  items: Vec<Item>,
+  folder: Option<PathBuf>,
+  side: Side,
+}
+
+struct Item {
+  capture: RecentCapture,
+  /// The picture is missing or cut to another size.
+  picture: bool,
+  /// Its drive is not connected: only a saved preview can be read.
+  away: bool,
 }
 
 thread_local! { static VIEW: RefCell<Option<View>> = const { RefCell::new(None) }; }
 /// Each listing gets a number; a worker's late results for an older one are dropped.
 static GENERATION: AtomicU64 = AtomicU64::new(0);
+/// The same for the search for older captures; closing the window stops it.
+static OLDER: AtomicU64 = AtomicU64::new(0);
+/// Threads looking captures up. A drive that does not answer can hold each for a long time, so
+/// there are never more than two; `UNCHECKED` remembers that a listing went without.
+static LOOKUPS: AtomicUsize = AtomicUsize::new(0);
+static UNCHECKED: AtomicBool = AtomicBool::new(false);
+/// How long opening waits for the files to be looked up before showing the list as it is.
+const LOOKUP_WAIT: Duration = Duration::from_millis(250);
+/// Pictures kept beyond the tiles that exist, so scrolling back a little shows them at once.
+const SPARE: usize = 120;
 /// The same for quick look: a new capture, or closing it, stops the last one's worker.
 static PEEK: AtomicU64 = AtomicU64::new(0);
 
@@ -108,20 +185,7 @@ fn show(app: &AppHandle, activation: Option<String>) -> Result<(), String> {
       return Ok::<_, String>(current.window.clone_strong());
     }
     let window = create(app)?;
-    let tiles = Rc::new(VecModel::default());
-    window.set_tiles(ModelRc::from(tiles.clone()));
-    *view = Some(View {
-      window: window.clone_strong(),
-      app: app.clone(),
-      captures: Vec::new(),
-      shown: Vec::new(),
-      filter: None,
-      query: String::new(),
-      meta: HashMap::new(),
-      previews: HashMap::new(),
-      tiles,
-      positions: Vec::new(),
-    });
+    *view = Some(View::new(app, window.clone_strong()));
     Ok(window)
   })?;
   set_labels(app, &window);
@@ -135,6 +199,7 @@ fn show(app: &AppHandle, activation: Option<String>) -> Result<(), String> {
       window.get_panel_height() + 2.0 * inset,
     )?;
     window.set_selected(-1);
+    window.set_hovered(-1);
     window.set_peeking(false);
     window.set_query("".into());
   }
@@ -166,6 +231,15 @@ fn create(app: &AppHandle) -> Result<RecentCapturesWindow, String> {
   window.on_filter_chosen(choose_filter);
   window.on_search_changed(search);
   window.on_peek_requested(peek);
+  window.on_tile_at(|index, _| tile_at(index));
+  window.on_view_moved(|| {
+    VIEW.with(|view| {
+      if let Some(view) = view.borrow_mut().as_mut() {
+        arrange(view, None);
+      }
+    });
+  });
+  window.on_offer_answered(answer_offer);
   window.on_neighbor(|index, down| {
     VIEW.with(|view| {
       let view = view.borrow();
@@ -219,6 +293,9 @@ fn set_labels(app: &AppHandle, window: &RecentCapturesWindow) {
   window.set_folder_label(labels.recent_folder.into());
   window.set_peek_hint(labels.recent_peek_hint.into());
   window.set_back_label(labels.recent_back.into());
+  window.set_forget_label(labels.recent_forget.into());
+  window.set_offer_add_label(labels.recent_older_add.into());
+  window.set_offer_no_label(labels.recent_older_no.into());
   let [preview_key, preview_label] = labels.recent_preview;
   window.set_preview_key(preview_key.into());
   window.set_preview_label(preview_label.into());
@@ -236,8 +313,19 @@ fn close() {
     if let Some(view) = view.borrow_mut().as_mut() {
       GENERATION.fetch_add(1, Ordering::AcqRel);
       PEEK.fetch_add(1, Ordering::AcqRel);
+      OLDER.fetch_add(1, Ordering::AcqRel);
+      view.loader = None;
+      view.filled = None;
+      view.looked = false;
+      view.offer.clear();
+      view.window.set_offer_label("".into());
       view.previews.clear();
       view.meta.clear();
+      view.read.clear();
+      view.groups.clear();
+      view.positions.clear();
+      view.realized = 0..0;
+      view.window.set_tile_count(0);
       view.captures.clear();
       view.shown.clear();
       view.tiles.set_vec(Vec::new());
@@ -248,78 +336,154 @@ fn close() {
   });
 }
 
-/// Lists the captures on a worker, then reads the previews the window does not hold yet.
+/// Lists the captures on a worker. The files are looked up on another, so a drive that does not
+/// answer only delays what is known about its captures, never the window.
 fn list(app: &AppHandle) {
   let generation = GENERATION.fetch_add(1, Ordering::AcqRel) + 1;
-  let known: HashSet<Key> = VIEW.with(|view| {
-    view
-      .borrow()
-      .as_ref()
-      .map(|view| view.previews.keys().cloned().collect())
-      .unwrap_or_default()
-  });
-  let folder = recent_captures::preview_folder(app);
-  let config = crate::config::Config::current(app);
-  // Previews are cut to the picture's size in physical pixels: the window then draws each one
-  // without scaling it on every frame of a scroll.
-  let target = VIEW.with(|view| {
-    view.borrow().as_ref().map(|view| {
-      let window = &view.window;
-      let scale = window.window().scale_factor();
-      (
-        physical(window.get_picture_width(), scale),
-        physical(window.get_preview_height(), scale),
-      )
-    })
-  });
   let app = app.clone();
   let spawned = std::thread::Builder::new()
     .name("recent-window".into())
     .spawn(move || {
-      let captures = recent_captures::list(&app);
-      let meta: HashMap<Key, Meta> = captures
-        .iter()
-        .map(|capture| (key(capture), read_meta(capture)))
-        .collect();
-      let folders = save_folders(
-        &config,
-        crate::i18n::tray(&crate::i18n::get_lang(&app)),
-        captures.first().map(|capture| capture.kind),
-      );
-      let wanted: Vec<RecentCapture> = captures
-        .iter()
-        .filter(|capture| !known.contains(&key(capture)))
-        .cloned()
-        .collect();
-      if let Err(error) = slint::invoke_from_event_loop(move || {
-        listed(generation, captures, meta, folders);
-      }) {
-        tracing::warn!(%error, "Cannot deliver the recent captures");
+      let entries = recent_captures::entries(&app);
+      let Some(lookup) = look_up(&app, generation, entries.clone()) else {
+        deliver(generation, entries, None);
         return;
+      };
+      match lookup.recv_timeout(LOOKUP_WAIT) {
+        Ok(found) => deliver(generation, found.0.captures, Some((found.0.away, found.1))),
+        Err(mpsc::RecvTimeoutError::Timeout) => {
+          deliver(generation, entries, None);
+          if let Ok(found) = lookup.recv() {
+            deliver(generation, found.0.captures, Some((found.0.away, found.1)));
+          }
+        },
+        Err(mpsc::RecvTimeoutError::Disconnected) => deliver(generation, entries, None),
       }
-      for capture in wanted {
-        if GENERATION.load(Ordering::Acquire) != generation {
-          return;
-        }
-        let pixels = match read_preview(folder.as_deref(), &capture) {
-          Ok(pixels) => match target {
-            Some((width, height)) => buffer(cover(&pixels, width, height)),
-            None => buffer(pixels),
-          },
-          Err(error) => {
-            tracing::debug!(%error, path = %capture.path.display(), "No preview for a recent capture");
-            continue;
-          },
-        };
-        let key = key(&capture);
-        if let Err(error) = slint::invoke_from_event_loop(move || previewed(key, pixels)) {
-          tracing::warn!(%error, "Cannot deliver a recent capture preview");
-          return;
-        }
-      }
+      recent_captures::tidy_later(&app);
     });
   if let Err(error) = spawned {
     tracing::error!(%error, "Cannot start the Recent Captures worker");
+  }
+}
+
+/// Looks the files and save folders up on a thread; None when that cannot start now.
+fn look_up(
+  app: &AppHandle,
+  generation: u64,
+  entries: Vec<RecentCapture>,
+) -> Option<mpsc::Receiver<(Listing, Vec<RecentFolder>)>> {
+  if LOOKUPS.fetch_add(1, Ordering::AcqRel) >= 2 {
+    LOOKUPS.fetch_sub(1, Ordering::AcqRel);
+    UNCHECKED.store(true, Ordering::Release);
+    return None;
+  }
+  let (sender, receiver) = mpsc::channel();
+  let app = app.clone();
+  let spawned = std::thread::Builder::new()
+    .name("recent-lookup".into())
+    .spawn(move || {
+      let newest = entries.first().map(|capture| capture.kind);
+      let listing = recent_captures::look_up(entries);
+      let folders = save_folders(
+        &crate::config::Config::current(&app),
+        crate::i18n::tray(&crate::i18n::get_lang(&app)),
+        newest,
+      );
+      LOOKUPS.fetch_sub(1, Ordering::AcqRel);
+      if sender.send((listing, folders)).is_err() {
+        tracing::debug!(generation, "Nobody waits for this lookup any more");
+      }
+      // A listing went without a lookup while this one was stuck: look again now.
+      if UNCHECKED.swap(false, Ordering::AcqRel)
+        && let Err(error) = slint::invoke_from_event_loop(refresh)
+      {
+        tracing::warn!(%error, "Cannot list the captures again");
+      }
+    });
+  match spawned {
+    Ok(_) => Some(receiver),
+    Err(error) => {
+      LOOKUPS.fetch_sub(1, Ordering::AcqRel);
+      tracing::error!(%error, "Cannot start looking captures up");
+      None
+    },
+  }
+}
+
+fn deliver(
+  generation: u64,
+  captures: Vec<RecentCapture>,
+  found: Option<(HashSet<PathBuf>, Vec<RecentFolder>)>,
+) {
+  if let Err(error) = slint::invoke_from_event_loop(move || listed(generation, captures, found)) {
+    tracing::warn!(%error, "Cannot deliver the recent captures");
+  }
+}
+
+/// Reads what each request asks for until the window closes. A newer request takes over at once:
+/// the page has moved on. Saved previews come first, as they are quick and on this computer.
+fn load(requests: &mpsc::Receiver<Request>) {
+  let mut next = requests.recv().ok();
+  while let Some(request) = next.take() {
+    next = read_request(request, requests).or_else(|| requests.recv().ok());
+  }
+}
+
+/// Returns the newer request that interrupted this one.
+fn read_request(request: Request, requests: &mpsc::Receiver<Request>) -> Option<Request> {
+  let Request {
+    mut items,
+    folder,
+    side,
+  } = request;
+  let newer = || requests.try_iter().last();
+  for item in &mut items {
+    if let Some(newer) = newer() {
+      return Some(newer);
+    }
+    if item.picture
+      && let Some(picture) = saved_preview(folder.as_deref(), &item.capture)
+    {
+      item.picture = false;
+      hand_over(key(&item.capture), Some(cut_to(&picture, side)), side, None);
+    }
+  }
+  for item in items {
+    if let Some(newer) = newer() {
+      return Some(newer);
+    }
+    let picture = if item.picture && !item.away {
+      make_preview(folder.as_deref(), &item.capture)
+        .inspect_err(|error| {
+          tracing::debug!(%error, path = %item.capture.path.display(), "No preview for a recent capture");
+        })
+        .ok()
+        .map(|picture| cut_to(&picture, side))
+    } else {
+      None
+    };
+    let meta = if item.away {
+      Meta::default()
+    } else {
+      read_meta(&item.capture)
+    };
+    hand_over(key(&item.capture), picture, side, Some(meta));
+  }
+  None
+}
+
+fn cut_to(picture: &image::RgbaImage, side: Side) -> SharedPixelBuffer<Rgba8Pixel> {
+  buffer(cover(picture, side.0, side.1))
+}
+
+fn hand_over(
+  key: Key,
+  picture: Option<SharedPixelBuffer<Rgba8Pixel>>,
+  side: Side,
+  meta: Option<Meta>,
+) {
+  if let Err(error) = slint::invoke_from_event_loop(move || loaded(key, picture, side, meta)) {
+    tracing::warn!(%error, "Cannot deliver a recent capture preview");
   }
 }
 
@@ -363,19 +527,26 @@ fn read_meta(capture: &RecentCapture) -> Meta {
   }
 }
 
-/// The saved preview, or one made now from the file (the Windows Shell's thumbnail, or the decoded
-/// image on Linux) and saved for next time.
-fn read_preview(
+fn saved_preview(folder: Option<&Path>, capture: &RecentCapture) -> Option<image::RgbaImage> {
+  let saved = previews::file(folder?, capture);
+  if !saved.is_file() {
+    return None;
+  }
+  match image::open(saved) {
+    Ok(image) => Some(image.into_rgba8()),
+    Err(error) => {
+      tracing::debug!(%error, "Unreadable preview; making a new one");
+      None
+    },
+  }
+}
+
+/// A preview made now from the file (the Windows Shell's thumbnail, or the decoded image on Linux)
+/// and saved for next time.
+fn make_preview(
   folder: Option<&Path>,
   capture: &RecentCapture,
 ) -> Result<image::RgbaImage, String> {
-  let cached = folder.map(|folder| previews::file(folder, capture));
-  if let Some(cached) = cached.as_deref().filter(|cached| cached.is_file()) {
-    match image::open(cached) {
-      Ok(image) => return Ok(image.into_rgba8()),
-      Err(error) => tracing::debug!(%error, "Unreadable preview; making a new one"),
-    }
-  }
   let mut pixels = crate::thumbnails::extract_now(&capture.path, previews::SIDE)?;
   crate::thumbnails::unpremultiply(&mut pixels.rgba);
   let source = previews::Source {
@@ -384,8 +555,8 @@ fn read_preview(
     height: pixels.height,
     premultiplied: false,
   };
-  if let Some(cached) = cached
-    && let Err(error) = previews::write(&cached, &source)
+  if let Some(folder) = folder
+    && let Err(error) = previews::write(&previews::file(folder, capture), &source)
   {
     tracing::debug!(%error, "Cannot save a recent capture preview");
   }
@@ -428,27 +599,45 @@ fn buffer(image: image::RgbaImage) -> SharedPixelBuffer<Rgba8Pixel> {
   SharedPixelBuffer::clone_from_slice(image.as_raw(), image.width(), image.height())
 }
 
+/// Shows a listing. `found` is what looking the files up told: the captures whose drive is not
+/// connected, and the save folders; without it, what was known stays.
 fn listed(
   generation: u64,
   captures: Vec<RecentCapture>,
-  meta: HashMap<Key, Meta>,
-  folders: Vec<RecentFolder>,
+  found: Option<(HashSet<PathBuf>, Vec<RecentFolder>)>,
 ) {
   if GENERATION.load(Ordering::Acquire) != generation {
     return;
   }
-  VIEW.with(|view| {
+  let (look_at, older) = VIEW.with(|view| {
     let mut view = view.borrow_mut();
     let Some(view) = view.as_mut() else {
-      return;
+      return (None, None);
     };
-    let listed: HashSet<Key> = captures.iter().map(key).collect();
-    view.previews.retain(|key, _| listed.contains(key));
+    let looked_up = found.is_some();
+    let away = found.map_or_else(
+      || view.away.clone(),
+      |(away, folders)| {
+        view
+          .window
+          .set_folders(ModelRc::new(VecModel::from(folders)));
+        away
+      },
+    );
+    let older = (looked_up && !view.looked).then(|| {
+      view.looked = true;
+      view.app.clone()
+    });
+    let today = chrono::Local::now().date_naive();
+    if view.filled == Some(today) && view.captures == captures && view.away == away {
+      return (None, older);
+    }
+    let selected = chosen(view);
     view.captures = captures;
-    view.meta = meta;
-    view
-      .window
-      .set_folders(ModelRc::new(VecModel::from(folders)));
+    // What was read about a capture that left or came back no longer holds.
+    let changed: Vec<PathBuf> = view.away.symmetric_difference(&away).cloned().collect();
+    view.read.retain(|(path, _), _| !changed.contains(path));
+    view.away = away;
     let labels = crate::i18n::tray(&crate::i18n::get_lang(&view.app));
     let filters: Vec<RecentFilter> = FILTERS
       .iter()
@@ -466,13 +655,120 @@ fn listed(
     view
       .window
       .set_filters(ModelRc::new(VecModel::from(filters)));
-    let chosen = FILTERS
+    let filter = FILTERS
       .iter()
       .position(|filter| *filter == view.filter)
       .unwrap_or(0);
-    view.window.set_filter(chosen as i32);
-    fill(view);
+    view.window.set_filter(filter as i32);
+    let opening = view.filled.replace(today).is_none();
+    fill(view, opening);
+    // The chosen capture stays chosen when others come or go; after a delete the next one is.
+    if let Some(place) = selected
+      .as_ref()
+      .and_then(|selected| view.shown.iter().position(|capture| capture == selected))
+    {
+      view.window.set_selected(place as i32);
+    }
+    let now = chosen(view);
+    let look_at = if view.window.get_peeking() && now != selected {
+      if now.is_none() {
+        view.window.set_peeking(false);
+      }
+      now.map(|_| view.window.get_selected())
+    } else {
+      None
+    };
+    (look_at, older)
   });
+  if let Some(index) = look_at {
+    peek(index);
+  }
+  if let Some(app) = older {
+    look_for_older(&app);
+  }
+}
+
+fn chosen(view: &View) -> Option<RecentCapture> {
+  usize::try_from(view.window.get_selected())
+    .ok()
+    .and_then(|index| view.shown.get(index).cloned())
+}
+
+/// Looks through the save folders for captures the history does not know, until it was answered
+/// once whether to add them.
+fn look_for_older(app: &AppHandle) {
+  let search = OLDER.fetch_add(1, Ordering::AcqRel) + 1;
+  let app = app.clone();
+  let spawned = std::thread::Builder::new()
+    .name("history-older".into())
+    .spawn(move || {
+      let stopped = move || OLDER.load(Ordering::Acquire) != search;
+      let Some(found) = recent_captures::older(&app, stopped) else {
+        return;
+      };
+      let delivered = slint::invoke_from_event_loop(move || {
+        if !stopped() {
+          offer(found);
+        }
+      });
+      if let Err(error) = delivered {
+        tracing::warn!(%error, "Cannot offer older captures");
+      }
+    });
+  if let Err(error) = spawned {
+    tracing::error!(%error, "Cannot start looking for older captures");
+  }
+}
+
+fn offer(found: Vec<RecentCapture>) {
+  VIEW.with(|view| {
+    if let Some(view) = view.borrow_mut().as_mut() {
+      let labels = crate::i18n::tray(&crate::i18n::get_lang(&view.app));
+      view
+        .window
+        .set_offer_label(counted(labels.recent_older_one, labels.recent_older, found.len()).into());
+      view.offer = found;
+    }
+  });
+}
+
+fn answer_offer(add: bool) {
+  let answered = VIEW.with(|view| {
+    let mut view = view.borrow_mut();
+    let view = view.as_mut()?;
+    view.window.set_offer_label("".into());
+    let found = std::mem::take(&mut view.offer);
+    (!found.is_empty()).then(|| (view.app.clone(), found))
+  });
+  let Some((app, found)) = answered else {
+    return;
+  };
+  let spawned = std::thread::Builder::new()
+    .name("history-older".into())
+    .spawn(move || {
+      let accepted = if add { found } else { Vec::new() };
+      if let Err(error) = recent_captures::answer_older(&app, accepted) {
+        tracing::error!(error = format!("{error:#}"), "Cannot add older captures");
+        if add {
+          let labels = crate::i18n::tray(&crate::i18n::get_lang(&app));
+          crate::notifications::show_error(&app, labels.recent, "recent_error_older");
+        }
+      } else if add && let Err(error) = slint::invoke_from_event_loop(refresh) {
+        tracing::warn!(%error, "Cannot list the older captures");
+      }
+    });
+  if let Err(error) = spawned {
+    tracing::error!(%error, "Cannot start adding older captures");
+  }
+}
+
+/// "1 capture" or "{n} captures".
+fn counted(one: &str, many: &str, count: usize) -> String {
+  if count == 1 {
+    one.to_owned()
+  } else {
+    many.replace("{n}", &count.to_string())
+  }
 }
 
 fn filter_label(labels: &crate::i18n::TrayLabels, filter: Option<CaptureKind>) -> &'static str {
@@ -488,7 +784,7 @@ fn search(query: SharedString) {
   VIEW.with(|view| {
     if let Some(view) = view.borrow_mut().as_mut() {
       view.query = query.trim().to_lowercase();
-      fill(view);
+      fill(view, true);
     }
   });
 }
@@ -500,13 +796,14 @@ fn choose_filter(index: i32) {
         .ok()
         .and_then(|index| FILTERS.get(index).copied())
         .flatten();
-      fill(view);
+      fill(view, true);
     }
   });
 }
 
-/// Rebuilds the tiles and headings for the current filter.
-fn fill(view: &mut View) {
+/// Places every capture the filter and search show, and makes the tiles in view; `entering` ones
+/// fade in.
+fn fill(view: &mut View, entering: bool) {
   let filter = view.filter;
   let query = view.query.as_str();
   view.shown = view
@@ -517,10 +814,10 @@ fn fill(view: &mut View) {
     .cloned()
     .collect();
   let today = chrono::Local::now().date_naive();
-  let days: Vec<Day> = view
+  view.groups = view
     .shown
     .iter()
-    .map(|capture| day(capture.saved_at, today))
+    .map(|capture| group(capture.saved_at, today))
     .collect();
   let window = &view.window;
   let grid = Grid {
@@ -529,67 +826,229 @@ fn fill(view: &mut View) {
     tile_width: window.get_tile_width(),
     tile_height: window.get_tile_height(),
   };
-  let placed = layout(&days, &grid);
-  let name_width = window.get_name_width();
-  let fit = |name: &str| {
-    recent_captures::fit_middle(name, name_width, |text| {
-      window.set_measure_text(text.into());
-      window.get_measured_width()
-    })
-  };
+  let placed = layout(&view.groups, &grid);
   let labels = crate::i18n::tray(&crate::i18n::get_lang(&view.app));
   let headings: Vec<RecentHeading> = placed
     .headings
     .iter()
-    .map(|(day, y)| RecentHeading {
-      label: labels.recent_days[*day as usize].into(),
+    .map(|(group, y)| RecentHeading {
+      label: group.label(labels).into(),
       y: *y,
     })
     .collect();
-  let tiles: Vec<RecentTile> = view
-    .shown
-    .iter()
-    .zip(&placed.tiles)
-    .zip(&days)
-    .map(|((capture, (x, y)), day)| {
-      let preview = view.previews.get(&key(capture)).cloned();
-      let meta = view.meta.get(&key(capture)).copied().unwrap_or_default();
-      RecentTile {
-        name: fit(&file_name(capture)).into(),
-        details: details(labels, capture, meta).into(),
-        // Today and Yesterday say the day in their heading; Earlier tiles need the date.
-        time: if *day == Day::Earlier {
-          recent_captures::saved_label(capture.saved_at)
-        } else {
-          recent_captures::clock_label(capture.saved_at)
-        }
-        .into(),
-        kind: kind_name(capture.kind).into(),
-        has_preview: preview.is_some(),
-        preview: preview.unwrap_or_default(),
-        x: *x,
-        y: *y,
-      }
-    })
-    .collect();
   view.positions = placed.tiles;
-  view.tiles.set_vec(tiles);
   window.set_headings(ModelRc::new(VecModel::from(headings)));
   window.set_rows_height(placed.height);
+  window.set_tile_count(view.shown.len() as i32);
   let last = view.shown.len() as i32 - 1;
   if window.get_selected() > last {
     window.set_selected(last);
   }
   window.set_count_label(
-    if view.shown.len() == 1 {
-      labels.recent_count_one.to_owned()
-    } else {
-      labels
-        .recent_count
-        .replace("{n}", &view.shown.len().to_string())
-    }
+    counted(
+      labels.recent_count_one,
+      labels.recent_count,
+      view.shown.len(),
+    )
     .into(),
   );
+  arrange(view, Some(entering));
+}
+
+/// Makes the tiles around the view; `fresh` makes them all anew, fading in if it says so.
+fn arrange(view: &mut View, fresh: Option<bool>) {
+  let window = view.window.clone_strong();
+  let around = reach(
+    &view.positions,
+    window.get_content_scroll_y(),
+    window.get_panel_height(),
+    window.get_tile_height(),
+  );
+  move_tiles(view, around, fresh);
+}
+
+/// Tiles that stay keep their place and state, those out of reach go, new ones join.
+fn move_tiles(view: &mut View, around: Range<usize>, fresh: Option<bool>) {
+  let window = view.window.clone_strong();
+  let before = view.realized.clone();
+  view.realized = around.clone();
+  let entering = fresh.unwrap_or(false);
+  if fresh.is_some() || around.start >= before.end || around.end <= before.start {
+    if fresh.is_some() || !(around.is_empty() && before.is_empty()) {
+      let tiles: Vec<_> = around
+        .clone()
+        .map(|index| tile(view, index, entering))
+        .collect();
+      view.tiles.set_vec(tiles);
+    }
+  } else if around != before {
+    for _ in around.end..before.end {
+      view.tiles.remove(view.tiles.row_count() - 1);
+    }
+    for _ in before.start..around.start {
+      view.tiles.remove(0);
+    }
+    for index in (around.start..before.start).rev() {
+      view.tiles.insert(0, tile(view, index, false));
+    }
+    for index in before.end..around.end {
+      view.tiles.push(tile(view, index, false));
+    }
+  }
+  let hovered = window.get_hovered();
+  if hovered >= 0 && !around.contains(&(hovered as usize)) {
+    window.set_hovered(-1);
+  }
+  if fresh.is_some() {
+    window.set_revision(window.get_revision().wrapping_add(1));
+  }
+  request(view);
+}
+
+/// The tiles within a screenful of the view; `positions` run from top to bottom.
+fn reach(positions: &[(f32, f32)], scroll: f32, view: f32, tile_height: f32) -> Range<usize> {
+  let start = positions.partition_point(|(_, y)| y + tile_height < scroll - view);
+  let end = positions.partition_point(|(_, y)| *y <= scroll + 2.0 * view);
+  start..end.max(start)
+}
+
+/// Asks the loader for what the tiles still miss, and lets go of pictures far out of view.
+fn request(view: &mut View) {
+  let window = &view.window;
+  let scale = window.window().scale_factor();
+  // Previews are cut to the picture's size in physical pixels: the window then draws each one
+  // without scaling it on every frame of a scroll.
+  let side = (
+    physical(window.get_picture_width(), scale),
+    physical(window.get_preview_height(), scale),
+  );
+  let around = view.realized.clone();
+  let middle = around.start + around.len() / 2;
+  let mut missing: Vec<usize> = around
+    .clone()
+    .filter(|index| view.read.get(&key(&view.shown[*index])) != Some(&side))
+    .collect();
+  if !missing.is_empty() {
+    missing.sort_by_key(|index| index.abs_diff(middle));
+    let items = missing
+      .into_iter()
+      .map(|index| {
+        let capture = view.shown[index].clone();
+        Item {
+          picture: view
+            .previews
+            .get(&key(&capture))
+            .is_none_or(|(_, cut)| *cut != side),
+          away: view.away.contains(&capture.path),
+          capture,
+        }
+      })
+      .collect();
+    let request = Request {
+      items,
+      folder: recent_captures::preview_folder(&view.app),
+      side,
+    };
+    send(view, request);
+  }
+  if view.read.len().max(view.previews.len()) > around.len() + 2 * SPARE {
+    let near = around.start.saturating_sub(SPARE)..(around.end + SPARE).min(view.shown.len());
+    let keep: HashSet<Key> = view.shown[near].iter().map(key).collect();
+    view.previews.retain(|key, _| keep.contains(key));
+    view.meta.retain(|key, _| keep.contains(key));
+    view.read.retain(|key, _| keep.contains(key));
+  }
+}
+
+fn send(view: &mut View, request: Request) {
+  let request = match &view.loader {
+    Some(loader) => match loader.send(request) {
+      Ok(()) => return,
+      Err(mpsc::SendError(request)) => request,
+    },
+    None => request,
+  };
+  let (sender, receiver) = mpsc::channel();
+  let spawned = std::thread::Builder::new()
+    .name("recent-previews".into())
+    .spawn(move || load(&receiver));
+  match spawned {
+    Ok(_) => {
+      if sender.send(request).is_err() {
+        tracing::error!("The preview worker ended at once");
+      }
+      view.loader = Some(sender);
+    },
+    Err(error) => tracing::error!(%error, "Cannot start the preview worker"),
+  }
+}
+
+fn tile(view: &View, index: usize, entering: bool) -> RecentTile {
+  let Some(mut tile) = describe(view, index) else {
+    return RecentTile::default();
+  };
+  let window = &view.window;
+  tile.entering = entering;
+  tile.name = recent_captures::fit_middle(&tile.name, window.get_name_width(), |text| {
+    window.set_measure_text(text.into());
+    window.get_measured_width()
+  })
+  .into();
+  tile
+}
+
+/// Everything about a shown capture, with its full name.
+fn describe(view: &View, index: usize) -> Option<RecentTile> {
+  let capture = view.shown.get(index)?;
+  let (x, y) = *view.positions.get(index)?;
+  let key = key(capture);
+  let labels = crate::i18n::tray(&crate::i18n::get_lang(&view.app));
+  let away = view.away.contains(&capture.path);
+  let preview = view.previews.get(&key).map(|(image, _)| image.clone());
+  let mut details = details(
+    labels,
+    capture,
+    view.meta.get(&key).copied().unwrap_or_default(),
+  );
+  if away {
+    details = format!("{details} · {}", labels.recent_away);
+  }
+  Some(RecentTile {
+    index: index as i32,
+    away,
+    entering: false,
+    name: file_name(capture).into(),
+    details: details.into(),
+    // Today and Yesterday say the day in their heading; the months' tiles need the date.
+    time: if away {
+      labels.recent_away.to_owned()
+    } else if matches!(view.groups.get(index), Some(Group::Month(..))) {
+      recent_captures::saved_label(capture.saved_at)
+    } else {
+      recent_captures::clock_label(capture.saved_at)
+    }
+    .into(),
+    kind: kind_name(capture.kind).into(),
+    has_preview: preview.is_some(),
+    preview: preview.unwrap_or_default(),
+    x,
+    y,
+  })
+}
+
+/// The window asks about a capture that may have no tile: the chosen one, scrolled away.
+fn tile_at(index: i32) -> RecentTile {
+  VIEW.with(|view| {
+    let Ok(view) = view.try_borrow() else {
+      tracing::error!("The window asked about a capture while its list was changing");
+      return RecentTile::default();
+    };
+    view
+      .as_ref()
+      .zip(usize::try_from(index).ok())
+      .and_then(|(view, index)| describe(view, index))
+      .unwrap_or_default()
+  })
 }
 
 fn file_name(capture: &RecentCapture) -> String {
@@ -638,43 +1097,60 @@ fn kind_name(kind: CaptureKind) -> &'static str {
   }
 }
 
-fn previewed(key: Key, pixels: SharedPixelBuffer<Rgba8Pixel>) {
+/// The loader read a capture's picture, or everything it could once `meta` comes.
+fn loaded(
+  key: Key,
+  picture: Option<SharedPixelBuffer<Rgba8Pixel>>,
+  side: Side,
+  meta: Option<Meta>,
+) {
   VIEW.with(|view| {
     let mut view = view.borrow_mut();
     let Some(view) = view.as_mut() else {
       return;
     };
-    if !view
-      .captures
-      .iter()
-      .any(|capture| self::key(capture) == key)
-    {
+    // The page moved on: the tile asks again when it comes back.
+    let Some(index) = view
+      .realized
+      .clone()
+      .find(|index| view.shown.get(*index).map(self::key).as_ref() == Some(&key))
+    else {
       return;
+    };
+    if let Some(picture) = picture {
+      view
+        .previews
+        .insert(key.clone(), (Image::from_rgba8(picture), side));
     }
-    let image = Image::from_rgba8(pixels);
-    if let Some(row) = view
-      .shown
-      .iter()
-      .position(|capture| self::key(capture) == key)
-      && let Some(mut tile) = view.tiles.row_data(row)
-    {
-      tile.preview = image.clone();
-      tile.has_preview = true;
-      view.tiles.set_row_data(row, tile);
+    if let Some(meta) = meta {
+      view.meta.insert(key.clone(), meta);
+      view.read.insert(key, side);
     }
-    view.previews.insert(key, image);
+    let row = index - view.realized.start;
+    if let (Some(old), Some(new)) = (view.tiles.row_data(row), describe(view, index)) {
+      view.tiles.set_row_data(
+        row,
+        RecentTile {
+          name: old.name,
+          entering: old.entering,
+          ..new
+        },
+      );
+    }
+    view
+      .window
+      .set_revision(view.window.get_revision().wrapping_add(1));
   });
 }
 
 fn act(app: &AppHandle, index: i32, action: &str) {
   let capture = VIEW.with(|view| {
     view.borrow().as_ref().and_then(|view| {
-      usize::try_from(index)
-        .ok()
-        .and_then(|index| view.shown.get(index).cloned())
+      let capture = view.shown.get(usize::try_from(index).ok()?)?;
+      Some((capture.clone(), view.away.contains(&capture.path)))
     })
   });
-  let Some(capture) = capture else {
+  let Some((capture, away)) = capture else {
     return;
   };
   let action = match action {
@@ -682,6 +1158,8 @@ fn act(app: &AppHandle, index: i32, action: &str) {
     "copy" => Action::Copy,
     "show" => Action::Show,
     "pin" if capture.kind == CaptureKind::Screenshot => Action::Pin,
+    // Its button said Remove from History: never delete the file, even if the drive just came back.
+    "delete" if away => Action::Forget,
     "delete" => Action::Delete,
     _ => return,
   };
@@ -697,15 +1175,25 @@ fn drag(app: &AppHandle, index: i32) {
     let picture = view
       .previews
       .get(&key(capture))
-      .and_then(|preview| drag_out::Picture::of(preview, view.window.window().scale_factor()));
-    Some((view.window.clone_strong(), capture.path.clone(), picture))
+      .and_then(|(preview, _)| drag_out::Picture::of(preview, view.window.window().scale_factor()));
+    Some((
+      view.window.clone_strong(),
+      capture.path.clone(),
+      picture,
+      view.away.contains(&capture.path),
+    ))
   });
-  let Some((window, path, picture)) = dragged else {
+  let Some((window, path, picture, away)) = dragged else {
     drag_ended(Ok(()));
     return;
   };
-  if !path.is_file() {
-    recent_captures::report_missing(app, &path);
+  let presence = if away {
+    Presence::Away
+  } else {
+    recent_captures::presence(&path)
+  };
+  if presence != Presence::Here {
+    recent_captures::report_missing(app, &path, presence);
     drag_ended(Ok(()));
     return;
   }
@@ -745,7 +1233,12 @@ fn peek(index: i32) {
     let view = view.as_ref()?;
     view.window.set_peek_has_image(false);
     let index = usize::try_from(index).ok()?;
-    view.shown.get(index).cloned()
+    // The tile's own preview stands in for one that cannot be read.
+    view
+      .shown
+      .get(index)
+      .filter(|capture| !view.away.contains(&capture.path))
+      .cloned()
   });
   let Some(capture) = capture else {
     return;
@@ -831,26 +1324,45 @@ fn deliver_peek(generation: u64, pixels: SharedPixelBuffer<Rgba8Pixel>) {
   }
 }
 
-/// Which day heading a capture goes under.
+/// Which heading a capture goes under.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Day {
-  Today = 0,
-  Yesterday = 1,
-  Earlier = 2,
+enum Group {
+  Today,
+  Yesterday,
+  /// A year and its month, from 1.
+  Month(i32, u32),
 }
 
-fn day(saved_at: i64, today: chrono::NaiveDate) -> Day {
-  use chrono::TimeZone;
+impl Group {
+  fn label(self, labels: &crate::i18n::TrayLabels) -> String {
+    match self {
+      Self::Today => labels.recent_days[0].to_owned(),
+      Self::Yesterday => labels.recent_days[1].to_owned(),
+      Self::Month(year, month) => {
+        let name = labels
+          .recent_months
+          .get(month.saturating_sub(1) as usize)
+          .copied()
+          .unwrap_or_default();
+        format!("{name} {year}")
+      },
+    }
+  }
+}
+
+fn group(saved_at: i64, today: chrono::NaiveDate) -> Group {
+  use chrono::{Datelike, TimeZone};
+  // A time no calendar holds can only come from a damaged entry; it sorts with the oldest.
   let Some(saved) = chrono::Local.timestamp_opt(saved_at, 0).single() else {
-    return Day::Earlier;
+    return Group::Month(1970, 1);
   };
   let date = saved.date_naive();
   if date >= today {
-    Day::Today
+    Group::Today
   } else if today.pred_opt() == Some(date) {
-    Day::Yesterday
+    Group::Yesterday
   } else {
-    Day::Earlier
+    Group::Month(date.year(), date.month())
   }
 }
 
@@ -866,8 +1378,8 @@ const HEADING_HEIGHT: f32 = 28.0;
 const ROW_GAP: f32 = 12.0;
 
 struct Placed {
-  /// Each day's heading and its top.
-  headings: Vec<(Day, f32)>,
+  /// Each heading and its top.
+  headings: Vec<(Group, f32)>,
   /// Each tile's left and top, in order.
   tiles: Vec<(f32, f32)>,
   height: f32,
@@ -895,8 +1407,8 @@ fn vertical_neighbor(positions: &[(f32, f32)], from: usize, down: bool) -> usize
     .map_or(from, |(index, _)| index)
 }
 
-/// Tiles fill rows left to right under their day's heading; a new day starts a new row.
-fn layout(days: &[Day], grid: &Grid) -> Placed {
+/// Tiles fill rows left to right under their heading; a new heading starts a new row.
+fn layout(groups: &[Group], grid: &Grid) -> Placed {
   let columns = grid.columns.max(1);
   let gap = if columns > 1 {
     ((grid.width - columns as f32 * grid.tile_width) / (columns - 1) as f32).max(0.0)
@@ -905,21 +1417,21 @@ fn layout(days: &[Day], grid: &Grid) -> Placed {
   };
   let mut placed = Placed {
     headings: Vec::new(),
-    tiles: Vec::with_capacity(days.len()),
+    tiles: Vec::with_capacity(groups.len()),
     height: 0.0,
   };
   let mut y = 0.0;
   let mut column = 0;
-  let mut current: Option<Day> = None;
-  for day in days {
-    if current != Some(*day) {
+  let mut current: Option<Group> = None;
+  for group in groups {
+    if current != Some(*group) {
       if column > 0 {
         y += grid.tile_height + ROW_GAP;
       }
       column = 0;
-      placed.headings.push((*day, y));
+      placed.headings.push((*group, y));
       y += HEADING_HEIGHT;
-      current = Some(*day);
+      current = Some(*group);
     } else if column == columns {
       column = 0;
       y += grid.tile_height + ROW_GAP;
@@ -991,22 +1503,22 @@ mod tests {
   #[test]
   fn days_start_their_own_rows_under_a_heading() {
     let days = [
-      Day::Today,
-      Day::Today,
-      Day::Today,
-      Day::Today,
-      Day::Today,
-      Day::Yesterday,
-      Day::Earlier,
+      Group::Today,
+      Group::Today,
+      Group::Today,
+      Group::Today,
+      Group::Today,
+      Group::Yesterday,
+      Group::Month(2026, 11),
     ];
     let placed = layout(&days, &grid());
     let row = 132.0 + ROW_GAP;
     assert_eq!(
       placed.headings,
       [
-        (Day::Today, 0.0),
-        (Day::Yesterday, HEADING_HEIGHT + 2.0 * row),
-        (Day::Earlier, 2.0 * HEADING_HEIGHT + 3.0 * row),
+        (Group::Today, 0.0),
+        (Group::Yesterday, HEADING_HEIGHT + 2.0 * row),
+        (Group::Month(2026, 11), 2.0 * HEADING_HEIGHT + 3.0 * row),
       ]
     );
     // Four across with 12 px between them, filling the grid's width exactly.
@@ -1021,13 +1533,13 @@ mod tests {
   fn up_and_down_go_to_the_nearest_tile_of_the_next_row_even_across_days() {
     // Two today, then five yesterday (four and one).
     let days = [
-      Day::Today,
-      Day::Today,
-      Day::Yesterday,
-      Day::Yesterday,
-      Day::Yesterday,
-      Day::Yesterday,
-      Day::Yesterday,
+      Group::Today,
+      Group::Today,
+      Group::Yesterday,
+      Group::Yesterday,
+      Group::Yesterday,
+      Group::Yesterday,
+      Group::Yesterday,
     ];
     let tiles = layout(&days, &grid()).tiles;
     assert_eq!(vertical_neighbor(&tiles, 0, true), 2);
@@ -1085,6 +1597,245 @@ mod tests {
     assert!(!bare.contains("×") && !bare.contains("KB"), "{bare}");
   }
 
+  /// Runs what the workers deliver until `done`, for at most ten seconds.
+  fn until(what: &str, done: impl Fn(&View) -> bool) {
+    let started = std::time::Instant::now();
+    loop {
+      crate::app::headless::drain();
+      if with(&done) {
+        return;
+      }
+      assert!(started.elapsed() < Duration::from_secs(10), "{what}");
+      std::thread::sleep(Duration::from_millis(5));
+    }
+  }
+
+  fn with<T>(work: impl FnOnce(&View) -> T) -> T {
+    VIEW.with(|view| work(view.borrow().as_ref().expect("the window")))
+  }
+
+  /// The tiles that exist are those the view needs, each in its own place.
+  fn assert_tiles_match() {
+    with(|view| {
+      assert_eq!(view.tiles.row_count(), view.realized.len());
+      for (row, index) in view.realized.clone().enumerate() {
+        let tile = view.tiles.row_data(row).expect("a tile");
+        assert_eq!(tile.index, index as i32);
+        assert_eq!((tile.x, tile.y), view.positions[index]);
+        assert_eq!(
+          tile.has_preview,
+          view.previews.contains_key(&key(&view.shown[index]))
+        );
+      }
+    });
+  }
+
+  /// Thousands of captures: only a screenful or so of tiles and pictures exists wherever the page
+  /// is, the chosen capture stays chosen when another arrives, and closing keeps nothing.
+  #[test]
+  fn a_long_history_only_ever_makes_the_tiles_in_view() {
+    crate::app::headless::run(|| {
+      let folder = tempfile::tempdir().unwrap();
+      let app = AppHandle::isolated(
+        crate::config::Config {
+          language: "en".into(),
+          custom_single_folder: Some(folder.path().join("none").to_string_lossy().into_owned()),
+          custom_screenshots_folder: Some(
+            folder.path().join("none").to_string_lossy().into_owned(),
+          ),
+          custom_videos_folder: Some(folder.path().join("none").to_string_lossy().into_owned()),
+          ..Default::default()
+        },
+        PathBuf::new(),
+      );
+      app.isolate_config_path(folder.path().join("config.json"));
+      let shots = folder.path().join("shots");
+      std::fs::create_dir(&shots).unwrap();
+      let picture = shots.join("0.png");
+      image::RgbaImage::from_pixel(64, 36, image::Rgba([47, 217, 47, 255]))
+        .save(&picture)
+        .unwrap();
+      let now = chrono::Utc::now().timestamp();
+      let count = 3000;
+      let mut lines = String::new();
+      for index in 0..count {
+        let path = shots.join(format!("{index}.png"));
+        if index > 0 {
+          std::fs::copy(&picture, &path).unwrap();
+        }
+        let capture = RecentCapture {
+          path,
+          kind: CaptureKind::Screenshot,
+          saved_at: now - i64::from(count - index) * 6 * 60 * 60,
+        };
+        lines.push_str(&serde_json::to_string(&capture).unwrap());
+        lines.push('\n');
+      }
+      std::fs::write(folder.path().join("history.jsonl"), lines).unwrap();
+      let window = create(&app).expect("headless window");
+      VIEW.with(|view| *view.borrow_mut() = Some(View::new(&app, window.clone_strong())));
+      list(&app);
+      until("every capture is listed", |view| view.shown.len() == 3000);
+      until("the pictures in view arrive", |view| {
+        view
+          .realized
+          .clone()
+          .all(|index| view.previews.contains_key(&key(&view.shown[index])))
+      });
+      assert_tiles_match();
+      let most = 60;
+      with(|view| {
+        assert!(
+          (8..=most).contains(&view.tiles.row_count()),
+          "{}",
+          view.tiles.row_count()
+        );
+        assert_eq!(view.groups.last(), view.groups.get(2999));
+        assert!(
+          window.get_headings().row_count() > 20,
+          "two years of months"
+        );
+      });
+      // Any capture can be asked about, with or without a tile.
+      assert!(window.invoke_tile_at(2999, 0).details.starts_with("0.png"));
+      assert_eq!(window.invoke_tile_at(-1, 0).details, "");
+      // Down the page in steps, back up, and to places far apart.
+      let height = with(|view| view.positions.last().map_or(0.0, |last| last.1));
+      let mut stops: Vec<f32> = (0..40).map(|step| step as f32 * 170.0).collect();
+      stops.extend([5000.0, 4000.0, height, 0.0, height / 2.0]);
+      for scroll in stops {
+        VIEW.with(|view| {
+          let mut view = view.borrow_mut();
+          let view = view.as_mut().expect("the window");
+          let around = reach(&view.positions, scroll, 600.0, 136.0);
+          move_tiles(view, around, None);
+        });
+        crate::app::headless::drain();
+        assert_tiles_match();
+        with(|view| {
+          assert!(view.tiles.row_count() <= most);
+          assert!(
+            view.previews.len() <= most + 2 * SPARE,
+            "{}",
+            view.previews.len()
+          );
+        });
+      }
+      // The chosen capture stays chosen when a new one takes the first place.
+      window.set_selected(5);
+      let chosen_before = with(chosen);
+      let fresh = shots.join("fresh.png");
+      std::fs::copy(&picture, &fresh).unwrap();
+      recent_captures::record(&app, &fresh, CaptureKind::Screenshot);
+      list(&app);
+      until("the new capture is listed", |view| view.shown.len() == 3001);
+      assert_eq!(window.get_selected(), 6);
+      assert_eq!(with(chosen), chosen_before);
+      assert_tiles_match();
+      // Searching leaves only what matches.
+      search("2999".into());
+      with(|view| assert_eq!(view.shown.len(), 1));
+      assert_eq!(window.get_tile_count(), 1);
+      assert_tiles_match();
+      search("".into());
+      close();
+      with(|view| {
+        assert!(view.shown.is_empty() && view.previews.is_empty() && view.loader.is_none());
+        assert_eq!(view.tiles.row_count(), 0);
+      });
+      crate::app::headless::drain();
+      VIEW.with(|view| *view.borrow_mut() = None);
+    });
+  }
+
+  /// Prints how long a history of 10,000 captures takes; run it alone.
+  #[test]
+  #[ignore = "explicit measurement of a long history"]
+  fn measure_ten_thousand_captures() {
+    crate::app::headless::run(|| {
+      let folder = tempfile::tempdir().unwrap();
+      let app = AppHandle::isolated(crate::config::Config::default(), PathBuf::new());
+      app.isolate_config_path(folder.path().join("config.json"));
+      let shots = folder.path().join("shots");
+      std::fs::create_dir(&shots).unwrap();
+      let now = chrono::Utc::now().timestamp();
+      let mut lines = String::new();
+      for index in 0..10_000i64 {
+        let path = shots.join(format!(
+          "2026-11-08_14-32-05-123_Discord_screenshot ({index}).png"
+        ));
+        std::fs::write(&path, b"x").unwrap();
+        let capture = RecentCapture {
+          path,
+          kind: CaptureKind::Screenshot,
+          saved_at: now - (10_000 - index) * 3600,
+        };
+        lines.push_str(&serde_json::to_string(&capture).unwrap());
+        lines.push('\n');
+      }
+      std::fs::write(folder.path().join("history.jsonl"), lines).unwrap();
+      let time = |what: &str, work: &mut dyn FnMut()| {
+        let started = std::time::Instant::now();
+        work();
+        println!("{what}: {:.2} ms", started.elapsed().as_secs_f64() * 1000.0);
+      };
+      let mut entries = Vec::new();
+      time("read the history", &mut || {
+        entries = recent_captures::entries(&app)
+      });
+      time("look every file up", &mut || {
+        recent_captures::look_up(entries.clone());
+      });
+      time("list the tray menu's five", &mut || {
+        recent_captures::menu_list(&app);
+      });
+      let fresh = shots.join("fresh.png");
+      std::fs::write(&fresh, b"x").unwrap();
+      time("save a capture", &mut || {
+        recent_captures::record(&app, &fresh, CaptureKind::Screenshot);
+      });
+      let window = create(&app).expect("headless window");
+      let mut view = View::new(&app, window);
+      view.captures = entries;
+      time("fill the window", &mut || fill(&mut view, true));
+      let mut scroll = 0.0;
+      time("scroll 100 notches", &mut || {
+        for _ in 0..100 {
+          scroll += 120.0;
+          let around = reach(&view.positions, scroll, 600.0, 136.0);
+          move_tiles(&mut view, around, None);
+        }
+      });
+      view.query = "(99".into();
+      time("search", &mut || fill(&mut view, true));
+      assert!(view.shown.len() > 100);
+      crate::app::headless::drain();
+    });
+  }
+
+  #[test]
+  fn the_newest_request_takes_over_and_an_away_capture_is_not_touched() {
+    let (sender, receiver) = mpsc::channel();
+    let request = |name: &str| Request {
+      items: vec![Item {
+        capture: RecentCapture {
+          path: PathBuf::from(name),
+          kind: CaptureKind::Screenshot,
+          saved_at: 0,
+        },
+        picture: false,
+        away: true,
+      }],
+      folder: None,
+      side: (1, 1),
+    };
+    for name in ["b", "c"] {
+      sender.send(request(name)).unwrap();
+    }
+    let next = read_request(request("a"), &receiver).expect("the newest");
+    assert_eq!(next.items[0].capture.path, Path::new("c"));
+  }
+
   #[test]
   fn an_empty_list_has_no_height() {
     let placed = layout(&[], &grid());
@@ -1093,7 +1844,7 @@ mod tests {
   }
 
   #[test]
-  fn captures_fall_under_today_yesterday_or_earlier() {
+  fn captures_fall_under_today_yesterday_or_their_month() {
     use chrono::TimeZone;
     let now = chrono::Local
       .with_ymd_and_hms(2026, 12, 4, 15, 0, 0)
@@ -1110,11 +1861,16 @@ mod tests {
         .unwrap()
         .timestamp()
     };
-    assert_eq!(day(at(0, 0), today), Day::Today);
-    assert_eq!(day(at(1, 23), today), Day::Yesterday);
-    assert_eq!(day(at(1, 0), today), Day::Yesterday);
-    assert_eq!(day(at(2, 23), today), Day::Earlier);
+    assert_eq!(group(at(0, 0), today), Group::Today);
+    assert_eq!(group(at(1, 23), today), Group::Yesterday);
+    assert_eq!(group(at(1, 0), today), Group::Yesterday);
+    assert_eq!(group(at(2, 23), today), Group::Month(2026, 12));
+    assert_eq!(group(at(4, 9), today), Group::Month(2026, 11));
+    assert_eq!(group(i64::MAX, today), Group::Month(1970, 1));
+    let label = |lang| Group::Month(2026, 12).label(crate::i18n::tray(lang));
+    assert_eq!(label("en"), "December 2026");
+    assert_eq!(label("es"), "Diciembre de 2026");
     // A clock set back leaves a capture "in the future": it stays under Today.
-    assert_eq!(day(at(-1, 9), today), Day::Today);
+    assert_eq!(group(at(-1, 9), today), Group::Today);
   }
 }

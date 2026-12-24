@@ -74,6 +74,8 @@
   "annotation_tool_redo_macos": "Rétablir (⇧⌘Z)",
   "annotation_tool_redact_text_macos": "Masquer tout le texte (⇧B)\nMaj-clic : texte sensible uniquement (⇧⌘B)",
   "recent_error_missing": "Cette capture a été déplacée ou supprimée.",
+  "recent_error_away": "Le disque de cette capture n’est pas connecté.",
+  "recent_error_older": "Impossible d’ajouter vos anciennes captures.",
   "recent_error_open": "Impossible d’ouvrir cette capture.",
   "recent_error_copy": "Impossible de copier cette capture.",
   "recent_error_drag": "Impossible de faire glisser cette capture.",

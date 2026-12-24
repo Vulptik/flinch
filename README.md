@@ -65,7 +65,7 @@ MATE. From [GitHub Releases](https://github.com/Vulptik/flinch/releases):
 - **Scan Text** reads the text in a selected area, offline
 - **Color Picker** copies a pixel's color as HEX
 - **Magnifier** for pixel-accurate selections
-- **History** of your last 100 captures to search, preview, copy, pin, delete or drag into another
+- **History** of all your captures to search, preview, copy, pin, delete or drag into another
   app, with the latest five in the tray menu
 - **Capture Delay** of 3, 5 or 10 seconds before every capture
 - Global shortcuts, filename and subfolder templates, launch at startup

@@ -74,6 +74,8 @@
   "annotation_tool_redo_macos": "Ripeti (⇧⌘Z)",
   "annotation_tool_redact_text_macos": "Oscura tutto il testo (⇧B)\nMaiusc-clic: solo testo sensibile (⇧⌘B)",
   "recent_error_missing": "Questa cattura è stata spostata o eliminata.",
+  "recent_error_away": "L’unità di questa cattura non è collegata.",
+  "recent_error_older": "Impossibile aggiungere le tue catture precedenti.",
   "recent_error_open": "Impossibile aprire questa cattura.",
   "recent_error_copy": "Impossibile copiare questa cattura.",
   "recent_error_drag": "Impossibile trascinare questa cattura.",

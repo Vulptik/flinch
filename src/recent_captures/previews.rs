@@ -2,7 +2,7 @@
 //! its capture is saved, from the pixels Flinch already has, so the window never decodes a full
 //! image or a video to draw a tile. A capture saved without pixels (or listed before previews
 //! existed) gets one the first time the window shows it. Previews live in `recent-previews`
-//! beside the list and leave with their entry.
+//! beside the list and leave with their entry; only the newest captures keep theirs.
 
 use super::RecentCapture;
 use anyhow::{Context, Result};
@@ -103,7 +103,22 @@ pub(crate) fn write(target: &Path, source: &Source) -> Result<()> {
   Ok(())
 }
 
-/// Removes previews of captures no longer listed.
+/// Removes the previews of captures that left the list.
+pub(super) fn remove(store: &Path, removed: &[RecentCapture]) {
+  let Some(folder) = folder(store) else {
+    return;
+  };
+  for capture in removed {
+    let path = file(&folder, capture);
+    if let Err(error) = std::fs::remove_file(&path)
+      && error.kind() != std::io::ErrorKind::NotFound
+    {
+      tracing::debug!(%error, path = %path.display(), "Cannot remove an old preview");
+    }
+  }
+}
+
+/// Removes every preview but those of `kept`.
 pub(super) fn prune(store: &Path, kept: &[RecentCapture]) {
   let Some(folder) = folder(store) else {
     return;

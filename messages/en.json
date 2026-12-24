@@ -74,6 +74,8 @@
   "annotation_tool_redo_macos": "Redo (⇧⌘Z)",
   "annotation_tool_redact_text_macos": "Redact All Text (⇧B)\nShift-Click: Sensitive Text Only (⇧⌘B)",
   "recent_error_missing": "This capture was moved or deleted.",
+  "recent_error_away": "This capture’s drive isn’t connected.",
+  "recent_error_older": "Couldn’t add your older captures.",
   "recent_error_open": "Couldn’t open this capture.",
   "recent_error_copy": "Couldn’t copy this capture.",
   "recent_error_drag": "Couldn’t drag this capture.",

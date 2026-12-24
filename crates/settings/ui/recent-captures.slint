@@ -2,9 +2,10 @@ import { Typography, Interaction, Icon, ClickSurface, KeyHint, SmallButton, NavI
 import { Palette } from "std-widgets.slint";
 
 // One capture in the grid, placed by the host (`recent_window::layout`). `details` is the footer's
-// line for it: the full name, size, dimensions and time.
-export struct RecentTile { name: string, time: string, kind: string, details: string, preview: image, has-preview: bool, x: length, y: length }
-// A day heading above its captures: Today, Yesterday, Earlier.
+// line for it: the full name, size, dimensions and time. `index` counts every capture shown, not only
+// the tiles that exist; `away` means its drive is not connected; `entering` ones fade in.
+export struct RecentTile { index: int, away: bool, entering: bool, name: string, time: string, kind: string, details: string, preview: image, has-preview: bool, x: length, y: length }
+// A heading above its captures: Today, Yesterday, then each month.
 export struct RecentHeading { label: string, y: length }
 // A type in the sidebar and how many captures it holds.
 export struct RecentFilter { label: string, count: string }
@@ -73,13 +74,32 @@ export component RecentCapturesWindow inherits Window {
     in property <string> count-label;
     in property <[RecentFilter]> filters;
     in-out property <int> filter: 0;
+    // The tiles in and around the view; the host moves them along as the page scrolls, so thousands
+    // of captures cost no more than a screenful. `tile-count` is how many there are in all.
     in property <[RecentTile]> tiles;
+    in property <int> tile-count;
+    // Any capture shown, by index. The host raises `revision` when an answer may have changed.
+    in property <int> revision;
+    pure callback tile-at(int, int) -> RecentTile;
+    private property <RecentTile> chosen-tile: root.tile-at(root.selected, root.revision);
+    // The page moved, or the display's scale changed.
+    callback view-moved();
+    private property <int> first-index: root.tiles.length > 0 ? root.tiles[0].index : 0;
+    private property <length> device-pixel: 1phx;
+    changed device-pixel => { root.view-moved(); }
+    // The offer to add captures saved before History kept everything; no text, no offer.
+    in property <string> offer-label;
+    in property <string> offer-add-label;
+    in property <string> offer-no-label;
+    callback offer-answered(bool);
+    // An away capture's only action.
+    in property <string> forget-label;
     in property <[RecentHeading]> headings;
     in property <length> rows-height;
     // The chosen tile, or -1.
     in-out property <int> selected: -1;
     // The tile under the pointer, or -1.
-    private property <int> hovered: -1;
+    in-out property <int> hovered: -1;
     // The header search field's text; the host lists only names that contain it.
     in-out property <string> query;
     // Quick look: the chosen capture large, over the grid. The host delivers the picture.
@@ -117,21 +137,23 @@ export component RecentCapturesWindow inherits Window {
     out property <length> content-scroll-y: root.scroll-y;
     function scroll-to(y: length) {
         root.scroll-target = Math.max(0px, Math.min(root.max-scroll, y));
+        // Easing across years of captures would only flash them past.
+        if Math.abs((root.scroll-target - root.scroll-y) / 1px) > 3 * viewport.height / 1px { root.smooth = false; }
         root.scroll-y = root.scroll-target;
     }
     function jump-to-top() { root.smooth = false; root.scroll-to(0px); }
     changed max-scroll => { if root.scroll-target > root.max-scroll { root.smooth = false; root.scroll-to(root.max-scroll); } }
 
-    changed scroll-y => { Tips.dismiss(); }
+    changed scroll-y => { Tips.dismiss(); root.view-moved(); }
     changed peeking => { Tips.dismiss(); if !root.peeking { root.peek-requested(-1); } }
     changed query => { root.peeking = false; root.selected = -1; root.jump-to-top(); root.search-changed(root.query); }
 
     function select(index: int) {
-        if root.tiles.length == 0 { return; }
-        root.selected = Math.max(0, Math.min(root.tiles.length - 1, index));
+        if root.tile-count == 0 { return; }
+        root.selected = Math.max(0, Math.min(root.tile-count - 1, index));
         Interaction.keyboard-mode = true;
         // Keep the tile in view, with its day heading when it is the first row.
-        let top = 8px + root.tiles[root.selected].y;
+        let top = 8px + root.chosen-tile.y;
         root.smooth = true;
         if top + root.tile-height + 8px > root.scroll-target + viewport.height {
             root.scroll-to(top + root.tile-height + 8px - viewport.height);
@@ -143,8 +165,8 @@ export component RecentCapturesWindow inherits Window {
     }
 
     function act-selected(action: string) {
-        if root.selected >= 0 && root.selected < root.tiles.length {
-            if action == "pin" && root.tiles[root.selected].kind != "image" { return; }
+        if root.selected >= 0 && root.selected < root.tile-count {
+            if action == "pin" && root.chosen-tile.kind != "image" { return; }
             root.act(root.selected, action);
         }
     }
@@ -152,8 +174,8 @@ export component RecentCapturesWindow inherits Window {
     // The tile under the pointer, until the keyboard takes over; then the chosen one.
     function peek() {
         if root.hovered >= 0 && !Interaction.keyboard-mode { root.selected = root.hovered; }
-        if root.selected < 0 && root.tiles.length > 0 { root.selected = 0; }
-        if root.selected >= 0 && root.selected < root.tiles.length {
+        if root.selected < 0 && root.tile-count > 0 { root.selected = 0; }
+        if root.selected >= 0 && root.selected < root.tile-count {
             root.peeking = true;
             root.peek-requested(root.selected);
         }
@@ -179,7 +201,7 @@ export component RecentCapturesWindow inherits Window {
 
     // The footer describes the tile under the pointer, else the chosen one, else the whole list.
     private property <int> described: root.hovered >= 0 ? root.hovered : root.selected;
-    private property <string> footer-text: root.described >= 0 && root.described < root.tiles.length ? root.tiles[root.described].details : root.count-label;
+    private property <string> footer-text: root.described >= 0 && root.described < root.tile-count ? root.tile-at(root.described, root.revision).details : root.count-label;
 
     frame := Rectangle {
         x: root.chrome-inset; y: root.chrome-inset;
@@ -213,7 +235,7 @@ export component RecentCapturesWindow inherits Window {
                 if event.text == Key.DownArrow { root.select(root.selected < 0 ? 0 : root.neighbor(root.selected, true)); return accept; }
                 if event.text == Key.UpArrow { root.select(root.selected < 0 ? 0 : root.neighbor(root.selected, false)); return accept; }
                 if event.text == Key.Home { root.select(0); return accept; }
-                if event.text == Key.End { root.select(root.tiles.length - 1); return accept; }
+                if event.text == Key.End { root.select(root.tile-count - 1); return accept; }
                 if event.text == Key.Return { root.act-selected("open"); return accept; }
                 if event.text == Key.Delete { root.act-selected("delete"); return accept; }
                 if event.modifiers.control && (event.text == "c" || event.text == "C") { root.act-selected("copy"); return accept; }
@@ -261,6 +283,12 @@ export component RecentCapturesWindow inherits Window {
                         background: #222225; border-radius: 12px; clip: true;
                         VerticalLayout {
                             spacing: 0px;
+                            if root.offer-label != "": HorizontalLayout {
+                                height: 50px; padding-left: 18px; padding-right: 12px; spacing: 8px;
+                                Text { text: root.offer-label; color: #c4c4ca; font-size: 13px; vertical-alignment: center; wrap: word-wrap; min-width: 0px; horizontal-stretch: 1; }
+                                VerticalLayout { alignment: center; SmallButton { label: root.offer-no-label; activated => { keys.focus(); root.offer-answered(false); } } }
+                                VerticalLayout { alignment: center; SmallButton { primary: true; label: root.offer-add-label; activated => { keys.focus(); root.offer-answered(true); } } }
+                            }
                             // The wheel moves a target and the page eases to it, so scrolling glides
                             // instead of jumping; a touchpad's small steps follow at once.
                             viewport := TouchArea {
@@ -271,7 +299,7 @@ export component RecentCapturesWindow inherits Window {
                                     root.scroll-to(root.scroll-target - event.delta-y);
                                     return accept;
                                 }
-                                if root.tiles.length == 0: Text {
+                                if root.tile-count == 0: Text {
                                     width: viewport.width; height: viewport.height;
                                     text: root.query != "" ? root.no-results-label : root.empty-label; color: #888892;
                                     horizontal-alignment: center; vertical-alignment: center;
@@ -285,18 +313,19 @@ export component RecentCapturesWindow inherits Window {
                                             text: heading.label; color: #92929c; font-size: 12px; font-weight: 600; letter-spacing: 1.2px;
                                             vertical-alignment: center;
                                         }
-                                        for tile[index] in root.tiles: item := Rectangle {
+                                        for tile in root.tiles: item := Rectangle {
+                                            private property <int> index: tile.index;
                                             x: 16px + tile.x; y: 8px + tile.y + (1 - self.entrance) * 8px; width: root.tile-width; height: root.tile-height;
                                             accessible-role: button;
                                             accessible-label: tile.name + ", " + tile.time;
-                                            accessible-action-default => { root.act(index, "open"); }
-                                            private property <bool> chosen: root.selected == index;
+                                            accessible-action-default => { root.act(item.index, "open"); }
+                                            private property <bool> chosen: root.selected == item.index;
                                     private property <float> entrance: 0;
                                     init => { self.entrance = 1; }
                                     opacity: self.entrance;
-                                    animate entrance { duration: Interaction.motion-enabled ? (root.query == "" ? 240ms : 120ms) : 0ms; delay: Interaction.motion-enabled && root.query == "" ? Math.min(index, 12) * 16ms : 0ms; easing: ease-out; }
-                                            private property <bool> lit: root.hovered == index || (Interaction.keyboard-mode && self.chosen);
-                                            private property <bool> pinnable: tile.kind == "image";
+                                    animate entrance { duration: Interaction.motion-enabled && tile.entering ? (root.query == "" ? 240ms : 120ms) : 0ms; delay: Interaction.motion-enabled && tile.entering && root.query == "" ? Math.min(item.index - root.first-index, 12) * 16ms : 0ms; easing: ease-out; }
+                                            private property <bool> lit: root.hovered == item.index || (Interaction.keyboard-mode && self.chosen);
+                                            private property <bool> pinnable: tile.kind == "image" && !tile.away;
                                             // Chosen: a red tint and a quiet red edge.
                                             border-radius: 10px;
                                             background: open-hit.pressed ? (self.chosen ? #d92f2f40 : #ffffff18) : self.chosen ? (self.lit ? #d92f2f30 : #d92f2f24) : self.lit ? #ffffff0c : transparent;
@@ -307,13 +336,13 @@ export component RecentCapturesWindow inherits Window {
                                             open-hit := TouchArea {
                                                 mouse-cursor: root.dragging ? grabbing : pointer;
                                                 changed has-hover => {
-                                                    if self.has-hover { Interaction.keyboard-mode = false; root.hovered = index; }
-                                                    else if root.hovered == index { root.hovered = -1; }
+                                                    if self.has-hover { Interaction.keyboard-mode = false; root.hovered = item.index; }
+                                                    else if root.hovered == item.index { root.hovered = -1; }
                                                 }
-                                                clicked => { root.selected = index; keys.focus(); }
-                                                double-clicked => { root.selected = index; keys.focus(); root.act(index, "open"); }
+                                                clicked => { root.selected = item.index; keys.focus(); }
+                                                double-clicked => { root.selected = item.index; keys.focus(); root.act(item.index, "open"); }
                                                 pointer-event(event) => { if event.kind == PointerEventKind.down { root.drag-spent = false; } }
-                                                moved => { if self.pressed && root.dragged-away(self.pressed-x, self.pressed-y, self.mouse-x, self.mouse-y) { keys.focus(); root.start-drag(index); } }
+                                                moved => { if self.pressed && root.dragged-away(self.pressed-x, self.pressed-y, self.mouse-x, self.mouse-y) { keys.focus(); root.start-drag(item.index); } }
                                                 picture := Rectangle {
                                                     x: 6px; y: 6px; width: parent.width - 12px; height: root.preview-height;
                                                     border-radius: 6px; background: #111113; clip: true;
@@ -321,7 +350,7 @@ export component RecentCapturesWindow inherits Window {
                                                     // Hidden things are not drawn at all: anything only transparent still
                                                     // costs a layer on every frame of a scroll.
                                                     KindIcon {
-                                                        visible: preview-image.opacity < 1;
+                                                        visible: !tile.has-preview || (!tile.away && preview-image.opacity < 1);
                                                         x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
                                                         width: 22px; height: 22px; kind: tile.kind; colorize: #666670;
                                                     }
@@ -329,7 +358,7 @@ export component RecentCapturesWindow inherits Window {
                                                         visible: tile.has-preview;
                                                         width: parent.width; height: parent.height;
                                                         source: tile.preview; image-fit: cover;
-                                                        opacity: tile.has-preview ? 1 : 0;
+                                                        opacity: tile.has-preview ? (tile.away ? 0.35 : 1) : 0;
                                                         animate opacity { duration: Interaction.motion-enabled ? 180ms : 0ms; easing: ease-out; }
                                                     }
                                                     // Recordings and GIFs carry their kind in the corner.
@@ -354,7 +383,7 @@ export component RecentCapturesWindow inherits Window {
                                                 }
                                                 // Pin (screenshots), Copy, Show in Folder and Delete, over the picture's corner.
                                                 actions := Rectangle {
-                                                    private property <int> count: item.pinnable ? 4 : 3;
+                                                    private property <int> count: tile.away ? 1 : item.pinnable ? 4 : 3;
                                                     x: picture.x + picture.width - self.width - 5px; y: picture.y + 5px;
                                                     width: self.count * 28px + 4px; height: 32px;
                                                     border-radius: 6px; background: #000000b0;
@@ -362,19 +391,19 @@ export component RecentCapturesWindow inherits Window {
                                                     opacity: item.lit ? 1 : 0;
                                                     animate opacity { duration: Interaction.motion-enabled ? 100ms : 0ms; easing: ease-out; }
                                                     for action[slot] in ["pin", "copy", "show", "delete"]: action-button := Rectangle {
-                                                        private property <int> place: item.pinnable ? slot : slot - 1;
-                                                        visible: slot != 0 || item.pinnable;
+                                                        private property <int> place: tile.away ? 0 : item.pinnable ? slot : slot - 1;
+                                                        visible: tile.away ? slot == 3 : slot != 0 || item.pinnable;
                                                         x: 2px + self.place * 28px; y: 2px; width: 28px; height: 28px; border-radius: 5px;
                                                         accessible-role: button;
-                                                        accessible-label: slot == 0 ? root.pin-label : slot == 1 ? root.copy-label : slot == 2 ? root.show-label : root.delete-label;
-                                                        accessible-action-default => { root.act(index, action); }
+                                                        accessible-label: slot == 0 ? root.pin-label : slot == 1 ? root.copy-label : slot == 2 ? root.show-label : tile.away ? root.forget-label : root.delete-label;
+                                                        accessible-action-default => { root.act(item.index, action); }
                                                         background: button-hit.pressed ? #ffffff30 : button-hit.has-hover ? #ffffff24 : transparent;
                                                         button-hit := TouchArea {
                                                             enabled: item.lit && action-button.visible;
                                                             mouse-cursor: pointer;
-                                                            clicked => { root.selected = index; keys.focus(); root.act(index, action); }
+                                                            clicked => { root.selected = item.index; keys.focus(); root.act(item.index, action); }
                                                         }
-                                                        TipSource { text: slot == 0 ? root.pin-tip : slot == 1 ? root.copy-tip : slot == 2 ? root.show-label : root.delete-tip; hovered: button-hit.has-hover; pressed: button-hit.pressed; }
+                                                        TipSource { text: slot == 0 ? root.pin-tip : slot == 1 ? root.copy-tip : slot == 2 ? root.show-label : tile.away ? root.forget-label : root.delete-tip; hovered: button-hit.has-hover; pressed: button-hit.pressed; }
                                                         Icon {
                                                             x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
                                                             width: 15px; height: 15px;
@@ -415,8 +444,8 @@ export component RecentCapturesWindow inherits Window {
                         // Quick look: the chosen capture large, as a page of its own in place of the grid.
                         // The title bar, the types and the footer stay. Space, Esc or the arrow at its top
                         // goes back; the arrow keys move through the list.
-                        if root.peeking && root.selected >= 0 && root.selected < root.tiles.length: peek-layer := Rectangle {
-                            private property <RecentTile> tile: root.tiles[root.selected];
+                        if root.peeking && root.selected >= 0 && root.selected < root.tile-count: peek-layer := Rectangle {
+                            private property <RecentTile> tile: root.chosen-tile;
                             private property <float> entrance: 0;
                             init => { self.entrance = 1; }
                             opacity: self.entrance;
@@ -442,8 +471,8 @@ export component RecentCapturesWindow inherits Window {
                                 SmallButton { label: root.open-label; activated => { keys.focus(); root.act(root.selected, "open"); } }
                                 SmallButton { show-icon: true; icon: @image-url("assets/copy.svg"); tip: root.copy-tip; accessible-label: root.copy-label; activated => { keys.focus(); root.act(root.selected, "copy"); } }
                                 SmallButton { show-icon: true; icon: @image-url("assets/folder-open.svg"); tip: root.show-label; activated => { keys.focus(); root.act(root.selected, "show"); } }
-                                if peek-layer.tile.kind == "image": SmallButton { show-icon: true; icon: @image-url("assets/pin.svg"); tip: root.pin-tip; accessible-label: root.pin-label; activated => { keys.focus(); root.act(root.selected, "pin"); } }
-                                SmallButton { show-icon: true; danger: true; icon: @image-url("assets/trash.svg"); tip: root.delete-tip; accessible-label: root.delete-label; activated => { keys.focus(); root.act(root.selected, "delete"); } }
+                                if peek-layer.tile.kind == "image" && !peek-layer.tile.away: SmallButton { show-icon: true; icon: @image-url("assets/pin.svg"); tip: root.pin-tip; accessible-label: root.pin-label; activated => { keys.focus(); root.act(root.selected, "pin"); } }
+                                SmallButton { show-icon: true; danger: true; icon: @image-url("assets/trash.svg"); tip: peek-layer.tile.away ? root.forget-label : root.delete-tip; accessible-label: peek-layer.tile.away ? root.forget-label : root.delete-label; activated => { keys.focus(); root.act(root.selected, "delete"); } }
                             }
                             // The large picture; until it arrives, the tile's own preview stands in.
                             large := Image {
@@ -477,7 +506,7 @@ export component RecentCapturesWindow inherits Window {
                     Text { text: root.footer-text; color: #92929c; font-size: 12px; vertical-alignment: center; overflow: elide; min-width: 0px; horizontal-stretch: 1; }
                     // In the search field Space types a space, so the hint steps aside.
                     if root.peeking && !header.search-focused: Text { text: root.peek-hint; color: #888892; font-size: 12px; vertical-alignment: center; }
-                    if root.tiles.length > 0 && !root.peeking && !header.search-focused: HorizontalLayout {
+                    if root.tile-count > 0 && !root.peeking && !header.search-focused: HorizontalLayout {
                         horizontal-stretch: 0; alignment: end; spacing: 6px; padding-right: 8px;
                         KeyHint { key: root.preview-key; }
                         Text { text: root.preview-label; color: #888892; font-size: 12px; vertical-alignment: center; }

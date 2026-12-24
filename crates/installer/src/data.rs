@@ -7,10 +7,11 @@
 use std::path::{Component, Path, PathBuf, Prefix};
 
 /// Files the app writes at the top of its settings folder.
-const FILES: [&str; 5] = [
+const FILES: [&str; 6] = [
   "config.json",
   "ui-state.json",
   "ui-state.json.tmp",
+  "history.jsonl",
   "recent-captures.json",
   "last-region.json",
 ];
@@ -417,6 +418,7 @@ mod tests {
       "flinch/config.json",
       "flinch/ui-state.json",
       "flinch/ui-state.json.tmp",
+      "flinch/history.jsonl",
       "flinch/recent-captures.json",
       "flinch/last-region.json",
       "flinch/config-recovery-a1B2c3.json",
