@@ -14,6 +14,7 @@
 use crate::app::context::AppHandle;
 use crate::commands::VideoRecorderState;
 use crate::recording_visibility::RecordingPresentationMode;
+use crate::video::controller::RecordingStatus;
 
 fn session_presentation_mode(app: &AppHandle) -> Option<RecordingPresentationMode> {
   crate::commands::current_recording_session(app).map(|session| session.presentation_mode)
@@ -45,9 +46,14 @@ pub async fn pause_video_recording(app: AppHandle) -> Result<(), String> {
       "Pause acquired recorder state"
     );
     let elapsed_ms = recorder.get_elapsed_time().as_millis() as u64;
-    let pause_result = recorder
-      .pause_recording()
-      .map_err(|e| crate::commands::ipc_context("Failed to pause recording", e));
+    // Two controls can ask for the same thing at once; the second has nothing left to do.
+    let pause_result = if recorder.status() == RecordingStatus::Paused {
+      Ok(())
+    } else {
+      recorder
+        .pause_recording()
+        .map_err(|e| crate::commands::ipc_context("Failed to pause recording", e))
+    };
     Ok::<_, String>((elapsed_ms, pause_result))
   })
   .await
@@ -94,9 +100,13 @@ pub async fn resume_video_recording(app: AppHandle) -> Result<(), String> {
     let mut recorder = crate::state::lock_recorder(&recorder_state.inner().0)
       .map_err(|e| crate::commands::ipc_display_context("Video recorder state poisoned", e))?;
     let elapsed_ms = recorder.get_elapsed_time().as_millis() as u64;
-    let resume_result = recorder
-      .resume_recording()
-      .map_err(|e| crate::commands::ipc_context("Failed to resume recording", e));
+    let resume_result = if recorder.status() == RecordingStatus::Recording {
+      Ok(())
+    } else {
+      recorder
+        .resume_recording()
+        .map_err(|e| crate::commands::ipc_context("Failed to resume recording", e))
+    };
     Ok::<_, String>((elapsed_ms, resume_result))
   })
   .await

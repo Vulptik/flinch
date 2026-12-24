@@ -4,7 +4,7 @@ use crate::app::context::AppHandle;
 use crate::commands::VideoRecorderState;
 use crate::commands::capture_finalize::finalize_saved_artifact_with_notifications;
 use crate::config::Config;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 fn can_stop_recording(status: crate::video::controller::RecordingStatus) -> bool {
@@ -65,7 +65,25 @@ pub(crate) async fn stop_video_recorder_raw(app: &AppHandle) -> Result<Option<Pa
     .map_err(|e| crate::commands::ipc_context("Stop task failed", e))?
 }
 
-/// Fatal control failures cancel the session; partial output is never reported as a saved capture.
+async fn finalize_saved_recording(app: &AppHandle, output_path: &Path, operation: &'static str) {
+  let config = Config::current(app);
+  let lang = crate::i18n::get_lang(app);
+  let t = crate::i18n::get(&lang);
+  let video_titles = crate::i18n::video_notif_titles(&lang);
+  finalize_saved_artifact_with_notifications(
+    app,
+    &config,
+    "video",
+    output_path,
+    operation,
+    video_titles.saved,
+    &format!("{}{}", t.body_saved_to_prefix, output_path.display()),
+  )
+  .await;
+}
+
+/// Fatal control failures end the session. A recording that still finishes passed the same output
+/// check as after Stop, so it is kept and reported as saved; partial output never is.
 pub(crate) async fn abort_failed_recording(app: &AppHandle) {
   if let Some(hud) = app.try_state::<crate::commands::RecordingHudState>() {
     hud.signal_stop();
@@ -82,11 +100,9 @@ pub(crate) async fn abort_failed_recording(app: &AppHandle) {
   .await
   {
     Ok(Ok(Some(path))) => {
-      crate::capture_artifact::remove_file_best_effort(
-        &path,
-        "abort_failed_recording",
-        "discard failed recording output",
-      );
+      tracing::warn!(path = %path.display(), "The recording ended early and was saved");
+      finalize_saved_recording(app, &path, "abort_failed_recording").await;
+      return;
     },
     Ok(Ok(None)) => {},
     Ok(Err(error)) => tracing::error!(%error, "Failed recording cleanup failed"),
@@ -196,20 +212,7 @@ pub async fn stop_video_recording(
     drop(processing_notice);
     match result {
       Ok(Some(output_path)) => {
-        let config = Config::current(&app_clone);
-        let lang = crate::i18n::get_lang(&app_clone);
-        let t = crate::i18n::get(&lang);
-        let video_titles = crate::i18n::video_notif_titles(&lang);
-        finalize_saved_artifact_with_notifications(
-          &app_clone,
-          &config,
-          "video",
-          &output_path,
-          "stop_video_recording",
-          video_titles.saved,
-          &format!("{}{}", t.body_saved_to_prefix, output_path.display()),
-        )
-        .await;
+        finalize_saved_recording(&app_clone, &output_path, "stop_video_recording").await;
         tracing::info!(
           operation = "stop_video_recording",
           path = %output_path.display(),

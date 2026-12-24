@@ -434,3 +434,74 @@ async fn stop_survives_a_transient_monitor_read_without_blocking_the_async_execu
   ));
   reader.join().unwrap();
 }
+
+/// A scripted recording running for `output`.
+async fn recording(app: &AppHandle, output: &std::path::Path) {
+  use crate::video::config::{AudioConfig, VideoConfig, VideoQuality};
+  let (recorder, _) = crate::video::controller::ScriptedSession::new();
+  *app.state::<VideoRecorderState>().inner().0.lock().unwrap() = recorder;
+  let prepared = startup::PreparedVideoStart {
+    output_path: output.to_path_buf(),
+    temp_output_path: start::recording_temp_path(output),
+    capture_config: crate::video::capture::CaptureConfig::area(0, 0, 64, 64, 30),
+    video_config: VideoConfig {
+      fps: 30,
+      hardware_encoding: false,
+      quality: VideoQuality::Low,
+      audio: AudioConfig { enabled: false },
+      ..Default::default()
+    },
+    gif_options: None,
+    active_kind: crate::state::ActiveRecordingKind::Video,
+  };
+  startup::launch_video_recorder(
+    app,
+    prepared,
+    crate::recording_visibility::RecordingPresentationMode::Silent,
+  )
+  .await
+  .unwrap();
+}
+
+#[tokio::test]
+async fn a_repeated_pause_or_resume_never_ends_the_recording() {
+  let app = app();
+  let folder = tempfile::tempdir().unwrap();
+  recording(&app, &folder.path().join("saved.mp4")).await;
+  let status = || {
+    let state = app.state::<VideoRecorderState>();
+    state.inner().0.lock().unwrap().status()
+  };
+  for _ in 0..2 {
+    control::pause_video_recording(app.clone()).await.unwrap();
+    assert_eq!(status(), crate::video::controller::RecordingStatus::Paused);
+  }
+  for _ in 0..2 {
+    control::resume_video_recording(app.clone()).await.unwrap();
+    assert_eq!(
+      status(),
+      crate::video::controller::RecordingStatus::Recording
+    );
+  }
+  assert!(crate::commands::current_recording_session(&app).is_some());
+}
+
+#[tokio::test]
+async fn a_control_failure_keeps_a_recording_that_still_finishes() {
+  let app = app();
+  let folder = tempfile::tempdir().unwrap();
+  let output = folder.path().join("saved.mp4");
+  recording(&app, &output).await;
+  tokio::time::sleep(Duration::from_millis(200)).await;
+  stop::abort_failed_recording(&app).await;
+  assert!(output.exists(), "a finished recording is never deleted");
+  assert!(crate::commands::current_recording_session(&app).is_none());
+  let notices = app
+    .try_state::<crate::overlay::notification::NotificationManager>()
+    .unwrap()
+    .take_test_requests();
+  assert!(
+    notices.iter().all(|notice| !notice.critical),
+    "a saved recording is not reported as failed"
+  );
+}

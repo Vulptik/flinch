@@ -16,7 +16,7 @@ const FILES: [&str; 5] = [
 ];
 
 /// Subfolders the app owns. Only their known files are deleted; the folder goes once empty.
-const FOLDERS: [&str; 2] = ["backups", "logs"];
+const FOLDERS: [&str; 3] = ["backups", "logs", "recent-previews"];
 
 /// Whether the app wrote `name` in `folder` ("" is the settings folder itself).
 fn owned(folder: &str, name: &str) -> bool {
@@ -30,6 +30,13 @@ fn owned(folder: &str, name: &str) -> bool {
     },
     "backups" => leftover || (name.starts_with("config-") && name.ends_with(".json")),
     "logs" => name.starts_with("flinch_") && name.ends_with(".log"),
+    // Small pictures of recent captures, named by a 16-digit hash.
+    "recent-previews" => {
+      leftover
+        || name
+          .strip_suffix(".png")
+          .is_some_and(|hash| hash.len() == 16 && hash.bytes().all(|b| b.is_ascii_hexdigit()))
+    },
     _ => false,
   }
 }
@@ -418,11 +425,14 @@ mod tests {
       "flinch/backups/.tmp0aZ9yX",
       "flinch/logs/flinch_2026-11-30.log",
       "flinch/logs/flinch_frontend_2026-11-30.log",
+      "flinch/recent-previews/a8c7f832281a39c5.png",
+      "flinch/recent-previews/.tmpK2m4Lp",
     ]
     .map(|path| scratch.file(path));
     let other = [
       "flinch/notes.txt",
       "flinch/logs/crash.dmp",
+      "flinch/recent-previews/holiday.png",
       "flinch/plugins/thing.json",
       "elsewhere/config.json",
     ]
