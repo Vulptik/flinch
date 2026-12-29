@@ -660,6 +660,20 @@ mod tests {
         .validate_recording(1, 60, 3 * crate::time::SECOND)
         .is_err()
     );
+    // Finished as the app saves it, every track and its settings are still there.
+    assert!(crate::progressive::finish(&path).expect("finish"));
+    let finished = super::super::verify::verify(&path, true).expect("finished decode");
+    assert_eq!(
+      (finished.video_frames, finished.audio_frames),
+      (report.video_frames, report.audio_frames)
+    );
+    let samples = |tracks: &[crate::recovery::TrackMedia]| -> Vec<u64> {
+      tracks.iter().map(|track| track.samples).collect()
+    };
+    assert_eq!(
+      samples(&finished.structure.track_media),
+      samples(&structure.track_media)
+    );
   }
   #[test]
   fn windows_compressed_sink_and_software_decoders_preserve_numbered_and_audio_markers() {

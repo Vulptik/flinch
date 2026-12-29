@@ -158,6 +158,10 @@ fn recover(
       );
       return Err(format!("Recover {}: {error}", source.display()));
     }
+    // As at Stop, a recording that cannot be completed is still saved in fragments.
+    if let Err(error) = flinch_video_engine::progressive::finish(&staged) {
+      tracing::warn!(%error, "Recovered recording kept in fragments; some players may refuse it");
+    }
     if let Err(error) = move_no_replace(&staged, &target, "recovered publish") {
       crate::capture_artifact::remove_file_best_effort(
         &staged,

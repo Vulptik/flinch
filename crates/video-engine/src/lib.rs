@@ -15,6 +15,7 @@ pub mod linux;
 #[cfg(target_os = "macos")]
 pub mod macos;
 pub mod metrics;
+pub mod progressive;
 pub mod protocol;
 mod recorder;
 pub mod recovery;

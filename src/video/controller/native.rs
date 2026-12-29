@@ -958,6 +958,10 @@ fn finish(recorder: &mut VideoRecorder) -> Result<PathBuf> {
   let saved = if recorder.config.recording_profile == RecordingProfile::GifIntermediate {
     finish_gif(recorder, &output, &final_output_path)?
   } else {
+    // The fragmented file is complete and plays in most apps, so it is saved either way.
+    if let Err(error) = flinch_video_engine::progressive::finish(&output) {
+      tracing::warn!(%error, "Recording kept in fragments; some players may refuse it");
+    }
     publish(&output, &final_output_path)?
   };
   // A GIF's last frame is its intermediate recording's, so the same picture serves it.

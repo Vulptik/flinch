@@ -12,7 +12,7 @@ const MAX_METADATA: u64 = 8 * 1024 * 1024;
 const MAX_FRAGMENT_SAMPLES: u32 = 1_000_000;
 /// Sample starts an [`inspect_timeline`] keeps across all tracks (8 bytes each, 32 MiB): six
 /// hours at 120 FPS plus its audio packets.
-const MAX_TIMELINE_SAMPLES: usize = 4_000_000;
+pub(crate) const MAX_TIMELINE_SAMPLES: usize = 4_000_000;
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
 pub struct RangeStatistics {
   pub count: u64,
@@ -172,11 +172,25 @@ impl Inspection {
     Ok(())
   }
 }
-struct FragmentTimes {
+pub(crate) struct FragmentTimes {
   start: u64,
   end: u64,
-  /// (track, presentation start in track ticks) per sample, when the caller keeps a timeline.
-  samples: Vec<(u32, u64)>,
+  /// Every sample, when the caller keeps a timeline.
+  pub(crate) samples: Vec<Sample>,
+}
+/// One sample as its fragment describes it; times are in its track's ticks.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Sample {
+  pub(crate) track: u32,
+  /// Position in the file.
+  pub(crate) offset: u64,
+  pub(crate) size: u32,
+  /// Decode time.
+  pub(crate) time: u64,
+  pub(crate) duration: u32,
+  /// Presentation time less decode time.
+  pub(crate) composition: i64,
+  pub(crate) flags: u32,
 }
 #[derive(Clone, Copy)]
 pub(crate) struct Header {
@@ -194,7 +208,7 @@ pub(crate) fn u32_at(bytes: &[u8], at: usize) -> Result<u32> {
     .ok_or_else(|| malformed("Truncated box field"))?;
   Ok(u32::from_be_bytes([slice[0], slice[1], slice[2], slice[3]]))
 }
-fn u64_at(bytes: &[u8], at: usize) -> Result<u64> {
+pub(crate) fn u64_at(bytes: &[u8], at: usize) -> Result<u64> {
   Ok((u64::from(u32_at(bytes, at)?) << 32) | u64::from(u32_at(bytes, at + 4)?))
 }
 pub(crate) fn header(reader: &mut File, at: u64, length: u64) -> Result<Option<Header>> {
@@ -267,13 +281,14 @@ pub(crate) fn children(bytes: &[u8]) -> Result<Vec<([u8; 4], &[u8])>> {
   Ok(out)
 }
 #[derive(Clone, Default)]
-struct TrackInfo {
-  scale: u32,
+pub(crate) struct TrackInfo {
+  pub(crate) scale: u32,
   duration: u32,
   size: u32,
+  flags: u32,
   next: u64,
-  handler: Option<[u8; 4]>,
-  codec: Option<[u8; 4]>,
+  pub(crate) handler: Option<[u8; 4]>,
+  pub(crate) codec: Option<[u8; 4]>,
   samples: u64,
   first: Option<u64>,
 }
@@ -300,7 +315,7 @@ fn sample_codec(minf: &[u8]) -> Result<Option<[u8; 4]>> {
   }
   Ok(None)
 }
-fn movie(bytes: &[u8]) -> Result<BTreeMap<u32, TrackInfo>> {
+pub(crate) fn movie(bytes: &[u8]) -> Result<BTreeMap<u32, TrackInfo>> {
   let mut tracks = BTreeMap::new();
   let mut defaults = Vec::new();
   for (kind, data) in children(bytes)? {
@@ -355,15 +370,21 @@ fn movie(bytes: &[u8]) -> Result<BTreeMap<u32, TrackInfo>> {
     if &kind == b"mvex" {
       for (kind, data) in children(data)? {
         if &kind == b"trex" {
-          defaults.push((u32_at(data, 4)?, u32_at(data, 12)?, u32_at(data, 16)?));
+          defaults.push((
+            u32_at(data, 4)?,
+            u32_at(data, 12)?,
+            u32_at(data, 16)?,
+            u32_at(data, 20)?,
+          ));
         }
       }
     }
   }
-  for (id, duration, size) in defaults {
+  for (id, duration, size, flags) in defaults {
     if let Some(info) = tracks.get_mut(&id) {
       info.duration = duration;
       info.size = size;
+      info.flags = flags;
     }
   }
   if tracks.is_empty() || tracks.len() > crate::types::Track::COUNT {
@@ -373,7 +394,7 @@ fn movie(bytes: &[u8]) -> Result<BTreeMap<u32, TrackInfo>> {
   }
   Ok(tracks)
 }
-fn fragment(
+pub(crate) fn fragment(
   bytes: &[u8],
   tracks: &mut BTreeMap<u32, TrackInfo>,
   moof: u64,
@@ -384,7 +405,7 @@ fn fragment(
   let mut start = u64::MAX;
   let mut trafs = 0;
   let mut samples = 0;
-  let mut starts = Vec::new();
+  let mut kept = Vec::new();
   for (kind, data) in children(bytes)? {
     if &kind != b"traf" {
       continue;
@@ -420,9 +441,16 @@ fn fragment(
       info.duration
     };
     let size = if flags & 16 != 0 {
-      u32_at(tfhd, p)?
+      let n = u32_at(tfhd, p)?;
+      p += 4;
+      n
     } else {
       info.size
+    };
+    let sample_flags = if flags & 32 != 0 {
+      u32_at(tfhd, p)?
+    } else {
+      info.flags
     };
     let mut time = if let Some((_, tfdt)) = boxes.iter().find(|(k, _)| k == b"tfdt") {
       if tfdt.first() == Some(&1) {
@@ -457,9 +485,14 @@ fn fragment(
           .checked_add_signed(i64::from(delta))
           .ok_or_else(|| malformed("Sample offset overflow"))?;
       }
-      if flags & 4 != 0 {
+      // The first sample's own flags, usually a keyframe among samples that are not.
+      let mut first_flags = if flags & 4 != 0 {
+        let n = u32_at(data, p)?;
         p += 4;
-      }
+        Some(n)
+      } else {
+        None
+      };
       let fields = ((flags >> 8) & 0xf).count_ones() as usize;
       let required = (count as usize)
         .checked_mul(fields * 4)
@@ -483,10 +516,14 @@ fn fragment(
         } else {
           size
         };
-        if flags & 0x400 != 0 {
-          u32_at(data, p)?;
+        let own_flags = if flags & 0x400 != 0 {
+          let n = u32_at(data, p)?;
           p += 4;
-        }
+          n
+        } else {
+          sample_flags
+        };
+        let own_flags = first_flags.take().unwrap_or(own_flags);
         // Composition offset: unsigned in version 0, signed in version 1.
         let offset = if flags & 0x800 != 0 {
           let n = u32_at(data, p)?;
@@ -502,6 +539,7 @@ fn fragment(
         if d == 0 || s == 0 || position < mdat.start + mdat.header {
           return Err(malformed("Invalid sample duration, size or position"));
         }
+        let at = position;
         position = position
           .checked_add(u64::from(s))
           .ok_or_else(|| malformed("Sample size overflow"))?;
@@ -510,12 +548,15 @@ fn fragment(
         }
         info.first.get_or_insert(time);
         if timeline {
-          starts.push((
-            id,
-            time
-              .checked_add_signed(offset)
-              .ok_or_else(|| malformed("Sample presentation time overflow"))?,
-          ));
+          kept.push(Sample {
+            track: id,
+            offset: at,
+            size: s,
+            time,
+            duration: d,
+            composition: offset,
+            flags: own_flags,
+          });
         }
         info.samples = info
           .samples
@@ -542,13 +583,16 @@ fn fragment(
   Ok(FragmentTimes {
     start,
     end,
-    samples: starts,
+    samples: kept,
   })
 }
 pub(crate) fn metadata(file: &mut File, h: Header) -> Result<Vec<u8>> {
+  metadata_within(file, h, MAX_METADATA)
+}
+pub(crate) fn metadata_within(file: &mut File, h: Header, limit: u64) -> Result<Vec<u8>> {
   let n = h.size - h.header;
-  if n > MAX_METADATA {
-    return Err(malformed("Metadata exceeds 8 MiB"));
+  if n > limit {
+    return Err(malformed(&format!("Metadata exceeds {} MiB", limit >> 20)));
   }
   file
     .seek(SeekFrom::Start(h.start + h.header))
@@ -559,6 +603,8 @@ pub(crate) fn metadata(file: &mut File, h: Header) -> Result<Vec<u8>> {
     .map_err(|e| EngineError::io("metadata read", e))?;
   Ok(bytes)
 }
+/// Reads the structure of a recording, fragmented as the engine writes it or completed by
+/// [`crate::progressive`]; the latter has no fragments left to count.
 pub fn inspect(path: &Path) -> Result<Inspection> {
   inspect_with(path, false)
 }
@@ -591,6 +637,18 @@ fn inspect_with(path: &Path, timeline: bool) -> Result<Inspection> {
     match &h.kind {
       b"ftyp" if at == 0 => {
         ftyp = true;
+      },
+      b"mdat" if ftyp && tracks.is_none() => {
+        out.track_media = crate::progressive::inspect(&mut file, h, bytes, timeline)?;
+        out.tracks = out.track_media.len();
+        out.duration_100ns = out
+          .track_media
+          .iter()
+          .map(|track| track.end_100ns)
+          .max()
+          .unwrap_or_default();
+        out.valid_prefix = bytes;
+        return Ok(out);
       },
       b"moov" if ftyp && tracks.is_none() => {
         let parsed = movie(&metadata(&mut file, h)?)?;
@@ -633,8 +691,13 @@ fn inspect_with(path: &Path, timeline: bool) -> Result<Inspection> {
               .checked_add(times.samples.len())
               .filter(|kept| *kept <= MAX_TIMELINE_SAMPLES)
               .ok_or_else(|| malformed("Sample timeline exceeds its budget"))?;
-            for (id, start) in &times.samples {
-              starts.entry(*id).or_default().push(*start);
+            for sample in &times.samples {
+              starts.entry(sample.track).or_default().push(
+                sample
+                  .time
+                  .checked_add_signed(sample.composition)
+                  .ok_or_else(|| malformed("Sample presentation time overflow"))?,
+              );
             }
             *tracks = candidate;
             let frontier = out.duration_100ns.max(times.end);

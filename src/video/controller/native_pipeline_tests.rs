@@ -373,6 +373,8 @@ fn decoded(path: &Path, fps: u32, seconds: f64, audio: bool, size: (u32, u32)) -
   // Diagnostics only: markers are dated by container position; CI logs show each machine's drift.
   eprintln!("Decoder clock: {:?}", report.decoder_clock);
   assert_eq!((report.video_width, report.video_height), size);
+  // Saved as an ordinary MP4: phones refuse the fragments it was recorded in.
+  assert_eq!(report.structure.fragments, 0);
   // Every frame carries its synthetic number, in order and never repeated.
   assert_eq!(report.numbered_frames_checked, report.video_frames);
   assert_eq!(report.repeated_source_frames, 0, "{report:?}");
@@ -696,6 +698,7 @@ fn a_crashed_worker_fails_the_recording_keeps_a_recoverable_file_and_the_destina
   );
   assert!(!moved.exists());
   let report = verify(&recovered, true).expect("recovered decode");
+  assert_eq!(report.structure.fragments, 0, "saved as an ordinary MP4");
   assert!(report.video_frames >= u64::from(fps), "{report:?}");
   assert_eq!(report.numbered_frames_checked, report.video_frames);
 }
