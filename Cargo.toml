@@ -120,7 +120,7 @@ flinch-video-engine = { path = "crates/video-engine" } # Records every video and
 flinch-blur = { path = "crates/blur" }
 
 # mimalloc returns freed pages to the OS, unlike the default Windows heap.
-mimalloc = "0.1.50"
+mimalloc = "3.7.3"
 
 # Windows integration
 tray-icon = { version = "0.28.0", default-features = false }
