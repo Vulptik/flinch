@@ -7,6 +7,7 @@
 **Screenshots, recordings and GIFs for Windows, macOS and Linux.**
 
 [![Build](https://github.com/Vulptik/flinch/actions/workflows/build.yml/badge.svg)](https://github.com/Vulptik/flinch/actions/workflows/build.yml)
+[![Release](https://img.shields.io/github/v/release/Vulptik/flinch?include_prereleases)](https://github.com/Vulptik/flinch/releases)
 [![License: GPL-3.0](https://img.shields.io/github/license/Vulptik/flinch)](LICENSE)
 
 <a href="https://apps.microsoft.com/detail/9MVHXWLW9N69"><img src="https://get.microsoft.com/images/en-us%20dark.svg" height="48" alt="Get it from Microsoft"></a>&nbsp;
