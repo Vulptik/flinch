@@ -1,22 +1,31 @@
 //! The frame: block contexts, coefficient orders, and the sections of the
 //! codestream.
 
+use crate::error::Error;
+use crate::math::log2;
 use std::borrow::Cow;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use super::Meta;
 use super::bits::{Bits, ceil_log2, pack_signed};
-use super::entropy::{Tokens, hybrid, write_context_map, write_histograms};
+use super::entropy::{
+    FINE, FINE_TOKENS, PLAIN, Tokens, regroup, used_len, write_context_map, write_histograms,
+    write_histograms_of,
+};
 use super::icc::write_icc;
 use super::modular::{
-    Node, PRED_GRADIENT, PRED_WEIGHTED, PRED_ZERO, PROP_STREAM, Tree, dc_tree, hist_cost,
+    Node, PRED_GRADIENT, PRED_WEIGHTED, PRED_ZERO, PROP_STREAM, PROP_WP, Tree, dc_tree,
     modular_header, split, stream_tokens,
 };
 use crate::optimize::Parsed;
+use crate::parallel::workers;
 use crate::quant::ZIGZAG;
 
 const NON_ZERO_BUCKETS: u32 = 37;
 const ZERO_DENSITY_CONTEXTS: u32 = 458;
 const NUM_ORDERS: usize = 13;
+/// Contexts within a block context.
+const LOCAL: usize = (NON_ZERO_BUCKETS + ZERO_DENSITY_CONTEXTS) as usize;
 
 /// Block contexts: blocks split by their luma DC value into up to eight
 /// buckets, which each channel groups into as few contexts as pay off.
@@ -100,8 +109,8 @@ impl BlockCtx {
         self.map[ch * NUM_ORDERS * k + fb * k / (self.fine.len() + 1)] as u32
     }
 }
-/// An AC token before the block contexts are chosen, in four bytes (they
-/// are most of what a conversion holds in memory): its context within a
+
+/// An AC token before the block contexts are chosen: its context within a
 /// block context (nonzero counts first, then coefficients), its place
 /// (channel and fine bucket, as `channel * 8 + bucket`), and its value.
 #[derive(Clone, Copy)]
@@ -125,33 +134,111 @@ impl AcToken {
         self.0 >> 14
     }
 
-    /// As (context, value) under the block contexts `bctx`.
-    fn coded(self, bctx: &BlockCtx) -> (u32, u32) {
-        let bc = bctx.get(self.place() / 8, self.place() % 8);
+    /// As (context, value), with the block context of each place and how
+    /// many block contexts there are.
+    fn coded(self, block_ctx: &[u32; 24], num: u32) -> (u32, u32) {
+        let bc = block_ctx[self.place()];
         let local = self.local();
         let ctx = if local < NON_ZERO_BUCKETS {
-            local * bctx.num + bc
+            local * num + bc
         } else {
-            bctx.num * NON_ZERO_BUCKETS + ZERO_DENSITY_CONTEXTS * bc + (local - NON_ZERO_BUCKETS)
+            num * NON_ZERO_BUCKETS + ZERO_DENSITY_CONTEXTS * bc + (local - NON_ZERO_BUCKETS)
         };
         (ctx, self.value())
     }
 }
 
+/// `FINE` tokens that every context has room to count.
+const LOW: usize = 64;
+
+/// The AC tokens' symbols (of the split `FINE`), counted by place and local
+/// context, `place * LOCAL + local`.
+struct Counts {
+    low: Vec<[u32; LOW]>,
+    /// The others, which few contexts have: which of `high` a context's
+    /// are, plus one; 0 for none.
+    at: Vec<u16>,
+    high: Vec<[u32; FINE_TOKENS - LOW]>,
+}
+
+impl Counts {
+    fn new() -> Counts {
+        Counts {
+            low: vec![[0; LOW]; 3 * 8 * LOCAL],
+            at: vec![0; 3 * 8 * LOCAL],
+            high: Vec::new(),
+        }
+    }
+
+    /// Counts token `t` in context `i`.
+    fn count(&mut self, i: usize, t: usize) {
+        match t.checked_sub(LOW) {
+            None => self.low[i][t] += 1,
+            Some(t) => self.high_of(i)[t] += 1,
+        }
+    }
+
+    fn high_of(&mut self, i: usize) -> &mut [u32; FINE_TOKENS - LOW] {
+        if self.at[i] == 0 {
+            self.high.push([0; FINE_TOKENS - LOW]);
+            self.at[i] = self.high.len() as u16;
+        }
+        &mut self.high[self.at[i] as usize - 1]
+    }
+
+    fn add(&mut self, other: &Counts) {
+        for (all, h) in self.low.iter_mut().zip(&other.low) {
+            for (all, n) in all.iter_mut().zip(h) {
+                *all += n;
+            }
+        }
+        for (i, &at) in other.at.iter().enumerate().filter(|x| *x.1 > 0) {
+            let h = &other.high[at as usize - 1];
+            for (all, n) in self.high_of(i).iter_mut().zip(h) {
+                *all += n;
+            }
+        }
+    }
+
+    /// Calls `each` with every context that occurs, in order, and its
+    /// histogram up to the last token.
+    fn each(&self, mut each: impl FnMut(usize, &[u32])) {
+        for (i, low) in self.low.iter().enumerate() {
+            if self.at[i] > 0 {
+                let h = [&low[..], &self.high[self.at[i] as usize - 1]].concat();
+                each(i, &h[..used_len(&h)]);
+            } else if low.iter().fold(0, |a, &c| a | c) > 0 {
+                each(i, &low[..used_len(low)]);
+            }
+        }
+    }
+}
+
 /// How many block contexts each channel gets (Y, Cb, Cr order): the
 /// grouping of the `f` fine buckets with the least estimated cost, within
-/// the format's limit of 16 in all. `ac` holds tokens with local
-/// contexts, `wh` each one's JPEG XL channel (Cb, Y, Cr) and fine bucket.
-fn choose_block_ctx(ac: &[Vec<AcToken>], f: usize) -> [usize; 3] {
-    const LOCAL: usize = (NON_ZERO_BUCKETS + ZERO_DENSITY_CONTEXTS) as usize;
-    let mut hist = vec![[0u32; 64]; 3 * 8 * LOCAL];
-    for t in ac.iter().flatten() {
-        hist[t.place() * LOCAL + t.local() as usize][hybrid(t.value()).0.min(63)] += 1;
-    }
+/// the format's limit of 16 in all.
+fn choose_block_ctx(counts: &Counts, f: usize) -> [usize; 3] {
+    // The estimate is made with `PLAIN` tokens.
+    let mut plain: Vec<[u32; 64]> = Vec::new();
+    // Which of them a context has, plus one; 0 for none.
+    let mut place = vec![0; 3 * 8 * LOCAL];
+    counts.each(|i, h| {
+        let (h, _) = regroup(h, PLAIN);
+        let mut one = [0; 64];
+        one[..h.len()].copy_from_slice(&h);
+        plain.push(one);
+        place[i] = plain.len();
+    });
+    // The bits of a context's symbols, and a third of what its own code
+    // would take to describe: contexts that are alike share one later.
     let cost = |h: &[u32; 64]| {
-        let mut wide = [0u32; 128];
-        wide[..64].copy_from_slice(h);
-        hist_cost(&wide)
+        let n: u32 = h.iter().sum();
+        if n == 0 {
+            return 0.0;
+        }
+        h.iter().filter(|&&c| c > 0).fold(8.0, |bits, &c| {
+            bits + c as f64 * log2(n as f64 / c as f64) + 2.0
+        })
     };
     let ks: Vec<usize> = [1, 2, 4, 8].into_iter().filter(|&k| k <= f).collect();
     // costs[JPEG XL channel][index into ks]
@@ -162,9 +249,16 @@ fn choose_block_ctx(ac: &[Vec<AcToken>], f: usize) -> [usize; 3] {
                     let mut total = 0.0;
                     for g in 0..k {
                         for l in 0..LOCAL {
-                            let mut h = [0u32; 64];
-                            for b in (0..f).filter(|&b| b * k / f == g) {
-                                for (x, y) in h.iter_mut().zip(&hist[(c * 8 + b) * LOCAL + l]) {
+                            let mut group = (0..f)
+                                .filter(|&b| b * k / f == g)
+                                .map(|b| place[(c * 8 + b) * LOCAL + l])
+                                .filter(|&at| at > 0);
+                            let Some(first) = group.next() else {
+                                continue; // costs nothing
+                            };
+                            let mut h = plain[first - 1];
+                            for at in group {
+                                for (x, y) in h.iter_mut().zip(&plain[at - 1]) {
                                     *x += y;
                                 }
                             }
@@ -272,14 +366,14 @@ impl<'a> Frame<'a> {
     /// The frame for `p`. A grayscale image takes `gray_hv` as its
     /// sampling factors: 1x1, or the frame header's own so that a decoder
     /// rebuilding the JPEG writes them back.
-    pub(super) fn new(p: &'a Parsed, gray_hv: (usize, usize)) -> Option<Self> {
+    pub(super) fn new(p: &'a Parsed, gray_hv: (usize, usize)) -> Result<Self, Error> {
         let gray = p.comps.len() == 1;
         if !gray {
             if p.comps.len() != 3 || p.adobe == Some(0) {
-                return None;
+                return Err(Error::Unsupported);
             }
             if !p.jfif && p.adobe.is_none() && p.ids == *b"RGB" {
-                return None;
+                return Err(Error::Unsupported);
             }
         }
         const HS: [usize; 4] = [0, 1, 1, 0];
@@ -289,7 +383,7 @@ impl<'a> Frame<'a> {
         for c in 0..3 {
             let j = &p.comps[jpeg_of[c]];
             let (h, v) = if gray { gray_hv } else { (j.h, j.v) };
-            up[c] = sampling_mode(h, v)?;
+            up[c] = sampling_mode(h, v).ok_or(Error::Unsupported)?;
         }
         let maxhs = up.iter().map(|&m| HS[m as usize]).max().unwrap();
         let maxvs = up.iter().map(|&m| VS[m as usize]).max().unwrap();
@@ -301,10 +395,10 @@ impl<'a> Frame<'a> {
             let j = &p.comps[jpeg_of[c]];
             let hs = maxhs - HS[up[c] as usize];
             let vs = maxvs - VS[up[c] as usize];
-            let qz = p.qts[j.tq as usize].as_ref()?;
+            let qz = p.qts[j.tq as usize].as_ref().ok_or(Error::Damaged)?;
             // A zero step is no quantizer a JPEG XL decoder accepts.
             if qz.contains(&0) {
-                return None;
+                return Err(Error::Unsupported);
             }
             let mut q = [0u16; 64];
             for k in 0..64 {
@@ -328,7 +422,7 @@ impl<'a> Frame<'a> {
                 let dcs = || {
                     (0..j.ah).flat_map(|y| (0..j.aw).map(move |x| j.blocks[y * j.bw + x][0] as i32))
                 };
-                let (lo, hi) = (dcs().min()?, dcs().max()?);
+                let (lo, hi) = (dcs().min().unwrap_or(0), dcs().max().unwrap_or(0));
                 let far = (hi + 3 + 3 * (hi - lo)).min(i16::MAX as i32) as i16;
                 let mut padded = Vec::with_capacity(fw * fh);
                 for y in 0..fh {
@@ -345,7 +439,7 @@ impl<'a> Frame<'a> {
                 (Some(Cow::Owned(padded)), fw)
             } else {
                 // The block grid must be the one JPEG XL derives.
-                return None;
+                return Err(Error::Damaged);
             };
             chans.push(Chan {
                 hs,
@@ -355,8 +449,8 @@ impl<'a> Frame<'a> {
                 q,
             });
         }
-        let ch: [Chan<'a>; 3] = chans.try_into().ok()?;
-        Some(Frame {
+        let ch: [Chan<'a>; 3] = chans.try_into().ok().ok_or(Error::Damaged)?;
+        Ok(Frame {
             width,
             height,
             ch,
@@ -371,7 +465,15 @@ impl<'a> Frame<'a> {
         self.ch.iter().all(|c| c.hs == 0 && c.vs == 0)
     }
 
-    pub(super) fn encode(&self, meta: &Meta) -> Vec<u8> {
+    /// How many blocks the frame is wide times high.
+    pub(super) fn blocks(&self) -> usize {
+        self.xblocks * self.yblocks
+    }
+
+    /// The codestream. `free` is how many threads it may use, looked at
+    /// again before each stage that uses them; the output is the same for
+    /// any number.
+    pub(super) fn encode(&self, meta: &Meta, free: &AtomicUsize) -> Vec<u8> {
         let mut w = Bits::default();
         self.headers(&mut w, meta);
         self.frame_header(&mut w);
@@ -412,18 +514,30 @@ impl<'a> Frame<'a> {
             pred: PRED_WEIGHTED,
         });
         let mut samples = Vec::new();
+        // Each residual with what the tree looks at: channel and property.
+        // All leaves for the DC predict alike, so the residuals are the
+        // same under the tree and only their contexts are still to come.
+        let mut dc_traced: Vec<Vec<(u8, i32, u32)>> = Vec::new();
         for planes in &dc_planes {
             let chans: Vec<(&[i32], usize, usize)> =
                 planes.iter().map(|(v, w, h)| (&v[..], *w, *h)).collect();
             let (mut t, mut trace) = (Tokens::new(), Vec::new());
             stream_tokens(&probe, 0, &chans, &mut t, Some(&mut trace));
+            dc_traced.push(
+                trace
+                    .iter()
+                    .zip(&t)
+                    .map(|(&(c, p), &(_, v))| (c as u8, p, v))
+                    .collect(),
+            );
             samples.extend(
                 trace
                     .iter()
                     .zip(&t)
-                    .map(|(&(c, p), &(_, v))| (c, p, hybrid(v).0 as u8)),
+                    .map(|(&(c, p), &(_, v))| (c, p, PLAIN.of(v).0 as u8)),
             );
         }
+        drop(dc_planes);
         let n = num_lf as i32;
         let tree = Tree::new(split(
             PROP_STREAM,
@@ -438,28 +552,33 @@ impl<'a> Frame<'a> {
             ),
             dc_tree(&mut samples, 6),
         ));
+        drop(samples);
         let mut lf_tokens: Vec<Tokens> = Vec::new();
-        let mut meta_tokens: Vec<Tokens> = Vec::new();
-        for (g, planes) in dc_planes.iter().enumerate() {
+        let mut meta_tokens = Vec::new();
+        for (g, traced) in dc_traced.into_iter().enumerate() {
             let (bw, bh) = lf_rects[g];
-            let mut t = Tokens::new();
-            let chans: Vec<(&[i32], usize, usize)> =
-                planes.iter().map(|(v, w, h)| (&v[..], *w, *h)).collect();
-            stream_tokens(&tree, 1 + g as u32, &chans, &mut t, None);
-            lf_tokens.push(t);
+            let mut props = [0i32; 16];
+            props[PROP_STREAM as usize] = 1 + g as i32;
+            lf_tokens.push(
+                traced
+                    .into_iter()
+                    .map(|(c, p, v)| {
+                        (props[0], props[PROP_WP as usize]) = (c as i32, p);
+                        let (pred, ctx) = tree.leaf(&props);
+                        debug_assert_eq!(pred, PRED_WEIGHTED);
+                        (ctx, v)
+                    })
+                    .collect(),
+            );
             // Chroma-from-luma maps, block types and quant field, smoothing:
-            // all zero (no CfL, DCT8 everywhere, unit quantizer).
+            // all zero (no CfL, DCT8 everywhere, unit quantizer), so one
+            // token over and over: their leaf predicts zero.
             let (cw, chh) = (bw.div_ceil(8), bh.div_ceil(8));
-            let (z1, z2, z3) = (vec![0; cw * chh], vec![0; 2 * bw * bh], vec![0; bw * bh]);
-            let mut t = Tokens::new();
-            let meta: [(&[i32], usize, usize); 4] = [
-                (&z1, cw, chh),
-                (&z1, cw, chh),
-                (&z2, bw * bh, 2),
-                (&z3, bw, bh),
-            ];
-            stream_tokens(&tree, 1 + 2 * num_lf as u32 + g as u32, &meta, &mut t, None);
-            meta_tokens.push(t);
+            props = [0i32; 16];
+            props[PROP_STREAM as usize] = 1 + 2 * n + g as i32;
+            let (pred, ctx) = tree.leaf(&props);
+            debug_assert_eq!(pred, PRED_ZERO);
+            meta_tokens.push(std::iter::repeat_n((ctx, 0u32), 2 * cw * chh + 3 * bw * bh));
         }
         let mut qt = Vec::with_capacity(192);
         for c in 0..3 {
@@ -494,6 +613,7 @@ impl<'a> Frame<'a> {
             }
         }
         let fine = fine_thresholds(&luma_dc);
+        drop(luma_dc);
         // ---- AC tokens per group
         // Coefficient orders: positions that are more often zero go
         // later, per channel, so blocks end sooner.
@@ -502,15 +622,18 @@ impl<'a> Frame<'a> {
         let mut perms = [[0usize; 64]; 3];
         for c in 0..3 {
             let ch = &self.ch[c];
-            let mut zeros = [0u64; 64];
+            // Counted in the order the blocks have them, which the compiler
+            // turns into vector code.
+            let mut by_zz = [0u32; 64];
             for y in 0..self.yblocks >> ch.vs {
                 for x in 0..self.xblocks >> ch.hs {
                     let blk = ch.blk(y * ch.bw + x);
-                    for (pos, z) in zeros.iter_mut().enumerate() {
-                        *z += (blk[to_zz[pos]] == 0) as u64;
+                    for (z, &v) in by_zz.iter_mut().zip(blk) {
+                        *z += (v == 0) as u32;
                     }
                 }
             }
+            let zeros: [u64; 64] = std::array::from_fn(|pos| by_zz[to_zz[pos]] as u64);
             // Ties keep the natural order (a stable sort); DC stays first.
             let key = |i: usize| if i == 0 { 0 } else { zeros[nat[i]] + 1 };
             let mut p: [usize; 64] = std::array::from_fn(|i| i);
@@ -526,11 +649,13 @@ impl<'a> Frame<'a> {
         // channel and fine bucket; the block contexts are chosen from them
         // below.
         let fb = BlockCtx::new(fine.clone(), [1; 3]);
-        let mut ac: Vec<Vec<AcToken>> = Vec::new();
-        for g in 0..num_groups {
+        // A group's tokens are made twice, once to count them and once to
+        // code them: kept, they were most of what a conversion held. `each`
+        // takes those of one block at a time.
+        let group = |g: usize, each: &mut dyn FnMut(&[AcToken])| {
+            let mut buf = [AcToken(0); 64];
             let (ox, oy) = ((g % groups_x) * 32, (g / groups_x) * 32);
             let (gw, gh) = ((self.xblocks - ox).min(32), (self.yblocks - oy).min(32));
-            let mut t = Vec::new();
             let mut nz = [[0u8; 32]; 3];
             for by in 0..gh {
                 for bx in 0..gw {
@@ -548,30 +673,33 @@ impl<'a> Frame<'a> {
                             (nz[c][sbx] as usize + nz[c][sbx - 1] as usize).div_ceil(2)
                         };
                         let blk = ch.blk(((oy >> ch.vs) + sby) * ch.bw + (ox >> ch.hs) + sbx);
-                        let coef = |k: usize| blk[orders[c][k]] as i32;
-                        let nonzeros = (1..64).filter(|&k| coef(k) != 0).count();
+                        let order = &orders[c];
+                        // (All below 64; the mask spares a check for each.)
+                        let coefs: [i16; 64] = std::array::from_fn(|k| blk[order[k] & 63]);
+                        let nonzeros =
+                            coefs[1..].iter().map(|&v| (v != 0) as u8).sum::<u8>() as usize;
                         let dc =
                             luma.blk(((oy + by) >> luma.vs) * luma.bw + ((ox + bx) >> luma.hs))[0];
                         let at = (c * 8 + fb.bucket(dc as i32)) as u8;
-                        t.push(AcToken::new(
-                            nonzero_context(predicted, 0, 1),
-                            at,
-                            nonzeros as u32,
-                        ));
+                        buf[0] =
+                            AcToken::new(nonzero_context(predicted, 0, 1), at, nonzeros as u32);
+                        let mut len = 1;
                         nz[c][sbx] = nonzeros as u8;
                         if nonzeros == 0 {
+                            each(&buf[..1]);
                             continue;
                         }
                         let base = NON_ZERO_BUCKETS;
                         let mut left = nonzeros;
                         let mut prev = if nonzeros > 4 { 0 } else { 1 };
                         for k in 1..64 {
-                            let v = coef(k);
+                            let v = coefs[k] as i32;
                             let ctx = base
                                 + COEFF_NUM_NONZERO_CONTEXT[left]
                                 + COEFF_FREQ_CONTEXT[k]
                                 + prev;
-                            t.push(AcToken::new(ctx, at, pack_signed(v)));
+                            buf[k] = AcToken::new(ctx, at, pack_signed(v));
+                            len = k + 1;
                             if v == 0 {
                                 prev = 0;
                                 continue;
@@ -582,14 +710,35 @@ impl<'a> Frame<'a> {
                             }
                             prev = 1;
                         }
+                        each(&buf[..len]);
                     }
                 }
             }
-            // Kept until the end: give back what growing it left over.
-            t.shrink_to_fit();
-            ac.push(t);
+        };
+        let mut hists = workers(
+            free.load(Ordering::Relaxed),
+            num_groups,
+            Counts::new,
+            |counts, g| {
+                group(g, &mut |block| {
+                    for t in block {
+                        let i = t.place() * LOCAL + t.local() as usize;
+                        counts.count(i, FINE.of(t.value()).0);
+                    }
+                });
+            },
+        )
+        .into_iter();
+        let mut counts = hists.next().unwrap();
+        for other in hists {
+            counts.add(&other);
         }
-        let bctx = BlockCtx::new(fine, choose_block_ctx(&ac, fb.fine.len() + 1));
+        let nfine = fb.fine.len() + 1;
+        let bctx = BlockCtx::new(fine, choose_block_ctx(&counts, nfine));
+        let block_ctx: [u32; 24] = std::array::from_fn(|p| match p % 8 {
+            b if b < nfine => bctx.get(p / 8, b),
+            _ => 0, // no such bucket
+        });
         bctx.write(&mut lfg);
         lfg.bit(false); // color correlation: none (YCbCr)
         lfg.put(2, 0);
@@ -603,9 +752,9 @@ impl<'a> Frame<'a> {
         tc.put_all(&mut lfg, tree_tokens.iter().copied());
         let all = std::iter::once(&qt_tokens)
             .chain(&lf_tokens)
-            .chain(&meta_tokens)
             .flatten()
-            .copied();
+            .copied()
+            .chain(meta_tokens.iter().cloned().flatten());
         let mc = write_histograms(&mut lfg, tree.leaves, all);
 
         // ---- LF groups
@@ -618,7 +767,7 @@ impl<'a> Frame<'a> {
             let (bw, bh) = lf_rects[g];
             s.put(ceil_log2(bw * bh), (bw * bh - 1) as u64);
             modular_header(&mut s);
-            mc.put_all(&mut s, meta_tokens[g].iter().copied());
+            mc.put_all(&mut s, meta_tokens[g].clone());
             lf_sections.push(s);
         }
 
@@ -649,23 +798,40 @@ impl<'a> Frame<'a> {
             hfg.put(2, 2); // natural coefficient orders
         }
         let num_ac = bctx.num * (NON_ZERO_BUCKETS + ZERO_DENSITY_CONTEXTS);
-        let all_ac = ac.iter().flatten().map(|t| t.coded(&bctx));
-        let acc = write_histograms(&mut hfg, num_ac as usize, all_ac);
+        let mut hists = vec![Vec::new(); num_ac as usize];
+        counts.each(|i, h| {
+            let token = AcToken::new((i % LOCAL) as u32, (i / LOCAL) as u8, 0);
+            let c = token.coded(&block_ctx, bctx.num).0;
+            let to: &mut Vec<u32> = &mut hists[c as usize];
+            to.resize(to.len().max(h.len()), 0);
+            for (t, &c) in to.iter_mut().zip(h) {
+                *t += c;
+            }
+        });
+        drop(counts);
+        let acc = write_histograms_of(&mut hfg, hists);
 
         // ---- pass groups
-        // Each group's tokens are let go once they are coded.
-        let mut pass_sections = Vec::new();
-        for t in ac {
-            let mut s = Bits::default();
-            acc.put_all(&mut s, t.iter().map(|t| t.coded(&bctx)));
-            pass_sections.push(s);
-        }
+        let done = workers(
+            free.load(Ordering::Relaxed),
+            num_groups,
+            || (Vec::<AcToken>::new(), Vec::new()),
+            |(t, sections), g| {
+                let mut s = Bits::default();
+                t.clear();
+                group(g, &mut |block| t.extend_from_slice(block));
+                acc.put_all(&mut s, t.iter().map(|t| t.coded(&block_ctx, bctx.num)));
+                sections.push((g, s));
+            },
+        );
+        let mut pass_sections: Vec<(usize, Bits)> = done.into_iter().flat_map(|d| d.1).collect();
+        pass_sections.sort_unstable_by_key(|s| s.0);
 
         // ---- TOC and sections
         let mut sections = vec![lfg];
         sections.extend(lf_sections);
         sections.push(hfg);
-        sections.extend(pass_sections);
+        sections.extend(pass_sections.into_iter().map(|s| s.1));
         w.bit(false); // TOC not permuted
         w.pad();
         if num_groups == 1 {
@@ -845,7 +1011,7 @@ mod tests {
             .map(|i| (i % 150 + i / 150 * 2) as u8)
             .collect();
         let jpeg = crate::Encoder::new(90).encode_gray(&gray, 150, 91);
-        let p = parse_and_decode(&jpeg, false, &Limits::default()).unwrap();
+        let p = parse_and_decode(&jpeg, &Limits::default()).unwrap();
         let c = &p.comps[0];
         assert_eq!((c.aw, c.ah), (19, 12));
         let real = |x: usize, y: usize| c.blocks[y * c.bw + x];

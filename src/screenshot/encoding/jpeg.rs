@@ -6,15 +6,18 @@ use super::error::{EncodingError, Result};
 use std::io::Write;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-/// smallpeg's quality 93 looks like libjpeg-turbo 4:2:0 at quality 90: on nine 2560×1440 game
-/// screenshots the SSIMULACRA2 difference had a median of −0.1, so Flinch's setting is raised by
-/// three.
-const QUALITY_OFFSET: u8 = 3;
+/// smallpeg's quality 92 looks like libjpeg-turbo 4:2:0 at quality 90, so Flinch's setting is
+/// raised by two. It was three with smallpeg 0.17, matched to libjpeg-turbo on nine 2560×1440 game
+/// screenshots (median SSIMULACRA2 difference −0.1). 0.22 writes better, larger files at the same
+/// number: on 18 app and game screenshots its 92 against 0.17's 93 is 7% smaller (1–21%) with a
+/// median difference of −0.3.
+const QUALITY_OFFSET: u8 = 2;
 
 /// Progressive 4:2:0 JPEG from smallpeg (`vendor/smallpeg`, threaded by Flinch): trellis
-/// quantization with optimized scans and Huffman tables. Against libjpeg-turbo at quality 90: 12%
-/// smaller on nine game screenshots (2–29%) and 8% on 23 smaller ones, in 11–53 ms up to
-/// 2560×1440 (115 ms before the threading).
+/// quantization with optimized scans and Huffman tables. Measured with smallpeg 0.17 against
+/// libjpeg-turbo at quality 90: 12% smaller on nine game screenshots (2–29%) and 8% on 23 smaller
+/// ones, in 11–53 ms up to 2560×1440 (115 ms before the threading). 0.22 takes about a third less
+/// time.
 /// `None` once `cancel` is set: smallpeg checks it between stages, each at most a few tens of
 /// milliseconds.
 fn encode_rgb_until(

@@ -2,6 +2,7 @@
 //! (clean-room from the EXIF 2.3 / TIFF 6.0 layout and ITU T.81 markers),
 //! and applying an orientation to decoded pixels.
 
+use crate::error::{Error, check_start};
 use crate::optimize::next_marker;
 
 /// The EXIF Orientation tag (0x0112) from an APP1 payload
@@ -10,47 +11,174 @@ pub(crate) fn exif_orientation(app1: &[u8]) -> Option<u8> {
     exif_orientation_at(app1).map(|(o, _, _)| o)
 }
 
-/// [`exif_orientation`] with where its value sits: the offset of the
-/// two-byte SHORT in `app1`, and whether the TIFF stream is little-endian.
-pub(crate) fn exif_orientation_at(app1: &[u8]) -> Option<(u8, usize, bool)> {
-    let t = app1.strip_prefix(b"Exif\0\0")?;
-    let le = match t.get(..4)? {
-        [b'I', b'I', 42, 0] => true,
-        [b'M', b'M', 0, 42] => false,
-        _ => return None,
-    };
-    let u16_at = |p: usize| -> Option<u16> {
-        let b = t.get(p..p.checked_add(2)?)?;
-        Some(if le {
-            u16::from_le_bytes([b[0], b[1]])
+/// The TIFF stream of an EXIF APP1 payload.
+struct Tiff<'a> {
+    t: &'a [u8],
+    le: bool,
+}
+
+impl<'a> Tiff<'a> {
+    fn new(app1: &'a [u8]) -> Option<Tiff<'a>> {
+        let t = app1.strip_prefix(b"Exif\0\0")?;
+        let le = match t.get(..4)? {
+            [b'I', b'I', 42, 0] => true,
+            [b'M', b'M', 0, 42] => false,
+            _ => return None,
+        };
+        Some(Tiff { t, le })
+    }
+
+    fn u16_at(&self, p: usize) -> Option<u16> {
+        let b = self.t.get(p..p.checked_add(2)?)?.try_into().ok()?;
+        Some(if self.le {
+            u16::from_le_bytes(b)
         } else {
-            u16::from_be_bytes([b[0], b[1]])
+            u16::from_be_bytes(b)
         })
-    };
-    let u32_at = |p: usize| -> Option<u32> {
-        let b = t.get(p..p.checked_add(4)?)?;
-        let b = [b[0], b[1], b[2], b[3]];
-        Some(if le {
+    }
+
+    fn u32_at(&self, p: usize) -> Option<u32> {
+        let b = self.t.get(p..p.checked_add(4)?)?.try_into().ok()?;
+        Some(if self.le {
             u32::from_le_bytes(b)
         } else {
             u32::from_be_bytes(b)
         })
-    };
-    // IFD0: entry count, then 12-byte entries (tag, type, count, value).
-    let ifd = u32_at(4)? as usize;
-    let n = u16_at(ifd)? as usize;
+    }
+
+    /// Where IFD0 starts and how many entries it has: the count, then 12
+    /// bytes each (tag, type, count, value), then the next IFD's offset.
+    fn ifd0(&self) -> Option<(usize, usize)> {
+        let ifd = self.u32_at(4)? as usize;
+        Some((ifd, self.u16_at(ifd)? as usize))
+    }
+}
+
+/// [`exif_orientation`] with where its value sits: the offset of the
+/// two-byte SHORT in `app1`, and whether the TIFF stream is little-endian.
+pub(crate) fn exif_orientation_at(app1: &[u8]) -> Option<(u8, usize, bool)> {
+    let t = Tiff::new(app1)?;
+    let (ifd, n) = t.ifd0()?;
     for i in 0..n {
         let e = ifd.checked_add(2 + 12 * i)?;
-        if u16_at(e)? == 0x0112 {
+        if t.u16_at(e)? == 0x0112 {
             // SHORT, count 1: the value sits in the first two value bytes.
-            if u16_at(e + 2)? != 3 || u32_at(e + 4)? != 1 {
+            if t.u16_at(e + 2)? != 3 || t.u32_at(e + 4)? != 1 {
                 return None;
             }
-            let v = u16_at(e + 8)?;
-            return (1..=8).contains(&v).then_some((v as u8, 6 + e + 8, le));
+            let v = t.u16_at(e + 8)?;
+            return (1..=8).contains(&v).then_some((v as u8, 6 + e + 8, t.le));
         }
     }
     None
+}
+
+/// Unlink the thumbnail from an EXIF APP1 payload: it is described by the
+/// IFD after IFD0, so IFD0 becomes the last one. The bytes stay, unused,
+/// as other offsets in the segment may count on their places. A link that
+/// leads to no IFD is left alone: some files have none, and a value there.
+pub(crate) fn unlink_exif_thumbnail(app1: &mut [u8]) {
+    let next = Tiff::new(app1).and_then(|t| {
+        let (ifd, n) = t.ifd0()?;
+        let next = ifd.checked_add(2 + 12 * n)?;
+        let link = t.u32_at(next)? as usize;
+        let entries = t.u16_at(link)? as usize;
+        let last = link.checked_add(2 + 12 * entries)?.checked_sub(2)?;
+        (link >= 8 && entries > 0 && t.u16_at(last).is_some()).then_some(6 + next)
+    });
+    if let Some(at) = next {
+        app1[at..at + 4].fill(0);
+    }
+}
+
+/// An APP2 payload's part of an ICC profile: its number, the number of
+/// parts, and its bytes. `None` for other segments and for empty parts.
+pub(crate) fn icc_part(app2: &[u8]) -> Option<(u8, u8, &[u8])> {
+    match app2.strip_prefix(b"ICC_PROFILE\0")? {
+        [seq, count, part @ ..] if !part.is_empty() => Some((*seq, *count, part)),
+        _ => None,
+    }
+}
+
+/// The profile its parts make up, in any order. Only a whole one: parts
+/// numbered 1 to n, each once, all saying n. Many decoders ignore anything
+/// else, though some are more forgiving.
+pub(crate) fn join_icc(parts: &[(u8, u8, &[u8])]) -> Option<Vec<u8>> {
+    let n = u8::try_from(parts.len()).ok().filter(|&n| n > 0)?;
+    // n parts, and each of 1 to n among them: so each is there once.
+    // (Looked up rather than sorted: there are few, and sorting is a lot
+    // of code for the WebAssembly build.)
+    let mut icc = Vec::with_capacity(parts.iter().map(|p| p.2.len()).sum());
+    for want in 1..=n {
+        let part = parts.iter().find(|p| (p.0, p.1) == (want, n))?;
+        icc.extend_from_slice(part.2);
+    }
+    Some(icc)
+}
+
+/// Read a JPEG's embedded ICC color profile, without decoding anything.
+///
+/// The decoders return pixels in the file's own color space and leave the
+/// profile aside. Hand it to [`Encoder::icc_profile`](crate::Encoder::icc_profile)
+/// when those pixels are encoded again, or the colors of a Display P3
+/// photo (an iPhone's, for example) shift:
+///
+/// ```
+/// # let photo = smallpeg::Encoder::new(80)
+/// #     .icc_profile(b"a profile")
+/// #     .encode_rgb(&[90; 16 * 16 * 3], 16, 16);
+/// # fn half(photo: &[u8]) -> Result<Vec<u8>, smallpeg::Error> {
+/// let img = smallpeg::decode_jpeg(photo)?;
+/// let (w, h) = (img.width / 2, img.height / 2);
+/// # assert_eq!(img.channels, 3);
+/// let small = smallpeg::resize_rgb_linear(&img.pixels, img.width, img.height, w, h);
+///
+/// let mut enc = smallpeg::Encoder::new(80);
+/// if let Some(icc) = smallpeg::jpeg_icc_profile(photo) {
+///     enc = enc.icc_profile(&icc);
+/// }
+/// let jpeg = enc.encode_rgb(&small, w, h);
+/// # assert_eq!(smallpeg::jpeg_icc_profile(&jpeg).unwrap(), b"a profile");
+/// # Ok(jpeg)
+/// # }
+/// # half(&photo).unwrap();
+/// ```
+///
+/// It fits the pixels as they were decoded, not after a conversion to
+/// another color space or to gray; that of a four-component file describes
+/// CMYK. The bytes are returned as the file has them; whether they are a
+/// valid profile is not checked. A profile split over several segments is put
+/// together. `None` when there is no profile before the first scan, when
+/// parts of it are missing or repeated, and for input that is not a
+/// well-formed marker sequence up to there. Takes untrusted input and
+/// never panics; the result is never larger than the input.
+pub fn jpeg_icc_profile(jpeg: &[u8]) -> Option<Vec<u8>> {
+    if !jpeg.starts_with(&[0xFF, 0xD8]) {
+        return None;
+    }
+    let mut parts = Vec::new();
+    let mut pos = 2usize;
+    loop {
+        let (marker, after) = next_marker(jpeg, pos)?;
+        match marker {
+            0xDA => return join_icc(&parts),
+            0xD8 | 0xD9 => return None,
+            0x01 | 0xD0..=0xD7 => {
+                pos = after;
+                continue;
+            }
+            _ => {}
+        }
+        let len = u16::from_be_bytes([*jpeg.get(after)?, *jpeg.get(after + 1)?]) as usize;
+        let payload = jpeg.get(after + 2..after + len)?;
+        if marker == 0xE2 {
+            parts.extend(icc_part(payload));
+            if parts.len() > 255 {
+                return None; // more than can be numbered
+            }
+        }
+        pos = after + len;
+    }
 }
 
 /// A minimal big-endian TIFF stream holding only an Orientation tag.
@@ -80,16 +208,24 @@ fn entropy_end(d: &[u8], mut p: usize) -> usize {
     d.len()
 }
 
+/// Write one marker segment.
+fn segment(out: &mut Vec<u8>, marker: u8, payload: &[u8]) {
+    out.extend_from_slice(&[0xFF, marker]);
+    out.extend_from_slice(&(payload.len() as u16 + 2).to_be_bytes());
+    out.extend_from_slice(payload);
+}
+
 /// Remove metadata from a JPEG without touching the image data.
 ///
 /// Dropped: EXIF (GPS position, camera, dates, thumbnails), XMP, IPTC and
 /// every other APPn segment, comments, and anything after the end-of-image
 /// marker (such as the extra images some phones append). Kept: what
-/// decoders use to reproduce the pixels and colors — the JFIF header, an
-/// ICC profile, the Adobe APP14 color-transform segment, and all tables
+/// decoders use to reproduce the pixels and colors — the JFIF header
+/// (without its thumbnail), an ICC profile, the Adobe APP14 color-transform segment, and all tables
 /// and scans byte-for-byte. If the EXIF data carried an orientation other
 /// than 1, a minimal EXIF segment with only that tag (26 bytes) takes its
-/// place, so photos keep displaying upright.
+/// place, so photos keep displaying upright. (An orientation that only the
+/// XMP has, which some viewers use, is lost with it.)
 ///
 /// Lossless and cheap (no decoding): the result decodes to exactly the
 /// same pixels. Composes with the optimizer:
@@ -99,27 +235,25 @@ fn entropy_end(d: &[u8], mut p: usize) -> usize {
 /// # let src = smallpeg::Encoder::new(80).encode_rgb(&rgb, 16, 16);
 /// let clean = smallpeg::strip_metadata(&src).expect("a JPEG");
 /// let small = smallpeg::optimize_jpeg(&clean);
-/// # assert!(small.is_some());
+/// # assert!(small.is_ok());
 /// ```
 ///
-/// Returns `None` for input that is not a well-formed marker sequence
+/// Returns an [`Error`] for input that is not a well-formed marker sequence
 /// from SOI to EOI. Takes untrusted input and never panics.
-pub fn strip_metadata(jpeg: &[u8]) -> Option<Vec<u8>> {
-    if jpeg.len() < 4 || jpeg[0] != 0xFF || jpeg[1] != 0xD8 {
-        return None;
-    }
+pub fn strip_metadata(jpeg: &[u8]) -> Result<Vec<u8>, Error> {
+    check_start(jpeg)?;
     let mut out = Vec::with_capacity(jpeg.len());
     out.extend_from_slice(&[0xFF, 0xD8]);
     let mut orientation_done = false;
     let mut pos = 2usize;
     loop {
-        let (marker, after) = next_marker(jpeg, pos)?;
+        let (marker, after) = next_marker(jpeg, pos).ok_or(Error::Damaged)?;
         match marker {
             0xD9 => {
                 out.extend_from_slice(&[0xFF, 0xD9]);
-                return Some(out);
+                return Ok(out);
             }
-            0xD8 => return None,
+            0xD8 => return Err(Error::Damaged),
             0x01 | 0xD0..=0xD7 => {
                 out.extend_from_slice(&jpeg[after - 2..after]);
                 pos = after;
@@ -128,33 +262,45 @@ pub fn strip_metadata(jpeg: &[u8]) -> Option<Vec<u8>> {
             _ => {}
         }
         if after + 2 > jpeg.len() {
-            return None;
+            return Err(Error::Damaged);
         }
         let seg_len = u16::from_be_bytes([jpeg[after], jpeg[after + 1]]) as usize;
         if seg_len < 2 || after + seg_len > jpeg.len() {
-            return None;
+            return Err(Error::Damaged);
         }
         let payload = &jpeg[after + 2..after + seg_len];
         let seg = &jpeg[after - 2..after + seg_len];
         pos = after + seg_len;
         let keep = match marker {
-            0xE0 => payload.starts_with(b"JFIF\0"),
+            0xE0 if payload.starts_with(b"JFIF\0") => {
+                // Its 14 bytes of fields, without the thumbnail (or
+                // anything else) that may follow them.
+                let mut jfif = payload[..payload.len().min(14)].to_vec();
+                if let Some(size) = jfif.get_mut(12..14) {
+                    size.fill(0);
+                }
+                segment(&mut out, marker, &jfif);
+                false
+            }
+            0xE0 => false,
             0xE1 => {
                 // The first EXIF orientation is rewritten in place.
                 if !orientation_done && let Some(o) = exif_orientation(payload) {
                     orientation_done = true;
                     if o != 1 {
-                        let tiff = orientation_tiff(o);
-                        out.extend_from_slice(&[0xFF, 0xE1]);
-                        out.extend_from_slice(&((2 + 6 + tiff.len()) as u16).to_be_bytes());
-                        out.extend_from_slice(b"Exif\0\0");
-                        out.extend_from_slice(&tiff);
+                        let mut exif = b"Exif\0\0".to_vec();
+                        exif.extend_from_slice(&orientation_tiff(o));
+                        segment(&mut out, marker, &exif);
                     }
                 }
                 false
             }
             0xE2 => payload.starts_with(b"ICC_PROFILE\0"),
-            0xEE => payload.starts_with(b"Adobe"),
+            0xEE if payload.starts_with(b"Adobe") => {
+                segment(&mut out, marker, &payload[..payload.len().min(12)]);
+                false
+            }
+            0xEE => false,
             0xE3..=0xEF | 0xFE => false,
             _ => true,
         };
@@ -197,7 +343,7 @@ pub fn apply_orientation(
 ) -> (Vec<u8>, u32, u32) {
     assert!(channels > 0);
     let (w, h) = (width as usize, height as usize);
-    assert_eq!(pixels.len(), w * h * channels);
+    assert_eq!(pixels.len() as u64, crate::samples(width, height, channels));
     let o = if (1..=8).contains(&orientation) {
         orientation
     } else {
@@ -225,16 +371,37 @@ pub fn apply_orientation(
     let start = src(0, 0);
     let (sx, sy) = (src(1, 0) - start, src(0, 1) - start);
     let mut out = vec![0u8; pixels.len()];
-    let c = channels;
-    for (y, row) in out.chunks_exact_mut(ow * c).enumerate() {
-        let mut s = start + sy * y as isize;
-        for px in row.chunks_exact_mut(c) {
-            let i = s as usize * c;
-            px.copy_from_slice(&pixels[i..i + c]);
-            s += sx;
-        }
+    let steps = (start, sx, sy);
+    // With a constant number of channels a pixel is copied in one go.
+    match channels {
+        1 => pick(&mut out, pixels, ow, 1, steps),
+        3 => pick(&mut out, pixels, ow, 3, steps),
+        4 => pick(&mut out, pixels, ow, 4, steps),
+        c => pick(&mut out, pixels, ow, c, steps),
     }
     (out, ow as u32, oh as u32)
+}
+
+/// Fill `out`, rows of `ow` pixels of `c` bytes: pixel (x, y) is pixel
+/// `start + sx * x + sy * y` of `src`. Goes by small tiles, because a
+/// quarter turn reads down the columns of `src`, where every pixel is on
+/// a cache line of its own.
+#[inline(always)]
+fn pick(out: &mut [u8], src: &[u8], ow: usize, c: usize, (start, sx, sy): (isize, isize, isize)) {
+    const TILE: usize = 32;
+    for (b, band) in out.chunks_mut((ow * c).saturating_mul(TILE)).enumerate() {
+        for x0 in (0..ow).step_by(TILE) {
+            let x1 = (x0 + TILE).min(ow);
+            for (y, row) in band.chunks_exact_mut(ow * c).enumerate() {
+                let mut s = start + sy * (b * TILE + y) as isize + sx * x0 as isize;
+                for px in row[x0 * c..x1 * c].chunks_exact_mut(c) {
+                    let i = s as usize * c;
+                    px.copy_from_slice(&src[i..i + c]);
+                    s += sx;
+                }
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -283,6 +450,27 @@ mod tests {
 
     fn test_rgb(w: u32, h: u32) -> Vec<u8> {
         (0..w * h * 3).map(|i| (i * 37 % 251) as u8).collect()
+    }
+
+    #[test]
+    fn strip_drops_what_follows_the_jfif_and_adobe_fields() {
+        let plain = Encoder::new(80).encode_rgb(&[90; 16 * 16 * 3], 16, 16);
+        let at = plain.windows(5).position(|w| w == b"JFIF\0").unwrap();
+        let mut j = plain[..at - 4].to_vec();
+        let mut jfif = plain[at..at + 12].to_vec();
+        jfif.extend_from_slice(&[2, 1]); // a thumbnail of 2 x 1 pixels
+        jfif.extend_from_slice(b"SECRET");
+        segment(&mut j, 0xE0, &jfif);
+        segment(&mut j, 0xEE, b"Adobe\0\x64\0\0\0\0\x01SECRET");
+        j.extend_from_slice(&plain[at + 14..]);
+        assert_eq!(decode_jpeg(&j), decode_jpeg(&plain));
+
+        let s = strip_metadata(&j).unwrap();
+        assert!(!s.windows(6).any(|w| w == b"SECRET"));
+        let mut want = plain[..at + 14].to_vec();
+        segment(&mut want, 0xEE, b"Adobe\0\x64\0\0\0\0\x01");
+        want.extend_from_slice(&plain[at + 14..]);
+        assert_eq!(s, want);
     }
 
     #[test]
@@ -342,6 +530,44 @@ mod tests {
         assert_eq!(apply_orientation(&rgb, w, h, 3, 0).0, rgb);
     }
 
+    /// Sizes around the tiles the pixels are moved in, by the definition
+    /// of each orientation.
+    #[test]
+    #[should_panic(expected = "left == right")]
+    fn apply_orientation_checks_a_length_past_usize() {
+        // 2^64 samples, which is 0 in 64 bits.
+        apply_orientation(&[], 1 << 31, 1 << 31, 4, 6);
+    }
+
+    #[test]
+    fn apply_orientation_moves_every_pixel() {
+        for (w, h) in [(1, 70), (31, 33), (32, 64), (65, 32), (100, 1)] {
+            for c in 1..=5 {
+                let src: Vec<u8> = (0..w * h * c).map(|i| (i % 251) as u8).collect();
+                for o in 1..=8u8 {
+                    let (out, ow, oh) = apply_orientation(&src, w as u32, h as u32, c, o);
+                    let (ow, oh) = (ow as usize, oh as usize);
+                    assert_eq!((ow, oh), if o >= 5 { (h, w) } else { (w, h) });
+                    for (i, px) in out.chunks_exact(c).enumerate() {
+                        let (x, y) = (i % ow, i / ow);
+                        let (sx, sy) = match o {
+                            1 => (x, y),
+                            2 => (w - 1 - x, y),
+                            3 => (w - 1 - x, h - 1 - y),
+                            4 => (x, h - 1 - y),
+                            5 => (y, x),
+                            6 => (y, h - 1 - x),
+                            7 => (w - 1 - y, h - 1 - x),
+                            _ => (w - 1 - y, x),
+                        };
+                        let s = (sy * w + sx) * c;
+                        assert_eq!(px, &src[s..s + c], "{w}x{h} c={c} o={o} at {x},{y}");
+                    }
+                }
+            }
+        }
+    }
+
     #[test]
     fn strip_keeps_pixels_color_and_orientation_only() {
         let (w, h) = (40u32, 30u32);
@@ -383,7 +609,7 @@ mod tests {
         assert!(s.ends_with(&[0xFF, 0xD9]) && !s.windows(8).any(|w| w == b"appended"));
         assert_eq!(jpeg_info(&s).unwrap().orientation, 6);
         assert_eq!(decode_jpeg(&s).unwrap(), decode_jpeg(&j).unwrap());
-        assert!(optimize_jpeg(&s).is_some());
+        assert!(optimize_jpeg(&s).is_ok());
 
         // Orientation 1 (or none): no EXIF at all afterwards.
         let k = Encoder::new(80).exif(&tiff_le(1)).encode_rgb(&rgb, w, h);
@@ -396,6 +622,103 @@ mod tests {
             .encode_rgb(&test_rgb(160, 120), 160, 120);
         let s = strip_metadata(&p).unwrap();
         assert_eq!(decode_jpeg(&s).unwrap(), decode_jpeg(&p).unwrap());
+    }
+
+    #[test]
+    fn icc_profile_reads_back() {
+        let rgb = test_rgb(24, 16);
+        let plain = Encoder::new(80).encode_rgb(&rgb, 24, 16);
+        assert_eq!(jpeg_icc_profile(&plain), None);
+        // One part, a part filled exactly, and three.
+        for n in [1u32, 548, 65519, 65520, 150_000] {
+            let icc: Vec<u8> = (0..n).map(|i| (i * 7 % 251) as u8).collect();
+            for prog in [false, true] {
+                let j = Encoder::new(80)
+                    .progressive(prog)
+                    .exif(&tiff_le(6))
+                    .icc_profile(&icc)
+                    .encode_rgb(&rgb, 24, 16);
+                assert!(jpeg_icc_profile(&j).as_ref() == Some(&icc), "{n}");
+                for out in [optimize_jpeg(&j), strip_metadata(&j)] {
+                    assert!(
+                        jpeg_icc_profile(&out.unwrap()).as_ref() == Some(&icc),
+                        "{n}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn icc_profile_takes_whole_profiles_only() {
+        let plain = Encoder::new(80).encode_rgb(&test_rgb(24, 16), 24, 16);
+        let part = |seq: u8, count: u8, data: &[u8]| {
+            let mut p = b"ICC_PROFILE\0".to_vec();
+            p.extend_from_slice(&[seq, count]);
+            p.extend_from_slice(data);
+            p
+        };
+        // Written in the order given.
+        let read = |parts: &[Vec<u8>]| {
+            let j = parts
+                .iter()
+                .fold(plain.clone(), |j, p| insert_before_dqt(&j, 0xE2, p));
+            jpeg_icc_profile(&j)
+        };
+        let (a, b) = (part(1, 2, b"one "), part(2, 2, b"two"));
+        assert_eq!(read(&[a.clone(), b.clone()]).unwrap(), b"one two");
+        assert_eq!(read(&[b.clone(), a.clone()]).unwrap(), b"one two");
+        // Other APP2 segments do not get in the way.
+        let mpf = b"MPF\0MM\0*".to_vec();
+        assert_eq!(read(&[a.clone(), mpf, b.clone()]).unwrap(), b"one two");
+        for bad in [
+            vec![a.clone()],
+            vec![b.clone()],
+            vec![a.clone(), a.clone()],
+            vec![a.clone(), b.clone(), b.clone()],
+            vec![a.clone(), part(2, 3, b"two")],
+            vec![part(0, 1, b"zero")],
+            vec![part(1, 0, b"none")],
+            vec![part(1, 1, b"")],
+            vec![b"ICC_PROFILE\0".to_vec()],
+        ] {
+            assert_eq!(read(&bad), None, "{bad:?}");
+        }
+        // As many parts as can be numbered, last first, and one more.
+        // (The 7 keeps count and data from reading as the DQT marker that
+        // `insert_before_dqt` looks for.)
+        let mut many: Vec<_> = (1..=255).rev().map(|i| part(i, 255, &[7, i])).collect();
+        let want: Vec<u8> = (1..=255).flat_map(|i| [7, i]).collect();
+        assert_eq!(read(&many).unwrap(), want);
+        many.push(part(255, 255, b"x"));
+        assert_eq!(read(&many), None);
+        // Fill bytes before a segment.
+        let j = insert_before_dqt(&plain, 0xE2, &part(1, 1, b"icc"));
+        let at = j.windows(2).position(|w| w == [0xFF, 0xE2]).unwrap();
+        let filled = [&j[..at], &[0xFF; 3], &j[at..]].concat();
+        assert_eq!(jpeg_icc_profile(&filled).unwrap(), b"icc");
+        // A CMYK file's.
+        let cmyk =
+            Encoder::new(80)
+                .icc_profile(b"cmyk")
+                .encode_cmyk(&[90; 16 * 16 * 4], 16, 16, None);
+        assert_eq!(jpeg_icc_profile(&cmyk).unwrap(), b"cmyk");
+        // After the first scan it does not count.
+        let mut late = plain[..plain.len() - 2].to_vec();
+        segment(&mut late, 0xE2, &part(1, 1, b"late"));
+        late.extend_from_slice(&[0xFF, 0xD9]);
+        assert_eq!(jpeg_icc_profile(&late), None);
+
+        // Cut off or damaged anywhere: never a panic.
+        let j = insert_before_dqt(&insert_before_dqt(&plain, 0xE2, &a), 0xE2, &b);
+        for n in 0..j.len() {
+            let _ = jpeg_icc_profile(&j[..n]);
+            for v in [0, 1, 0xFF] {
+                let mut m = j.clone();
+                m[n] = v;
+                let _ = jpeg_icc_profile(&m);
+            }
+        }
     }
 
     #[test]
@@ -419,7 +742,7 @@ mod tests {
             let _ = strip_metadata(&m);
             let _ = jpeg_info(&m);
         }
-        assert!(strip_metadata(b"").is_none());
-        assert!(strip_metadata(b"\xff\xd8\xff\xd9").is_some());
+        assert!(strip_metadata(b"").is_err());
+        assert!(strip_metadata(b"\xff\xd8\xff\xd9").is_ok());
     }
 }

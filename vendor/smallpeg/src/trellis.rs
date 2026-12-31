@@ -1,5 +1,6 @@
 //! Rate-distortion trellis quantization of AC coefficients.
 
+use crate::math::log2;
 use crate::symbols::category;
 
 /// Estimated code length in bits for every symbol, from pass-1 frequencies.
@@ -10,7 +11,7 @@ pub(crate) fn estimate_bits(freq: &[u32; 256]) -> [f32; 256] {
     let denom = total as f32 + 128.0;
     let mut out = [0f32; 256];
     for (o, &f) in out.iter_mut().zip(freq) {
-        *o = (-((f as f32 + 0.5) / denom).log2()).clamp(1.0, 16.0);
+        *o = (-log2(((f as f32 + 0.5) / denom) as f64) as f32).clamp(1.0, 16.0);
     }
     out
 }
@@ -34,6 +35,7 @@ pub(crate) fn estimate_bits(freq: &[u32; 256]) -> [f32; 256] {
 /// `wt` (zigzag order) scales each coefficient's squared error; all ones
 /// is plain step units, see `TRELLIS_FREQ_GAMMA_PHOTO` for the mild
 /// frequency weighting the Photo preset uses.
+#[inline(never)]
 pub(crate) fn trellis_ac(
     raw: &[f32; 64],
     out: &mut [i16; 64],
@@ -60,7 +62,7 @@ pub(crate) fn trellis_ac(
     let mut nn = 0usize;
     for k in 1..64 {
         let t = raw[k].abs();
-        let r = t.round() as i32;
+        let r = crate::component::round(t) as i32;
         if r == 0 {
             continue;
         }

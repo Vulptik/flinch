@@ -2,6 +2,7 @@
 //! and the statistics the progressive scan search is built on.
 
 use crate::component::Component;
+use std::ops::Range;
 
 /// Bit category of a coefficient value (0..=11 for baseline).
 #[inline]
@@ -121,26 +122,32 @@ fn for_each_symbol_from(
         let s = category(diff);
         f(dc_tbl, s, s, amplitude(diff, s));
 
-        // Visit nonzero AC positions only: a bitmask built branch-free,
-        // then walked with trailing_zeros (most blocks are sparse).
-        let mut nz = nonzero_mask(blk) & !1;
-        let mut next = 1u32; // first position not yet coded
-        while nz != 0 {
-            let k = nz.trailing_zeros();
-            nz &= nz - 1;
-            let mut run = (k - next) as u8;
-            while run > 15 {
-                f(ac_tbl, 0xF0, 0, 0); // ZRL
-                run -= 16;
-            }
-            let v = blk[k as usize] as i32;
-            let s = category(v);
-            f(ac_tbl, (run << 4) | s, s, amplitude(v, s));
-            next = k + 1;
+        for_each_ac_symbol(blk, |sym, n, bits| f(ac_tbl, sym, n, bits));
+    }
+}
+
+/// The AC symbols of one block of a baseline scan: `f(symbol, nbits, bits)`.
+#[inline]
+pub(crate) fn for_each_ac_symbol(blk: &[i16; 64], mut f: impl FnMut(u8, u8, u16)) {
+    // Visit nonzero AC positions only: a bitmask built branch-free,
+    // then walked with trailing_zeros (most blocks are sparse).
+    let mut nz = nonzero_mask(blk) & !1;
+    let mut next = 1u32; // first position not yet coded
+    while nz != 0 {
+        let k = nz.trailing_zeros();
+        nz &= nz - 1;
+        let mut run = (k - next) as u8;
+        while run > 15 {
+            f(0xF0, 0, 0); // ZRL
+            run -= 16;
         }
-        if next < 64 {
-            f(ac_tbl, 0x00, 0, 0); // EOB
-        }
+        let v = blk[k as usize] as i32;
+        let s = category(v);
+        f((run << 4) | s, s, amplitude(v, s));
+        next = k + 1;
+    }
+    if next < 64 {
+        f(0x00, 0, 0); // EOB
     }
 }
 
@@ -341,6 +348,9 @@ pub(crate) struct SparseAc {
 }
 
 /// Same result as `sparse_ac`, built over bands of block rows in parallel.
+/// The bands take their masks first, so the result is allocated once and
+/// each band writes its own part of it: no per-band copies alive next to
+/// the merged list.
 pub(crate) fn sparse_ac_par(c: &Component, threads: usize) -> SparseAc {
     let bands = threads.clamp(1, c.ah.max(1));
     if bands == 1 {
@@ -348,50 +358,88 @@ pub(crate) fn sparse_ac_par(c: &Component, threads: usize) -> SparseAc {
     }
     let rows = c.ah.div_ceil(bands);
     let starts: Vec<usize> = (0..c.ah).step_by(rows).collect();
-    let parts = crate::parallel::map(threads, &starts, |&first| {
-        let mut ends = Vec::with_capacity(rows * c.aw);
-        let mut entries = Vec::new();
-        for by in first..(first + rows).min(c.ah) {
-            for bx in 0..c.aw {
-                let blk = &c.blocks[by * c.bw + bx];
-                for (k, &v) in blk.iter().enumerate().skip(1) {
-                    if v != 0 {
-                        entries.push((k as u8, v));
-                    }
-                }
-                ends.push(entries.len() as u32);
-            }
-        }
-        (ends, entries)
+    let masks = crate::parallel::map(threads, &starts, |&first| {
+        ac_masks(c, first..(first + rows).min(c.ah))
     });
-    let total = parts.iter().map(|p| p.1.len()).sum();
-    let mut offsets = Vec::with_capacity(c.aw * c.ah + 1);
-    let mut entries = Vec::with_capacity(total);
-    offsets.push(0u32);
-    for (ends, part) in parts {
-        let base = entries.len() as u32;
-        offsets.extend(ends.iter().map(|&e| base + e));
-        entries.extend_from_slice(&part);
+    let counts: Vec<usize> = masks.iter().map(|m| ac_count(m)).collect();
+    let mut entries = vec![(0u8, 0i16); counts.iter().sum()];
+    let mut offsets = vec![0u32; c.aw * c.ah + 1];
+    let mut parts = Vec::with_capacity(starts.len());
+    let (mut rest, mut base) = (entries.as_mut_slice(), 0u32);
+    let ends = offsets[1..].chunks_mut(rows * c.aw);
+    for (((&first, m), &n), ends) in starts.iter().zip(&masks).zip(&counts).zip(ends) {
+        let (part, tail) = rest.split_at_mut(n);
+        parts.push((first, m, part, ends, base));
+        (rest, base) = (tail, base + n as u32);
     }
+    crate::parallel::for_each(parts.into_iter(), |(first, m, part, ends, base)| {
+        let (mut at, mut slot) = (0, 0);
+        for_each_ac_entry(c, first, m, |e| match e {
+            Some(e) => {
+                part[at] = e;
+                at += 1;
+            }
+            None => {
+                ends[slot] = base + at as u32;
+                slot += 1;
+            }
+        });
+    });
     SparseAc { offsets, entries }
 }
 
-pub(crate) fn sparse_ac(c: &Component) -> SparseAc {
-    let n = c.aw * c.ah;
-    let mut offsets = Vec::with_capacity(n + 1);
-    let mut entries = Vec::new();
-    offsets.push(0u32);
-    for by in 0..c.ah {
-        for bx in 0..c.aw {
-            let blk = &c.blocks[by * c.bw + bx];
-            for (k, &v) in blk.iter().enumerate().skip(1) {
-                if v != 0 {
-                    entries.push((k as u8, v));
-                }
+/// `nonzero_mask` without the DC bit, for each block in rows `rows`, in
+/// order. Built before the entries so that those can be allocated at
+/// exactly their size: at q100 on noise they hold nearly every coefficient,
+/// and growing them by doubling would leave up to twice that allocated at
+/// the encoder's peak. The second pass then reads only the masks and the
+/// nonzero values.
+fn ac_masks(c: &Component, rows: std::ops::Range<usize>) -> Vec<u64> {
+    rows.flat_map(|by| {
+        c.blocks[by * c.bw..][..c.aw]
+            .iter()
+            .map(|blk| nonzero_mask(blk) & !1)
+    })
+    .collect()
+}
+
+fn ac_count(masks: &[u64]) -> usize {
+    masks.iter().map(|m| m.count_ones() as usize).sum()
+}
+
+/// Calls `f(Some((k, value)))` for each nonzero AC coefficient of the
+/// blocks `masks` describes (block rows from `first` on), in order, and
+/// `f(None)` after each block.
+#[inline]
+fn for_each_ac_entry(
+    c: &Component,
+    first: usize,
+    masks: &[u64],
+    mut f: impl FnMut(Option<(u8, i16)>),
+) {
+    for (i, &m) in masks.iter().enumerate() {
+        if m != 0 {
+            let blk = &c.blocks[(first + i / c.aw) * c.bw + i % c.aw];
+            let mut m = m;
+            while m != 0 {
+                let k = m.trailing_zeros() as usize;
+                f(Some((k as u8, blk[k])));
+                m &= m - 1;
             }
-            offsets.push(entries.len() as u32);
         }
+        f(None);
     }
+}
+
+pub(crate) fn sparse_ac(c: &Component) -> SparseAc {
+    let masks = ac_masks(c, 0..c.ah);
+    let mut offsets = Vec::with_capacity(c.aw * c.ah + 1);
+    let mut entries = Vec::with_capacity(ac_count(&masks));
+    offsets.push(0u32);
+    for_each_ac_entry(c, 0, &masks, |e| match e {
+        Some(e) => entries.push(e),
+        None => offsets.push(entries.len() as u32),
+    });
     SparseAc { offsets, entries }
 }
 
@@ -454,7 +502,9 @@ pub(crate) fn for_each_ac_band_symbol_sparse(
     flush_eobrun!();
 }
 
-/// Sparse equivalent of `for_each_ac_refine_symbol`.
+/// Sparse equivalent of `for_each_ac_refine_symbol`: the same bit stream,
+/// except that consecutive correction bits come packed, up to 16 per
+/// `f(None, count, bits)` call (MSB first), instead of one per call.
 pub(crate) fn for_each_ac_refine_symbol_sparse(
     s: &SparseAc,
     ss: usize,
@@ -462,9 +512,11 @@ pub(crate) fn for_each_ac_refine_symbol_sparse(
     al: u8,
     mut f: impl FnMut(Option<u8>, u8, u16),
 ) {
-    let hi = al + 1;
+    let band = band_mask(ss, se);
     let mut eobrun: u32 = 0;
-    let mut eob_bits: Vec<u16> = Vec::new();
+    // Correction bits of the blocks in the pending EOB run, packed MSB
+    // first into chunks of up to 16 bits: (bits, count).
+    let mut eob_bits: Vec<(u16, u8)> = Vec::new();
     macro_rules! flush_eobrun {
         () => {
             if eobrun > 0 {
@@ -474,8 +526,8 @@ pub(crate) fn for_each_ac_refine_symbol_sparse(
                     r as u8,
                     (eobrun & ((1 << r) - 1)) as u16,
                 );
-                for &b in &eob_bits {
-                    f(None, 1, b);
+                for &(b, n) in &eob_bits {
+                    f(None, n, b);
                 }
                 eob_bits.clear();
                 #[allow(unused_assignments)]
@@ -485,82 +537,42 @@ pub(crate) fn for_each_ac_refine_symbol_sparse(
             }
         };
     }
-    // Scratch buffers reused across blocks (cleared per block).
-    let mut ents: Vec<(usize, i32)> = Vec::with_capacity(64);
-    let mut corr: Vec<u16> = Vec::with_capacity(64);
     for w in s.offsets.windows(2) {
-        ents.clear();
-        ents.extend(
-            s.entries[w[0] as usize..w[1] as usize]
-                .iter()
-                .filter(|&&(k, _)| (k as usize) >= ss && (k as usize) <= se)
-                .map(|&(k, v)| (k as usize, v as i32)),
-        );
-        let mut last_sig: Option<usize> = None;
-        for &(k, v) in &ents {
-            let a = v.unsigned_abs();
-            if (a >> hi) == 0 && (a >> al) != 0 {
-                last_sig = Some(k);
+        let b = refine_block(&s.entries[w[0] as usize..w[1] as usize], band, al);
+        let mut lo = ss; // next position whose correction bit is unsent
+        if b.new != 0 {
+            flush_eobrun!();
+            let zero = band & !(b.old | b.new);
+            let mut m = b.new;
+            while m != 0 {
+                let k = m.trailing_zeros() as usize;
+                m &= m - 1;
+                // Each 16th zero since the last symbol is a ZRL, followed
+                // by the correction bits of the old coefficients before it.
+                let mut zm = zero & below(k) & !below(lo);
+                let mut z = zm.count_ones();
+                while z >= 16 {
+                    for _ in 0..15 {
+                        zm &= zm - 1;
+                    }
+                    let p = zm.trailing_zeros() as usize;
+                    zm &= zm - 1;
+                    z -= 16;
+                    f(Some(0xF0), 0, 0);
+                    corr_bits(b.old & below(p) & !below(lo), b.bits, |c, n| f(None, n, c));
+                    lo = p + 1;
+                }
+                f(Some(((z as u8) << 4) | 1), 1, ((b.bits >> k) & 1) as u16);
+                corr_bits(b.old & below(k) & !below(lo), b.bits, |c, n| f(None, n, c));
+                lo = k + 1;
+            }
+            if lo > se {
+                continue; // ends at se: fully coded, no EOB
             }
         }
-        let tail_from = match last_sig {
-            None => ss,
-            Some(ls) => {
-                flush_eobrun!();
-                let mut run = 0u32;
-                corr.clear();
-                let mut pos = ss; // next position to account for
-                for &(k, v) in ents.iter().filter(|&&(k, _)| k <= ls) {
-                    let a = v.unsigned_abs();
-                    // true zeros in the gap [pos, k)
-                    let mut gap = (k - pos) as u32;
-                    while gap > 0 {
-                        let take = gap.min(16 - run);
-                        run += take;
-                        gap -= take;
-                        if run == 16 {
-                            f(Some(0xF0), 0, 0);
-                            for &b in &corr {
-                                f(None, 1, b);
-                            }
-                            corr.clear();
-                            run = 0;
-                        }
-                    }
-                    pos = k + 1;
-                    if (a >> hi) != 0 {
-                        corr.push(((a >> al) & 1) as u16);
-                    } else if (a >> al) == 0 {
-                        run += 1;
-                        if run == 16 {
-                            f(Some(0xF0), 0, 0);
-                            for &b in &corr {
-                                f(None, 1, b);
-                            }
-                            corr.clear();
-                            run = 0;
-                        }
-                    } else {
-                        f(Some(((run as u8) << 4) | 1), 1, if v > 0 { 1 } else { 0 });
-                        for &b in &corr {
-                            f(None, 1, b);
-                        }
-                        corr.clear();
-                        run = 0;
-                    }
-                }
-                if ls == se {
-                    continue;
-                }
-                ls + 1
-            }
-        };
-        for &(_, v) in ents.iter().filter(|&&(k, _)| k >= tail_from) {
-            let a = v.unsigned_abs();
-            if (a >> hi) != 0 {
-                eob_bits.push(((a >> al) & 1) as u16);
-            }
-        }
+        // The rest of the block joins the EOB run; its correction bits
+        // follow the EOBn symbol.
+        corr_bits(b.old & !below(lo), b.bits, |c, n| eob_bits.push((c, n)));
         eobrun += 1;
         if eobrun == 32767 {
             flush_eobrun!();
@@ -569,98 +581,275 @@ pub(crate) fn for_each_ac_refine_symbol_sparse(
     flush_eobrun!();
 }
 
-/// Cost statistics of one band for al = 0, 1, 2 in a single sparse pass:
-/// returns per-al (symbol freq table, amplitude-bit payload). Exactly the
-/// same counts as three separate `for_each_ac_band_symbol_sparse` passes.
-#[cfg(test)]
-fn ac_band_stats_all_al(s: &SparseAc, ss: usize, se: usize) -> [([u32; 256], u64); 3] {
-    ac_band_stats_multi(s, &[(ss, se)]).pop().unwrap()
+/// The bits of `bits` at the positions in `mask`, lowest position first,
+/// packed MSB first into chunks of up to 16: `put(chunk, count)`.
+#[inline]
+fn corr_bits(mut mask: u64, bits: u64, mut put: impl FnMut(u16, u8)) {
+    let (mut acc, mut n) = (0u16, 0u8);
+    while mask != 0 {
+        let k = mask.trailing_zeros();
+        mask &= mask - 1;
+        acc = (acc << 1) | ((bits >> k) & 1) as u16;
+        n += 1;
+        if n == 16 {
+            put(acc, 16);
+            (acc, n) = (0, 0);
+        }
+    }
+    if n > 0 {
+        put(acc, n);
+    }
 }
 
-/// `ac_band_stats_all_al` for several bands in one walk over the blocks.
-pub(crate) fn ac_band_stats_multi(
+/// One block of a refinement scan as bit masks over zigzag positions
+/// ss..=se: `old` coefficients were significant in earlier scans (each
+/// sends one correction bit), `new` ones become significant in this scan
+/// (each sends a (run, 1) symbol and a sign bit). `bits` holds the
+/// correction bit of an old position and the sign (1 = positive) of a new
+/// one. Every other position in the band is a zero at this level.
+#[derive(Clone, Copy)]
+struct RefineBlock {
+    old: u64,
+    new: u64,
+    bits: u64,
+}
+
+#[inline]
+fn refine_block(ents: &[(u8, i16)], band: u64, al: u8) -> RefineBlock {
+    // Branch-free: whether a coefficient is old, new or a zero at this
+    // level is close to random, so branches on it mispredict.
+    let hi = al + 1;
+    let (mut old, mut sig, mut corr, mut pos) = (0u64, 0u64, 0u64, 0u64);
+    for &(k, v) in ents {
+        let a = (v as i32).unsigned_abs();
+        old |= (((a >> hi) != 0) as u64) << k;
+        sig |= (((a >> al) != 0) as u64) << k;
+        corr |= (((a >> al) & 1) as u64) << k;
+        pos |= ((v > 0) as u64) << k;
+    }
+    let old = old & band;
+    let new = sig & band & !old;
+    RefineBlock {
+        old,
+        new,
+        bits: (corr & old) | (pos & new),
+    }
+}
+
+/// Mask of zigzag positions lo..=hi (lo <= hi <= 63).
+#[inline]
+fn band_mask(lo: usize, hi: usize) -> u64 {
+    (!0u64 >> (63 - hi)) & (!0u64 << lo)
+}
+
+/// Mask of positions below `k` (k <= 63).
+#[inline]
+fn below(k: usize) -> u64 {
+    (1u64 << k) - 1
+}
+
+/// Symbol frequencies and payload bit count of one refinement scan:
+/// exactly what counting every call of `for_each_ac_refine_symbol_sparse`
+/// gives, without producing the stream. Every correction bit is sent
+/// exactly once whatever the symbols around it, so they are only counted,
+/// and the zero run before a newly significant coefficient is a popcount.
+pub(crate) fn ac_refine_stats(s: &SparseAc, ss: usize, se: usize, al: u8) -> ([u32; 256], u64) {
+    let band = band_mask(ss, se);
+    let mut freq = [0u32; 256];
+    let mut payload = 0u64;
+    let mut eobrun: u32 = 0;
+    let flush = |eobrun: &mut u32, freq: &mut [u32; 256], payload: &mut u64| {
+        if *eobrun > 0 {
+            let r = 31 - eobrun.leading_zeros();
+            freq[(r << 4) as usize] += 1;
+            *payload += r as u64;
+            *eobrun = 0;
+        }
+    };
+    for w in s.offsets.windows(2) {
+        let b = refine_block(&s.entries[w[0] as usize..w[1] as usize], band, al);
+        payload += (b.old | b.new).count_ones() as u64;
+        if b.new != 0 {
+            flush(&mut eobrun, &mut freq, &mut payload);
+            let zero = band & !(b.old | b.new);
+            let mut lo = ss;
+            let mut m = b.new;
+            while m != 0 {
+                let k = m.trailing_zeros() as usize;
+                m &= m - 1;
+                let z = (zero & below(k) & !below(lo)).count_ones();
+                freq[0xF0] += z / 16;
+                freq[(((z % 16) << 4) | 1) as usize] += 1;
+                lo = k + 1;
+            }
+            if lo > se {
+                continue; // ends at se: fully coded, no EOB
+            }
+        }
+        eobrun += 1;
+        if eobrun == 32767 {
+            flush(&mut eobrun, &mut freq, &mut payload);
+        }
+    }
+    flush(&mut eobrun, &mut freq, &mut payload);
+    (freq, payload)
+}
+
+/// Symbol frequencies and payload bit count of one scan.
+pub(crate) type ScanStats = ([u32; 256], u64);
+
+/// For each point transform of `als` (up to 2), the `ScanStats` of the whole
+/// band (1..=63), then of (1..=sp) and (sp + 1..=63) for each `sp` of
+/// `splits` (ascending). Exactly what counting every call of
+/// `for_each_ac_band_symbol_sparse` gives.
+///
+/// All of these bands code almost the same symbols: only the first one after
+/// a split has another run, and the ends of block differ. So the symbols are
+/// counted once, by the part between splits they are in, and corrected.
+pub(crate) fn split_stats<const N: usize>(
     s: &SparseAc,
-    bands: &[(usize, usize)],
-) -> Vec<[([u32; 256], u64); 3]> {
-    struct St {
-        freq: [u32; 256],
+    splits: [usize; N],
+    als: Range<usize>,
+) -> Vec<Vec<ScanStats>> {
+    debug_assert!(splits.is_sorted() && splits.iter().all(|sp| (1..63).contains(sp)));
+    /// What a band has besides the symbols of its parts. The frequencies
+    /// wrap below zero; the sum with the parts does not.
+    struct Band {
+        fix: [u32; 256],
         payload: u64,
         eobrun: u32,
     }
-    #[inline]
-    fn flush(st: &mut St) {
-        if st.eobrun > 0 {
-            let r = 31 - st.eobrun.leading_zeros();
-            st.freq[(r << 4) as usize] += 1;
-            st.payload += r as u64;
-            st.eobrun = 0;
+    impl Band {
+        #[inline]
+        fn flush(&mut self) {
+            if self.eobrun > 0 {
+                let r = 31 - self.eobrun.leading_zeros();
+                let n = &mut self.fix[(r << 4) as usize];
+                *n = n.wrapping_add(1);
+                self.payload += r as u64;
+                self.eobrun = 0;
+            }
+        }
+        /// `n` blocks with nothing in the band.
+        #[inline]
+        fn empty(&mut self, mut n: u32) {
+            while self.eobrun + n >= 32767 {
+                n -= 32767 - self.eobrun;
+                self.eobrun = 32767;
+                self.flush();
+            }
+            self.eobrun += n;
+        }
+        /// The end of a block with `m` set in the band, which ends at `se`.
+        #[inline]
+        fn end(&mut self, m: u64, se: usize) {
+            if m != 0 {
+                self.flush();
+            }
+            if (m >> se) & 1 == 0 {
+                self.empty(1);
+            }
         }
     }
-    let nb = bands.len();
-    let mut st: Vec<[St; 3]> = (0..nb)
-        .map(|_| {
-            std::array::from_fn(|_| St {
-                freq: [0; 256],
-                payload: 0,
-                eobrun: 0,
-            })
+    // The part each position is in: how many splits come before it.
+    let part: [u8; 64] = std::array::from_fn(|k| splits.iter().filter(|&&sp| k > sp).count() as u8);
+    let mut counts: Vec<_> = als
+        .map(|al| {
+            let bands: Vec<Band> = (0..1 + 2 * N)
+                .map(|_| Band {
+                    fix: [0; 256],
+                    payload: 0,
+                    eobrun: 0,
+                })
+                .collect();
+            (al, vec![[0u32; 256]; N + 1], bands)
         })
         .collect();
-    let mut last = vec![[0usize; 3]; nb];
-    let mut first = vec![[true; 3]; nb];
+    // Bit category of each nonzero coefficient of the current block; only
+    // read at positions the block sets, so stale entries do no harm.
+    let mut cat = [0u8; 64];
+    // Empty blocks not yet added to the bands, which all have them.
+    let mut empty = 0u32;
     for w in s.offsets.windows(2) {
-        let ents = &s.entries[w[0] as usize..w[1] as usize];
-        for (b, &(ss, _)) in bands.iter().enumerate() {
-            last[b] = [ss - 1; 3];
-            first[b] = [true; 3];
+        if w[0] == w[1] {
+            empty += 1;
+            continue;
         }
-        for &(kp, v) in ents {
-            let k = kp as usize;
-            let a = (v as i32).unsigned_abs();
-            for (b, &(ss, se)) in bands.iter().enumerate() {
-                if k < ss || k > se {
-                    continue;
-                }
-                for al in 0..3usize {
-                    let mag = (a >> al) as i32;
-                    if mag == 0 {
-                        break; // larger shifts are zero too
-                    }
-                    let stx = &mut st[b][al];
-                    if first[b][al] {
-                        flush(stx);
-                        first[b][al] = false;
-                    }
-                    let mut run = (k - last[b][al] - 1) as u32;
-                    while run > 15 {
-                        stx.freq[0xF0] += 1;
-                        run -= 16;
-                    }
-                    let sz = category(mag);
-                    stx.freq[((run as usize) << 4) | sz as usize] += 1;
-                    stx.payload += sz as u64;
-                    last[b][al] = k;
+        if empty > 0 {
+            for band in counts.iter_mut().flat_map(|c| &mut c.2) {
+                band.empty(empty);
+            }
+            empty = 0;
+        }
+        // sig[al]: positions still nonzero after the point transform al,
+        // i.e. whose category exceeds al. Built without branches.
+        let mut sig = [0u64; 3];
+        for &(k, v) in &s.entries[w[0] as usize..w[1] as usize] {
+            // SparseAc holds nonzero values only (sparse_ac, sparse_ac_par):
+            // sig[0] sets every entry, so a zero would be counted as a symbol.
+            debug_assert!(v != 0, "SparseAc entry with a zero value");
+            let c = category(v as i32);
+            cat[k as usize] = c;
+            sig[0] |= 1u64 << k;
+            sig[1] |= ((c > 1) as u64) << k;
+            sig[2] |= ((c > 2) as u64) << k;
+        }
+        for (al, parts, bands) in &mut counts {
+            let (al, all) = (*al, sig[*al]);
+            bands[0].end(all, 63);
+            for (&sp, [low, band]) in splits.iter().zip(bands[1..].as_chunks_mut::<2>().0) {
+                let lo = all & below(sp + 1);
+                let hi = all & !lo;
+                low.end(lo, sp);
+                band.end(hi, 63);
+                if hi != 0 {
+                    // Counted below with the run from the last one before
+                    // the split (or from 1); here it starts at the split.
+                    let k = hi.trailing_zeros() as usize;
+                    let before = 63 - (lo | 1).leading_zeros() as usize;
+                    let (was, is) = (k - 1 - before, k - 1 - sp);
+                    let sz = (cat[k] - al as u8) as usize;
+                    let mut add =
+                        |sym: usize, n: u32| band.fix[sym] = band.fix[sym].wrapping_add(n);
+                    add(0xF0, ((is / 16) as u32).wrapping_sub((was / 16) as u32));
+                    add(((was % 16) << 4) | sz, 1u32.wrapping_neg());
+                    add(((is % 16) << 4) | sz, 1);
                 }
             }
-        }
-        for (b, &(_, se)) in bands.iter().enumerate() {
-            for al in 0..3usize {
-                if last[b][al] < se {
-                    let stx = &mut st[b][al];
-                    stx.eobrun += 1;
-                    if stx.eobrun == 32767 {
-                        flush(stx);
-                    }
-                }
+            let mut m = all;
+            let mut next = 1; // first position of the current run
+            while m != 0 {
+                let k = m.trailing_zeros() as usize;
+                m &= m - 1;
+                let run = k - next;
+                let freq = &mut parts[part[k] as usize];
+                freq[0xF0] += (run / 16) as u32; // ZRLs
+                freq[((run % 16) << 4) | (cat[k] - al as u8) as usize] += 1;
+                next = k + 1;
             }
         }
     }
-    st.into_iter()
-        .map(|mut sts| {
-            for stx in sts.iter_mut() {
-                flush(stx);
-            }
-            sts.map(|x| (x.freq, x.payload))
+    counts
+        .into_iter()
+        .map(|(_, parts, bands)| {
+            let whole = |(b, mut band): (usize, Band)| {
+                band.empty(empty);
+                band.flush();
+                let of_band = match b {
+                    0 => &parts[..],
+                    _ if b % 2 == 1 => &parts[..b / 2 + 1],
+                    _ => &parts[b / 2..],
+                };
+                let (mut freq, mut payload) = (band.fix, band.payload);
+                for part in of_band {
+                    for (sym, (f, &n)) in freq.iter_mut().zip(part).enumerate() {
+                        *f = f.wrapping_add(n);
+                        payload += (sym & 15) as u64 * n as u64;
+                    }
+                }
+                (freq, payload)
+            };
+            bands.into_iter().enumerate().map(whole).collect()
         })
         .collect()
 }
@@ -709,12 +898,18 @@ mod tests {
                         blk[1 + (rnd() % 20) as usize] = -7;
                     }
                 }
-                // padding columns stay whatever; they must be ignored
+                // DC is not an AC entry, whatever its value
+                blk[0] = (rnd() % 3) as i16 - 1;
+            }
+            // padding columns hold junk; they must be ignored
+            for blk in &mut blocks[by * bw + aw..(by + 1) * bw] {
+                blk.fill(9);
             }
         }
         let c = Component {
             blocks,
-            raw: Vec::new(),
+            raw: Default::default(),
+            ac_freq: [0; 256],
             table_class: 0,
             bw,
             aw,
@@ -722,11 +917,16 @@ mod tests {
             h: 1,
             v: 1,
             qt_id: 0,
-            e_low: 0.0,
-            e_all: 0.0,
-            energy: false,
         };
         let s = sparse_ac(&c);
+        // Allocated at exactly the right size (no doubling slack at the
+        // encoder's peak), and the parallel build agrees.
+        assert_eq!(s.entries.capacity(), s.entries.len());
+        for threads in [2, 3, 7] {
+            let p = sparse_ac_par(&c, threads);
+            assert_eq!((&p.offsets, &p.entries), (&s.offsets, &s.entries));
+            assert_eq!(p.entries.capacity(), p.entries.len());
+        }
         for &(ss, se) in &[(1usize, 63usize), (1, 5), (6, 63), (1, 2), (3, 63)] {
             for al in 0u8..=2 {
                 let mut dense = Vec::new();
@@ -738,24 +938,59 @@ mod tests {
             for al in 0u8..=1 {
                 let mut dense = Vec::new();
                 for_each_ac_refine_symbol(&c, ss, se, al, |a, b, cc| dense.push((a, b, cc)));
+                // Packed correction bits are unpacked to one per entry.
                 let mut sp = Vec::new();
-                for_each_ac_refine_symbol_sparse(&s, ss, se, al, |a, b, cc| sp.push((a, b, cc)));
+                for_each_ac_refine_symbol_sparse(&s, ss, se, al, |a, b, cc| match a {
+                    Some(_) => sp.push((a, b, cc)),
+                    None => sp.extend((0..b).rev().map(|i| (None, 1, (cc >> i) & 1))),
+                });
                 assert_eq!(dense, sp, "refine ss={ss} se={se} al={al}");
-            }
-        }
-        // fused stats must equal three separate passes
-        for &(ss, se) in &[(1usize, 63usize), (1, 8), (9, 63)] {
-            let all = ac_band_stats_all_al(&s, ss, se);
-            for al in 0u8..=2 {
                 let mut freq = [0u32; 256];
                 let mut payload = 0u64;
-                for_each_ac_band_symbol_sparse(&s, ss, se, al, |sym, n, _| {
-                    freq[sym as usize] += 1;
+                for &(sym, n, _) in &dense {
+                    if let Some(sym) = sym {
+                        freq[sym as usize] += 1;
+                    }
                     payload += n as u64;
-                });
-                assert_eq!(all[al as usize].0, freq, "fused freq al={al}");
-                assert_eq!(all[al as usize].1, payload, "fused payload al={al}");
+                }
+                let stats = ac_refine_stats(&s, ss, se, al);
+                assert_eq!(
+                    stats,
+                    (freq, payload),
+                    "refine stats ss={ss} se={se} al={al}"
+                );
             }
+        }
+        // Bands counted together must equal a pass for each.
+        fn check<const N: usize>(s: &SparseAc, splits: [usize; N]) {
+            let mut bands = vec![(1, 63)];
+            bands.extend(splits.iter().flat_map(|&sp| [(1, sp), (sp + 1, 63)]));
+            let mut stats = split_stats(s, splits, 0..3);
+            assert_eq!(split_stats(s, splits, 1..3), stats[1..]);
+            for (al, stats) in stats.drain(..).enumerate() {
+                assert_eq!(stats.len(), bands.len());
+                for (&(ss, se), stats) in bands.iter().zip(stats) {
+                    let mut freq = [0u32; 256];
+                    let mut payload = 0u64;
+                    for_each_ac_band_symbol_sparse(s, ss, se, al as u8, |sym, n, _| {
+                        freq[sym as usize] += 1;
+                        payload += n as u64;
+                    });
+                    assert_eq!(stats, (freq, payload), "{splits:?} ss={ss} se={se} al={al}");
+                }
+            }
+        }
+        check(&s, []);
+        check(&s, [2, 5, 8]);
+        check(&s, [1, 17, 40, 62]);
+        // Runs of empty blocks around the longest one that can be coded, at
+        // the start, between two blocks and at the end.
+        for n in [0, 1, 32766, 32767, 32768, 65534, 65535, 100_000] {
+            let mut offsets = vec![0; n + 1];
+            offsets.extend(vec![2; n + 1]);
+            offsets.extend(vec![3; n + 1]);
+            let entries = vec![(3, -5), (63, 1), (9, 2)];
+            check(&SparseAc { offsets, entries }, [2, 5, 8]);
         }
     }
 }

@@ -24,19 +24,42 @@ pub(crate) const BASE_QT_CHROMA: [u16; 64] = [
     99, 99, 99, 99, 99, 99, 99, 99,
 ];
 
-// The Photo preset's base quantization table: one table for both luma and
-// chroma. Widely used numeric data — provenance in THIRD_PARTY.md; values
-// read from the DQT of a quality-50 encode, where the scaling is exactly 1x.
+// The Photo preset's base tables. They began as one widely used table
+// (provenance in THIRD_PARTY.md) and were reshaped by search: with g the
+// geometric mean of its AC steps, each step v became
+//   luma   0.84  * v * (v / g)^-0.5, * 0.75 where row + column <= 2
+//   chroma 0.756 * v * (v / g)^-0.3, * 1.15 there
+// with the DC step only scaled. That is, flatter: high frequencies finer.
+// DC and the steps where row + column <= 2 were then set by hand, finer:
+// smaller files for photographs, and smooth gradients no longer lost.
+// The search minimized size at equal SSIMULACRA2, DSSIM and butteraugli
+// (3-norm) together, over qualities 40 to 97 at 4:2:0, on Kodak, CLIC 2020
+// professional and rendered pages; the steps set by hand also saw a few
+// CLIC 2020 mobile photos. On images not used for either (48 other mobile
+// photos, 10 other pages), sizes changed by -7.8/-1.5/+0.1% and
+// -6.5/-5.2/-8.4% at equal SSIMULACRA2/DSSIM/butteraugli.
 #[rustfmt::skip]
-pub(crate) const BASE_QT_PHOTO: [u16; 64] = [
-    16,  16,  16,  18,  25,  37,  56,  85,
-    16,  17,  20,  27,  34,  40,  53,  75,
-    16,  20,  24,  31,  43,  62,  91, 135,
-    18,  27,  31,  40,  53,  74, 106, 156,
-    25,  34,  43,  53,  69,  94, 131, 189,
-    37,  40,  62,  74,  94, 124, 169, 238,
-    56,  53,  91, 106, 131, 169, 226, 255,
-    85,  75, 135, 156, 189, 238, 255, 255,
+pub(crate) const BASE_QT_PHOTO_LUMA: [u16; 64] = [
+    10,  14,  20,  28,  33,  40,  49,  61,
+    14,  20,  30,  34,  39,  42,  48,  57,
+    20,  30,  32,  37,  43,  52,  63,  77,
+    28,  34,  37,  42,  48,  57,  68,  82,
+    33,  39,  43,  48,  55,  64,  76,  91,
+    40,  42,  52,  57,  64,  74,  86, 102,
+    49,  48,  63,  68,  76,  86,  99, 105,
+    61,  57,  77,  82,  91, 102, 105, 105,
+];
+
+#[rustfmt::skip]
+pub(crate) const BASE_QT_PHOTO_CHROMA: [u16; 64] = [
+    10,  16,  20,  20,  25,  33,  44,  58,
+    16,  20,  21,  26,  31,  34,  42,  54,
+    20,  21,  24,  29,  36,  47,  61,  81,
+    20,  26,  29,  34,  42,  53,  68,  89,
+    25,  31,  36,  42,  50,  63,  79, 102,
+    33,  34,  47,  53,  63,  76,  94, 120,
+    44,  42,  61,  68,  79,  94, 116, 126,
+    58,  54,  81,  89, 102, 120, 126, 126,
 ];
 
 #[rustfmt::skip]
@@ -53,6 +76,20 @@ pub(crate) const ZIGZAG: [usize; 64] = [
 
 /// Conventional quality scaling of a base table (quality 50 = the table).
 pub(crate) fn scaled_quant_table(base: &[u16; 64], quality: u8) -> [u16; 64] {
+    scaled(base, quality, 100)
+}
+
+/// [`scaled_quant_table`] for the Photo tables. Above quality 80 the steps
+/// shrink a little slower than by convention, up to 1.28 times as large
+/// from 95 on: with it, a quality number means about the same measured
+/// quality as with the tables used up to 0.20.
+pub(crate) fn scaled_photo_table(base: &[u16; 64], quality: u8) -> [u16; 64] {
+    let over = quality.clamp(80, 95) as u32 - 80;
+    scaled(base, quality, 100 + over * 28 / 15)
+}
+
+/// `percent` multiplies the steps besides.
+fn scaled(base: &[u16; 64], quality: u8, percent: u32) -> [u16; 64] {
     let scale = if quality < 50 {
         5000 / quality as u32
     } else {
@@ -60,7 +97,7 @@ pub(crate) fn scaled_quant_table(base: &[u16; 64], quality: u8) -> [u16; 64] {
     };
     let mut out = [0u16; 64];
     for (o, &b) in out.iter_mut().zip(base) {
-        *o = ((b as u32 * scale + 50) / 100).clamp(1, 255) as u16;
+        *o = ((b as u32 * scale * percent + 5000) / 10000).clamp(1, 255) as u16;
     }
     out
 }

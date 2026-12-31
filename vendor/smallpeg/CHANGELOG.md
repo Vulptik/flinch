@@ -5,6 +5,313 @@ entries before it record development that preceded publication.
 
 ## Unreleased
 
+## 0.22.0
+
+JPEG XL conversion is no longer experimental, and its files are smaller.
+Encoding takes a third less memory, and lossless optimization less time.
+Nothing that worked before needs a change, except command lines that wrote
+a JPEG under another format's name.
+
+- JPEG XL conversion (`jpeg_to_jxl`, and `toJxl` on npm) is no longer
+  experimental: the functions are as stable as the rest of the library.
+  The bytes they write may still change in any release.
+- JPEG XL files are smaller: most photographs and documents by up to 1%,
+  photographs full of fine detail by 2 to 6%, ones that had been saved as
+  JPEG before by 2 to 10%, and sheet music, the best case found, by 8 to
+  13%. Of small files, about 1 in 20 grows, by up to 3% (some 100 bytes).
+- Converting to JPEG XL takes 6 to 10% less time in native builds for most
+  images measured, and 2 to 13% less in WebAssembly.
+- With the `parallel` feature, `jpeg_to_jxl` uses several threads. On one
+  machine an 8-megapixel photo took 69 ms with four threads and 152 ms with
+  one, a page of text 7.5 and 13 ms. The files are the same.
+  `JxlOptions::threads` sets the number, as `Encoder::threads` does; with 1
+  it starts none.
+- Lossless optimization takes 10 to 13% less time for most images measured,
+  and 12 to 22% less in WebAssembly. The files are the same.
+- Encoding takes about a third less memory for photographs: 6.5 bytes per
+  pixel instead of 9.8, and 13 instead of 19.6 at 4:4:4. In WebAssembly a
+  12-megapixel photo takes 78 MB instead of 117. Noise takes
+  about as much as before, or in WebAssembly up to 20% more if gray. Small
+  or nearly empty images take a few percent more time to encode.
+- The `smallpeg` command writes a JPEG XL file when the output's name ends
+  in `.jxl`. It used to put a JPEG under that name, as it did for `.png`,
+  `.webp` and the like; the names of other common image formats are refused
+  now.
+- npm: `whyNot(jpeg, "toJxl")` from `smallpeg/jxl` and its worker says why
+  `toJxl` returned `undefined`: `"not-jpeg"`, `"damaged"`, `"unsupported"`
+  or `"too-large"`.
+- `jpeg_to_jxl` gives `Error::Unsupported`, not `Damaged`, for a JPEG with a
+  zero in a quantization table: the file is whole, but JPEG XL cannot store
+  that.
+- The command takes `-q` for `--quality`, and says so when the folder of the
+  output does not exist or cannot be written to.
+- The documentation lists the JPEGs that are not converted to JPEG XL, and
+  says that `strip_metadata` loses an orientation that only the XMP has.
+
+## 0.21.0
+
+Smaller files at equal quality, and errors that say why. Rust code that reads
+JPEGs needs small changes; the npm functions work as before.
+
+- `Encoder` makes smaller files at equal quality with its default tables:
+  on images not used to choose them, 1.5% (DSSIM) to 8% (SSIMULACRA2) for
+  photographs at 4:2:0, with butteraugli unchanged, and 5 to 8% for
+  rendered documents. The `Photo` tables for luma and chroma now differ,
+  for RGB, grayscale and CMYK.
+- With the same quality number, part of that gain goes into better quality
+  instead of size. At the default 80, four full-size photographs came out
+  from 1% smaller to 2% larger and scored higher with SSIMULACRA2; copies
+  scaled down to 1200 pixels came out 4 to 10% larger. Above 90, files are 3 to 20% larger, and
+  better. Smooth gradients show less banding and come out up to about 30%
+  larger, more than that above 90; such files are small to begin with.
+  If size matters more to you, lower the number a
+  little.
+- `Encoder` no longer computes images that look like smooth gradients a
+  second time, which seldom changed the file of a photograph. Where it
+  did, the file is now larger and better at the same quality number. With
+  `AnnexK`, smooth gradients are 1 to 2% larger at equal quality.
+- White paper stays white: at many qualities up to about 50, areas of pure
+  white decoded as 254 or a little less, and paper in CMYK files likewise.
+  At those qualities, and with `AnnexK` at some up to 70, files change by
+  up to about 2% in size. CMYK files can be up to about 7% larger, and
+  more if they are very smooth. At some of these qualities pure black now decodes as 1 instead
+  of 0 in gray and RGB files.
+- `Photo` is now the better preset for documents and scans too; the
+  documentation recommended `AnnexK` for them.
+- **Breaking (Rust):** functions that read a JPEG say why they refuse one.
+  They return `Result<_, Error>` instead of `Option<_>`, where `Error` is
+  `NotJpeg`, `Damaged`, `Unsupported` or `TooLarge`: `decode_jpeg`,
+  `decode_cmyk`, `optimize_jpeg`, `optimize_jpeg_baseline`, `upright_jpeg`
+  and `jpeg_to_jxl`, their `_with` variants, `strip_metadata` and
+  `jpeg_info`. Which files are refused has not changed, apart from
+  the kind below and, by `jpeg_info`, JPEG-LS. For the old behavior, add `.ok()`. In the npm package, the functions still
+  return `undefined`.
+- npm: `whyNot(jpeg, "decode")` tells why a function returned `undefined`:
+  `"not-jpeg"`, `"damaged"`, `"unsupported"` or `"too-large"`.
+- The `smallpeg` command tells a damaged file from an unsupported one, and
+  says so when a CMYK file can only be made smaller as it is.
+- `optimize_jpeg`, `optimize_jpeg_baseline` and `upright_jpeg` refuse a file
+  without a quantization table for one of its components. Some decoders open
+  such a file when no scan codes that component, but not what came out.
+- On 32-bit systems, sizes whose number of samples does not fit in 32 bits
+  are told from the length of the pixels given: `Encoder`, the resizing
+  functions, `crop` and `apply_orientation` panic as documented, where a
+  wrong length could pass. Resizing to such a size panics too, instead of
+  returning an image cut short.
+- The same image and settings give the same file on every system. In about
+  1 in 15,000 generated images, `Encoder` wrote other bytes on macOS than on
+  npm, because the system's logarithm and power functions round
+  differently. `jpeg_to_jxl` had the
+  same difference; in about 1 in 3,500 it now writes another file than
+  0.20.0 did, up to 73 bytes smaller or 27 larger.
+- npm: bundling `smallpeg/worker` with webpack no longer warns about a
+  "critical dependency".
+
+## 0.20.0
+
+- npm: a command. `npx smallpeg photo.jpg -o smaller.jpg` makes a JPEG
+  smaller without changing a pixel; `--quality`, `--max-width` and
+  `--max-height` encode it again.
+- The npm package is about 43% smaller, 218 KB to download and 0.6 MB
+  installed: Node and the browser share their `.wasm` files, in `web/` and
+  `jxl-web/`.
+- `Encoder` makes documents and screenshots about 1.6% smaller at the
+  same quality on average, and white pages with paper noise 4 to 5%, by
+  matching the deringing to the contrast of each block. Photos come out
+  the same.
+- JPEG XL (experimental): photos with a lot of detail come out up to 1%
+  smaller, as `jpeg_to_jxl` keeps up to 128 sets of statistics instead of
+  64.
+- Baseline files are a little smaller when a side is not a multiple of 16
+  pixels, from `Encoder` and from `optimize_jpeg_baseline`: the blocks
+  that only fill up the last row and column are coded as cheaply as they
+  can be. No visible pixel changes.
+- JPEG XL (experimental): color profiles with sampled curves take less
+  room. The common sRGB profile of 3,144 bytes takes about 1,000 bytes
+  instead of 2,600.
+- `Encoder` writes the quantization table once when luma and chroma share
+  it, as they do by default with chroma subsampling up to quality 60, and
+  for some images above: 69 bytes less, 1 to 2% of a small thumbnail.
+- Resizing gives the same bytes on every system. About one sample in a
+  million used to differ by 1 between, for example, macOS and npm, because
+  the system's sine and power functions round differently; output can
+  differ from 0.19.0's by as much.
+- Small images take much less time, with the same output: `Encoder` and
+  `optimize_jpeg` take about half the time for a 160x120 thumbnail.
+  Building the Huffman tables was most of the work.
+- npm: the first `encode` after loading takes 15 to 35% less time, and
+  later ones 5 to 20% less, more for small images.
+- `encode_cmyk` takes less memory, with the same output: 18 bytes per pixel
+  instead of 21 for YCCK with 4:2:0, and 26 instead of 28 otherwise.
+- `optimize_jpeg`, `optimize_jpeg_baseline` and `upright_jpeg` take JPEGs
+  with any component ids, such as the letters R, G, B of files coded in
+  RGB. They were refused, because the ids used to be rewritten.
+- `upright_jpeg` turns images whose EXIF orientation comes after the frame
+  header, as browsers and macOS do, and `jpeg_info` and `jpeg_to_jxl`
+  read it. Such a file came out lying on its side.
+
+## 0.19.0
+
+Resizing, decoding and the JPEG XL conversion are faster, and resizing
+and the conversion take less memory. The API is unchanged; the changes in
+output are listed below.
+
+- Resizing takes far less memory and is faster, with the same output. It
+  keeps the few source rows under the filter instead of the whole image
+  filtered in one direction: halving a 12-megapixel photo peaks at 10 MB
+  instead of 83. The linear-light functions look the sRGB curve up in a
+  table. On npm the first `resize` of a page gains the most.
+- Resizing to the size an image already has returns a copy at once, as
+  happens when `fit_within` finds that the image fits.
+- Decoding takes less time, with the same pixels: about a quarter less on
+  npm, and in Rust 6% less for photos of 8 to 12 megapixels and 13 to 22%
+  less at 100 megapixels.
+- `apply_orientation` turns a photo by 90° in about a third of the time.
+- JPEG XL (experimental): `jpeg_to_jxl` takes about a third less memory
+  (4 to 12 bytes per pixel, from 5 to 20) and a quarter less time. For a
+  few images, mostly smooth gradients, the file differs from 0.18.1's by
+  some bytes in either direction; the image and the JPEG it gives back
+  are the same.
+- JPEG XL: JPEGs whose component ids are not 1, 2, 3 or 0, 1, 2 are
+  converted, where they were refused for no reason.
+- `upright_jpeg` no longer leaves a sideways EXIF thumbnail in an image it
+  turned: the thumbnail is unlinked, and viewers make their own. The index
+  (MPF) of the appended images it drops goes too.
+- `optimize_jpeg_baseline` and the other lossless functions write a file
+  with 16-bit quantization tables as extended sequential (SOF1), not as
+  baseline, which does not allow them. Only that marker changes.
+- The lossless functions keep the component ids of the file. They wrote
+  0, 1, 2 as 1, 2, 3, and macOS then showed some RGB files (an Adobe
+  segment saying so, no JFIF segment) in other colors.
+- npm: `resize` weights the color of RGBA pixels by their alpha. A canvas
+  holds black under transparent pixels, and that black used to darken the
+  edges of a logo or icon made smaller. Images without transparency come
+  out as before. Four channels that are not RGBA are no longer filtered
+  independently, unless the fourth is 255 throughout.
+- npm: `encode` takes a fifth less memory for RGBA pixels, and the
+  WebAssembly modules are smaller, without the names of their functions.
+
+## 0.18.1
+
+Decoding takes less memory. The API is unchanged.
+
+- Decoding to pixels (`decode_jpeg`, `decode_cmyk`) takes little more
+  memory than the output, for progressive files too: it goes through the
+  file a few rows at a time instead of keeping the whole image's
+  coefficients. The peak, output included, drops from 7 to about 3.1
+  bytes per pixel for RGB 4:4:4, 4.5 to 3.1 for 4:2:0, 3 to 1.1 for
+  grayscale and 9 to 4.2 for CMYK (for large images). The output is
+  unchanged.
+- The examples in the READMEs run as they are.
+
+## 0.18.0
+
+Color profiles can be carried from one JPEG to the next, and unusual
+files are read in the colors other decoders show.
+
+- New: `jpeg_icc_profile` reads the color profile of a JPEG, to hand to
+  `Encoder::icc_profile` when its pixels are encoded again. On npm,
+  `iccProfile(jpeg)` and the `iccProfile` option of `encode`, which could
+  not attach a profile before. The examples that shrink a photo use them:
+  as they were, they changed the colors of Display P3 photos.
+- The decoders and `jpeg_to_jxl` decide how the colors are coded (YCbCr
+  or RGB, YCCK or CMYK) by the JFIF and Adobe segments before the first
+  scan only, as mainstream decoders do, and ignore a JFIF segment too
+  short to hold its fields. Files with such segments further back, or
+  with a cut-off one, could decode to other colors.
+- `jpeg_to_jxl` does not use a color profile that comes after the first
+  scan, as most viewers of the JPEG do not either. The reconstruction
+  data still has it.
+
+## 0.17.4
+
+Fixes from a review of the whole library, most of them for unusual files.
+The API is unchanged.
+
+- `optimize_jpeg` and `optimize_jpeg_baseline` keep what follows the end
+  of the image, such as the HDR gain map, second image or video some
+  phones append, and correct an MPF index for the new length. Before,
+  that data was dropped without notice. `strip_metadata` still removes
+  it, and `upright_jpeg` drops it when it turns the image, which is now
+  documented.
+- The lossless functions return `None` for two kinds of unusual files
+  they damaged: files with more than 10 blocks per MCU over all
+  components, each in a scan of its own, came out as files that other
+  decoders refuse; and progressive files that stop before the last scans
+  could look different, as decoders may smooth those.
+- `strip_metadata` removes the thumbnail a JFIF header can hold, and
+  anything after the fields of an Adobe segment.
+- npm: `createWorker` works in Safari and Firefox too when the package is
+  loaded as it is, unbundled, from another origin (a CDN).
+- JPEG XL: a color profile that is damaged, for another kind of image (a
+  grayscale profile in a color JPEG, for example) or of a kind some
+  decoders cannot use, and an empty Exif segment, now stay in the reconstruction data only. Some software could
+  not open the result, or showed it in gray.
+- npm: `toJxl` of `smallpeg/jxl/worker` no longer copies a JPEG over the
+  512 MB limit to the worker only to refuse it there. The answer is the
+  same.
+
+## 0.17.3
+
+Decoding takes less memory, and files with partly interleaved scans are
+now read. The API is unchanged.
+
+- Decoding to pixels (`decode_jpeg`, `decode_cmyk`) takes less memory:
+  each component's coefficients are let go as soon as its samples are
+  made, before the output is allocated. Peak memory including the output
+  drops from 12 to 7 bytes per pixel for RGB 4:4:4, 7.5 to 4.5 for
+  4:2:0, 4 to 3 for grayscale and 16 to 9 for CMYK. The output is
+  unchanged.
+- JPEG XL: output past the limits of level 5, more than 2^28 pixels
+  (possible with `Limits::max_pixels` raised) or a color profile over
+  4 MiB, now says it is level 10 with a `jxll` box, and so always comes
+  in a container. Before, such files claimed level 5 by saying nothing.
+  Other output is unchanged.
+- Files with a scan that interleaves only some of the components (for
+  example the luma DC alone, then both chroma DCs together) are now read
+  by every function, where before they were refused. Some encoders write
+  these with a non-default scan script.
+- The documentation of `Limits` gives the new memory figures for
+  decoding, and separate ones for `optimize_jpeg` and `upright_jpeg`,
+  which take more than decoding does.
+
+## 0.17.2
+
+Encoding takes less memory. The output is byte-identical to 0.17.1 and
+the API is unchanged.
+
+- Encoding takes less memory at high quality: at most about 22 bytes per
+  pixel besides the input, down from 24 to 34 depending on the image
+  size (quality 100, 4:4:4, noise; one thread). The coefficient lists
+  and the progressive output were grown by doubling; they are now
+  allocated at their final size. With the `parallel` feature the bands
+  no longer keep copies alongside the merged result, and the scans add
+  at most the size of the output. In WebAssembly this lets a
+  100-megapixel image at quality 100 and full color encode instead of
+  running out of memory.
+- Images that come out as smooth gradients above quality 60 are
+  quantized a second time with another table, and both results were held
+  at once: about 36 bytes per pixel at 4:4:4 (52 for CMYK). The first is
+  now let go before the second is made, which brings them in line with
+  other images (about 20 and 28).
+- npm: the docs explain how to use `smallpeg/worker` and
+  `smallpeg/jxl/worker` with bundlers that do not handle
+  `new URL(..., import.meta.url)`, such as esbuild.
+
+## 0.17.1
+
+Faster progressive encoding and lossless re-coding. The output is
+byte-identical to 0.17.0 and the API is unchanged.
+
+- `optimize_jpeg` and progressive encoding price and write the AC
+  refinement scans and the band statistics of the scan search with bit
+  masks instead of walking every coefficient. On photos of 6 to 12
+  megapixels, on one core of an Apple M6, `optimize_jpeg` takes 30 to
+  40% less time and progressive encoding 4 to 15% less.
+- `optimize_jpeg` writes the baseline candidate only when its length
+  can still beat the progressive one, as the encoder already did. The
+  chosen output does not change.
+
 ## 0.17.0
 
 New in the npm package: `smallpeg/jxl`, the experimental JPEG to JPEG XL

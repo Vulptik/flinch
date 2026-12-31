@@ -2,11 +2,12 @@
 
 smallpeg is licensed under MIT OR Apache-2.0 and contains no third-party code.
 
-## Photo-preset quantization table
+## Photo-preset quantization tables
 
-The `QuantPreset::Photo` base table is the JPEG quantization table that
-ImageMagick ships as its default (other encoders offer the same table as a
-selectable preset), used here as numeric data.
+The `QuantPreset::Photo` base tables were reshaped by smallpeg's own
+measurements, starting from the JPEG quantization table that ImageMagick
+ships as its default (other encoders offer the same table as a selectable
+preset), used as numeric data.
 
 ## Clipped-pixel deringing (technique only)
 

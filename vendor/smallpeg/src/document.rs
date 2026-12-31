@@ -1,8 +1,9 @@
 //! Assembling a complete JPEG from quantized components: trellis
 //! passes, then the baseline and progressive candidates.
 
-use crate::component::Component;
+use crate::component::{Component, flatten_padding, round};
 use crate::huffman::{BitWriter, HuffTable, build_huff_table, emit_dht};
+use crate::math::{exp, ln, pow};
 use crate::progressive::encode_progressive_scans;
 use crate::quant::ZIGZAG;
 use crate::symbols::{category, for_each_symbol, symbol_stats};
@@ -20,14 +21,13 @@ pub(crate) fn encode_document(
     chroma_lambda_scale: f32,
     freq_gamma: f32,
     progressive: bool,
-    lambda_gate: bool,
     deadzone: (f32, f32),
     aq_lite: (f32, f32, f32, f32),
     jfif: bool,
     threads: usize,
     stop: &(dyn Fn() -> bool + Sync),
 ) -> Option<Vec<u8>> {
-    let blocks = comps.iter().map(|c| c.blocks.len()).sum();
+    let blocks = comps.iter().map(|c| c.raw.len()).sum();
     let threads = crate::parallel::threads(threads, blocks);
     // Trellis distortion weights per quant table (zigzag order); gamma 0
     // leaves every weight at exactly 1.0, i.e. plain step units.
@@ -36,9 +36,9 @@ pub(crate) fn encode_document(
         .map(|qt| {
             let mut wv = [1f32; 64];
             if freq_gamma != 0.0 {
-                let gm = (qt.iter().skip(1).map(|&q| (q as f32).ln()).sum::<f32>() / 63.0).exp();
+                let gm = exp(qt.iter().skip(1).map(|&q| ln(q as f32)).sum::<f32>() / 63.0);
                 for k in 1..64 {
-                    wv[k] = (qt[ZIGZAG[k]] as f32 / gm).powf(freq_gamma);
+                    wv[k] = pow(qt[ZIGZAG[k]] as f32 / gm, freq_gamma);
                 }
             }
             wv
@@ -46,7 +46,25 @@ pub(crate) fn encode_document(
         .collect();
     // Pass 1: symbol statistics from plain rounding.
     let n_tables = comps.iter().map(|c| c.table_class).max().unwrap_or(0) * 2 + 2;
-    let (freqs, _) = symbol_stats(&comps, order, n_tables, threads);
+    let mut freqs = vec![[0u32; 256]; n_tables];
+    for c in &comps {
+        for (sum, n) in freqs[c.table_class * 2 + 1].iter_mut().zip(&c.ac_freq) {
+            *sum += n;
+        }
+    }
+    // The DC values in coding order. They are read here, before the trellis
+    // for the AC values reuses the memory they are in.
+    let mut dcs: Vec<Vec<f32>> = comps
+        .iter()
+        .map(|c| Vec::with_capacity(c.raw.len()))
+        .collect();
+    for &(ci, bi) in order {
+        let c = &comps[ci];
+        let dc = c.raw.dc(bi);
+        let prev = dcs[ci].last().map_or(0, |v| round(*v) as i32);
+        freqs[c.table_class * 2][category(round(dc) as i32 - prev) as usize] += 1;
+        dcs[ci].push(dc);
+    }
 
     // Trellis pass: re-decide every AC coefficient against rate estimates
     // derived from pass 1, then redo the statistics for the final tables.
@@ -67,17 +85,13 @@ pub(crate) fn encode_document(
             let mut logs = vec![0f32; c.raw.len()];
             let mut sum = 0f64;
             for (bi, raw) in c.raw.iter().enumerate() {
-                let mut a = 0f32;
-                for k in 1..64 {
-                    let e = raw[k] * qt[ZIGZAG[k]] as f32;
-                    a += e * e;
-                }
-                logs[bi] = (a + 1.0).ln();
+                let a = crate::component::ac_activity(&raw, qt);
+                logs[bi] = ln(a + 1.0);
                 sum += logs[bi] as f64;
             }
             let mbar = (sum / logs.len() as f64) as f32;
             logs.iter()
-                .map(|&m| (dz_alpha * (m - mbar)).exp().clamp(1.0, dz_cap))
+                .map(|&m| exp(dz_alpha * (m - mbar)).clamp(1.0, dz_cap))
                 .collect()
         })
         .collect();
@@ -91,15 +105,11 @@ pub(crate) fn encode_document(
                 return Vec::new();
             }
             let qt = &qts[c.qt_id as usize];
-            let n = c.blocks.len();
+            let n = c.raw.len();
             let bh = n / c.bw;
             let mut var = vec![0f32; n];
             for (bi, raw) in c.raw.iter().enumerate() {
-                let mut a = 0f32;
-                for k in 1..64 {
-                    let e = raw[k] * qt[ZIGZAG[k]] as f32;
-                    a += e * e;
-                }
+                let a = crate::component::ac_activity(&raw, qt);
                 var[bi] = a / 64.0;
             }
             let mut m = vec![aq_boost; n];
@@ -136,97 +146,31 @@ pub(crate) fn encode_document(
         })
         .collect();
 
-    let run_trellis = |comps: &mut Vec<Component>, mult: f32| {
-        for (ci, c) in comps.iter_mut().enumerate() {
-            let bits = &ac_bits[c.table_class];
-            let wt = &freq_wts[c.qt_id as usize];
-            let lam = lambda
-                * mult
-                * if c.table_class == 1 {
-                    chroma_lambda_scale
-                } else {
-                    1.0
-                };
-            let m = &mults[ci];
-            // Blocks are independent, so chunks of them on separate threads
-            // produce byte-identical output in any interleaving.
-            let chunk = c.blocks.len().div_ceil(threads).max(1);
-            let (raw, aqm) = (&c.raw, &aq_mults[ci]);
-            let chunks = c
-                .blocks
-                .chunks_mut(chunk)
-                .zip(raw.chunks(chunk))
-                .enumerate();
-            crate::parallel::for_each(chunks, |(t, (bch, rch))| {
-                let base = t * chunk;
-                for (i, (blk, rw)) in bch.iter_mut().zip(rch).enumerate() {
-                    let mut lb = if m.is_empty() { lam } else { lam * m[base + i] };
-                    if !aqm.is_empty() {
-                        lb *= aqm[base + i];
-                    }
-                    trellis_ac(rw, blk, bits, lb, wt);
-                }
-            });
-        }
-    };
-
-    // Per-image lambda escalation for gradient-like content. Under the
-    // fine-grained tables the default lambda is measurably too
-    // conservative on smooth gradients (a 2x lambda sits on a strictly
-    // better equal-PSNR curve there), while on noise and photos it only
-    // trades quality away. The two are separated by where the AC energy
-    // lives: gradients concentrate it in the first couple of zigzag
-    // positions, noise spreads it across the spectrum.
-    let (mut nz, mut e_low, mut e_all) = (0usize, 0f64, 0f64);
-    let mut nblocks = 0usize;
-    for c in &comps {
-        nblocks += c.blocks.len();
-        for (blk, raw) in c.blocks.iter().zip(&c.raw) {
-            nz += blk[1..].iter().filter(|&&v| v != 0).count();
-            for k in 1..64 {
-                let e = (raw[k] * raw[k]) as f64;
-                e_all += e;
-                if k <= 2 {
-                    e_low += e;
-                }
+    for (ci, c) in comps.iter_mut().enumerate() {
+        let bits = &ac_bits[c.table_class];
+        let wt = &freq_wts[c.qt_id as usize];
+        let lam = lambda
+            * if c.table_class == 1 {
+                chroma_lambda_scale
+            } else {
+                1.0
+            };
+        let m = &mults[ci];
+        let aqm = &aq_mults[ci];
+        c.blocks = std::mem::take(&mut c.raw).quantize(threads, |bi, raw| {
+            let mut lb = if m.is_empty() { lam } else { lam * m[bi] };
+            if !aqm.is_empty() {
+                lb *= aqm[bi];
             }
-        }
-    }
-    let gradient_like =
-        lambda_gate && nz as f64 / nblocks as f64 <= 6.0 && e_all > 0.0 && e_low / e_all >= 0.75;
-    run_trellis(&mut comps, 1.0);
-    if gradient_like {
-        // Try 2x; accept if the true pixel-domain AC error stays within
-        // ~0.3 dB (the equal-PSNR win on gradient content was validated
-        // curve-level with a lambda sweep). Keep a copy of the
-        // 1x coefficients so rejection is a memcpy, not a third trellis.
-        let dist = |comps: &Vec<Component>| -> f64 {
-            let mut d = 0f64;
-            for c in comps.iter() {
-                let qt = &qts[c.qt_id as usize];
-                for (blk, raw) in c.blocks.iter().zip(&c.raw) {
-                    for k in 1..64 {
-                        let e = (raw[k] - blk[k] as f32) as f64 * qt[ZIGZAG[k]] as f64;
-                        d += e * e;
-                    }
-                }
-            }
-            d
-        };
-        let d_base = dist(&comps);
-        let saved: Vec<Vec<[i16; 64]>> = comps.iter().map(|c| c.blocks.clone()).collect();
-        run_trellis(&mut comps, 2.0);
-        let d2 = dist(&comps);
-        // 0.3 dB allowance: 10^(0.03) ~= 1.0715.
-        if d2 > d_base.max(f64::MIN_POSITIVE) * 1.0715 {
-            for (c, blocks) in comps.iter_mut().zip(saved) {
-                c.blocks = blocks;
-            }
-        }
+            let mut blk = [0; 64];
+            trellis_ac(raw, &mut blk, bits, lb, wt);
+            blk
+        });
     }
     if stop() {
         return None;
     }
+
     // DC trellis: the DC coefficients form per-component DPCM chains, so
     // the rate of block i depends on block i-1's choice — a Viterbi pass
     // over candidates {round-1, round, round+1} per block. Rate uses the
@@ -256,7 +200,7 @@ pub(crate) fn encode_document(
                 let sct = category(cur - prev);
                 bits[sct as usize] + sct as f32
             };
-            let t0: Vec<f32> = chain.iter().map(|&bi| comps[ci].raw[bi][0]).collect();
+            let t0 = &dcs[ci];
             let r0: Vec<i32> = t0.iter().map(|t| t.round() as i32).collect();
             // MCU padding blocks are invisible; their distortion is free.
             let vis: Vec<bool> = chain
@@ -304,11 +248,9 @@ pub(crate) fn encode_document(
         }
     }
 
-    // The trellis outcome is final; the pre-rounding coefficients are no
-    // longer needed, so free them before the entropy stages run.
-    for c in comps.iter_mut() {
-        c.raw = Vec::new();
-    }
+    drop(dcs);
+
+    flatten_padding(&mut comps, order);
 
     // Headers common to both modes, up to (not including) the SOF marker.
     let mut head = Vec::new();
@@ -322,8 +264,12 @@ pub(crate) fn encode_document(
     }
     // Optional APP1 (EXIF) / APP2 (ICC) segments, pre-rendered.
     head.extend_from_slice(app_markers);
-    // DQT
+    // DQT, each table once: chroma can have the same as luma.
+    let first = |id: usize| qts.iter().position(|q| *q == qts[id]).unwrap_or(id);
     for (id, qt) in qts.iter().enumerate() {
+        if first(id) != id {
+            continue;
+        }
         head.extend_from_slice(&[0xFF, 0xDB, 0x00, 0x43, id as u8]);
         for i in 0..64 {
             head.push(qt[ZIGZAG[i]] as u8);
@@ -341,7 +287,7 @@ pub(crate) fn encode_document(
         for (i, c) in comps.iter().enumerate() {
             out.push(i as u8 + 1);
             out.push((c.h << 4) | c.v);
-            out.push(c.qt_id);
+            out.push(first(c.qt_id as usize) as u8);
         }
     };
 
@@ -380,9 +326,8 @@ pub(crate) fn encode_document(
     let baseline_min_len = base_head.len() + (code_bits + payload).div_ceil(8) as usize + 2;
     let render_baseline = |out: Vec<u8>| -> Vec<u8> {
         let mut writer = BitWriter::new(out);
-        writer
-            .out
-            .reserve((code_bits + payload).div_ceil(8) as usize * 101 / 100 + 64);
+        let bytes = (code_bits + payload).div_ceil(8) as usize;
+        writer.out.reserve(bytes + bytes / 100 + 64);
         for_each_symbol(&comps, order, |tbl, sym, n, bits| {
             let (code, len) = tables[tbl].codes[sym as usize];
             writer.put(code, len);
@@ -406,7 +351,7 @@ pub(crate) fn encode_document(
     // streams and keeping the smaller one is cheap scan optimization.
     let mut prog_head = head;
     emit_sof(&mut prog_head, 0xC2);
-    let prog = encode_progressive_scans(&comps, order, prog_head, threads, stop)?;
+    let prog = encode_progressive_scans(&comps, order, &[1, 2, 3, 4], prog_head, threads, stop)?;
     if prog.len() <= baseline_min_len {
         return Some(prog);
     }

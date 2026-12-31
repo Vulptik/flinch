@@ -8,7 +8,7 @@ pub(super) const PRED_ZERO: u32 = 0;
 pub(super) const PRED_GRADIENT: u32 = 5;
 pub(super) const PRED_WEIGHTED: u32 = 6;
 pub(super) const PROP_STREAM: u32 = 1;
-const PROP_WP: u32 = 15;
+pub(super) const PROP_WP: u32 = 15;
 
 /// A meta-adaptive tree as built: a property threshold splits the values
 /// above it to the left.
@@ -105,7 +105,8 @@ impl Tree {
         t
     }
 
-    fn leaf(&self, props: &[i32; 16]) -> (u32, u32) {
+    /// The predictor and context of the leaf that `props` leads to.
+    pub(super) fn leaf(&self, props: &[i32; 16]) -> (u32, u32) {
         let mut i = 0;
         loop {
             match self.nodes[i] {
@@ -301,14 +302,14 @@ pub(super) fn stream_tokens(
 
 /// Estimated bits to code `h` with its own histogram, the histogram
 /// itself included.
-pub(super) fn hist_cost(h: &[u32; 128]) -> f64 {
+fn hist_cost(h: &[u32; 128]) -> f64 {
     let n: u32 = h.iter().sum();
     if n == 0 {
         return 0.0;
     }
     let mut bits = 24.0;
     for &c in h.iter().filter(|&&c| c > 0) {
-        bits += c as f64 * (n as f64 / c as f64).log2() + 6.0;
+        bits += c as f64 * crate::math::log2(n as f64 / c as f64) + 6.0;
     }
     bits
 }

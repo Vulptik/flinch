@@ -10,7 +10,8 @@ pub(super) struct Bits {
 
 impl Bits {
     pub(super) fn put(&mut self, nbits: u32, v: u64) {
-        debug_assert!(nbits <= 32 && (nbits == 32 || v < 1u64 << nbits));
+        // Fewer than 8 bits wait in `acc`, so 56 more fit.
+        debug_assert!(nbits <= 56 && v < 1u64 << nbits);
         self.acc |= v << self.n;
         self.n += nbits;
         while self.n >= 8 {
@@ -18,6 +19,25 @@ impl Bits {
             self.acc >>= 8;
             self.n -= 8;
         }
+    }
+
+    /// [`put`](Bits::put) for many, (bits, count) each, with at most 32
+    /// bits in one: they are written out four bytes at a time.
+    pub(super) fn put_many(&mut self, items: impl Iterator<Item = (u64, u32)>) {
+        let (mut acc, mut n) = (self.acc, self.n);
+        for (v, nb) in items {
+            // Fewer than 32 bits wait in `acc`, so 32 more fit.
+            debug_assert!(nb <= 32 && v < 1u64 << nb);
+            acc |= v << n;
+            n += nb;
+            if n >= 32 {
+                self.out.extend_from_slice(&(acc as u32).to_le_bytes());
+                acc >>= 32;
+                n -= 32;
+            }
+        }
+        (self.acc, self.n) = (acc, n);
+        self.put(0, 0); // writes the whole bytes among them
     }
 
     pub(super) fn bit(&mut self, b: bool) {
@@ -128,6 +148,32 @@ pub(super) fn pack_signed(v: i32) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::Bits;
+
+    /// `put_many` writes what `put` does, whatever waits before it.
+    #[test]
+    fn put_many_is_put() {
+        let items: Vec<(u64, u32)> = (0..200u32)
+            .map(|i| {
+                let nb = i * 13 % 33;
+                (
+                    0x9E37_79B9_7F4A_7C15u64.rotate_left(i) & ((1 << nb) - 1),
+                    nb,
+                )
+            })
+            .collect();
+        for lead in 0..8u32 {
+            for count in [0, 1, 2, 3, 50, 200] {
+                let (mut a, mut b) = (Bits::default(), Bits::default());
+                a.put(lead, (1 << lead) - 1);
+                b.put(lead, (1 << lead) - 1);
+                a.put_many(items[..count].iter().copied());
+                for &(v, nb) in &items[..count] {
+                    b.put(nb, v);
+                }
+                assert_eq!((&a.out, a.acc, a.n), (&b.out, b.acc, b.n), "{lead} {count}");
+            }
+        }
+    }
 
     /// `append` copies whole bytes when it can; the result is the same as
     /// writing the bits one at a time, wherever either side ends.

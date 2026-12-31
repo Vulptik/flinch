@@ -21,14 +21,12 @@
 
 use crate::component::{Component, interleave_order};
 use crate::dct::dequant_scale;
-use crate::decode::{Upsampler, sample_planes, ycc_row};
+use crate::decode::{decode_rows, ycc_row};
 use crate::dering::Dering;
 use crate::document::encode_document;
-use crate::optimize::{Limits, parse_and_decode};
-use crate::quant::scaled_quant_table;
-use crate::{
-    Encoder, HF_BLEND_MAX, QuantPreset, Sampling, ceil_div, compress_luma_table, is_gradient,
-};
+use crate::error::Error;
+use crate::optimize::Limits;
+use crate::{Encoder, Sampling, ceil_div};
 
 /// Components deringed by default (bit i = component i): none. Measured
 /// on CMYK images from print-oriented PDFs (photos, line art, banners on
@@ -61,9 +59,9 @@ pub struct CmykImage {
     /// Interleaved C, M, Y, K bytes, `width * height * 4`, exactly as the
     /// file stores them: not inverted, not color-managed.
     pub pixels: Vec<u8>,
-    /// The file's Adobe APP14 coding, `None` if it has no APP14 segment.
-    /// Hand this to [`Encoder::encode_cmyk`] to write the same convention
-    /// back.
+    /// The file's Adobe APP14 coding, `None` if it has no APP14 segment
+    /// before the first scan. Hand this to [`Encoder::encode_cmyk`] to
+    /// write the same convention back.
     pub adobe: Option<AdobeTransform>,
 }
 
@@ -76,22 +74,42 @@ pub struct CmykImage {
 /// interpret. Subsampled components are interpolated linearly, as
 /// mainstream decoders do by default.
 ///
-/// Returns `None` for anything that is not a four-component baseline or
+/// Returns an [`Error`] for anything that is not a four-component baseline or
 /// progressive Huffman-coded 8-bit JPEG, or that is malformed. Like
 /// [`optimize_jpeg`](crate::optimize_jpeg), it takes untrusted input and
 /// never panics. Uses the default [`Limits`] (100 megapixels, 128 scans);
 /// [`decode_cmyk_with`] takes others.
-pub fn decode_cmyk(jpeg: &[u8]) -> Option<CmykImage> {
+pub fn decode_cmyk(jpeg: &[u8]) -> Result<CmykImage, Error> {
     decode_cmyk_with(jpeg, &Limits::default())
 }
 
-/// [`decode_cmyk`] with caller-chosen [`Limits`]; `None` also when the
-/// input exceeds them.
-pub fn decode_cmyk_with(jpeg: &[u8], limits: &Limits) -> Option<CmykImage> {
-    let p = parse_and_decode(jpeg, true, limits)?;
-    if p.comps.len() != 4 {
-        return None;
-    }
+/// [`decode_cmyk`] with caller-chosen [`Limits`]; [`Error::TooLarge`]
+/// when the input exceeds them.
+pub fn decode_cmyk_with(jpeg: &[u8], limits: &Limits) -> Result<CmykImage, Error> {
+    let mut rgb: Vec<[u8; 3]> = Vec::new();
+    let (p, pixels) = decode_rows(
+        jpeg,
+        limits,
+        |n| n == 4,
+        |p, r, out| {
+            let out = out.as_chunks_mut::<4>().0;
+            if p.adobe.is_some_and(|t| t != 0) {
+                // YCCK carries 255 - C etc. through the YCbCr transform.
+                rgb.resize(out.len(), [0; 3]);
+                ycc_row(r[0], r[1], r[2], &mut rgb);
+                for ((px, c), &k) in out.iter_mut().zip(&rgb).zip(r[3]) {
+                    *px = [255 - c[0], 255 - c[1], 255 - c[2], k];
+                }
+            } else {
+                for (px, (((&c, &m), &yy), &k)) in out
+                    .iter_mut()
+                    .zip(r[0].iter().zip(r[1]).zip(r[2]).zip(r[3]))
+                {
+                    *px = [c, m, yy, k];
+                }
+            }
+        },
+    )?;
     // The conventional rule for four components: APP14 transform 0 is CMYK, any
     // other value is YCCK; without an APP14 the file is plain CMYK.
     let adobe = p.adobe.map(|t| {
@@ -101,34 +119,9 @@ pub fn decode_cmyk_with(jpeg: &[u8], limits: &Limits) -> Option<CmykImage> {
             AdobeTransform::Ycck
         }
     });
-    let (w, h) = (p.width as usize, p.height as usize);
-    let planes = sample_planes(&p)?;
-    let mut ups: Vec<Upsampler> = (0..4).map(|i| Upsampler::new(&planes[i], &p, i)).collect();
-
-    let ycck = adobe == Some(AdobeTransform::Ycck);
-    let mut pixels = vec![0u8; w * h * 4];
-    let mut rgb = vec![[0u8; 3]; if ycck { w } else { 0 }];
-    for (y, o) in pixels.chunks_exact_mut(w * 4).enumerate() {
-        ups.iter_mut().for_each(|u| u.advance(y));
-        let r: [&[u8]; 4] = core::array::from_fn(|i| ups[i].row());
-        let o = o.as_chunks_mut::<4>().0;
-        if ycck {
-            // YCCK carries 255 - C etc. through the YCbCr transform.
-            ycc_row(r[0], r[1], r[2], &mut rgb);
-            for ((px, c), &k) in o.iter_mut().zip(&rgb).zip(r[3]) {
-                *px = [255 - c[0], 255 - c[1], 255 - c[2], k];
-            }
-        } else {
-            for (px, (((&c, &m), &yy), &k)) in
-                o.iter_mut().zip(r[0].iter().zip(r[1]).zip(r[2]).zip(r[3]))
-            {
-                *px = [c, m, yy, k];
-            }
-        }
-    }
-    Some(CmykImage {
-        width: w as u32,
-        height: h as u32,
+    Ok(CmykImage {
+        width: p.width as u32,
+        height: p.height as u32,
         pixels,
         adobe,
     })
@@ -157,8 +150,6 @@ fn plane_component(
         qt_id,
         gw * gh,
     );
-    // The gradient probe may be any of Y or K; track all (cheap here).
-    c.energy = true;
     let mut px = [0f32; 64];
     for by in 0..gh {
         for bx in 0..gw {
@@ -211,13 +202,12 @@ impl Encoder {
         height: u32,
         adobe: Option<AdobeTransform>,
     ) -> Vec<u8> {
-        assert_eq!(cmyk.len(), width as usize * height as usize * 4);
+        assert_eq!(cmyk.len() as u64, crate::samples(width, height, 4));
         assert!(width > 0 && height > 0 && width <= 65535 && height <= 65535);
         let (w, h) = (width as usize, height as usize);
         let ycck = adobe == Some(AdobeTransform::Ycck);
-        let (base_l, base_c) = self.base_tables();
-        let qt_luma = scaled_quant_table(base_l, self.quality);
-        let qt_chroma = scaled_quant_table(base_c, self.quality);
+        let [mut qt_luma, qt_chroma] = self.quant_tables();
+        qt_luma[0] = crate::exact_white(qt_luma[0], true);
 
         let (h2, v2) = match (ycck, self.sampling) {
             (true, Sampling::S420) => (2usize, 2usize),
@@ -228,30 +218,30 @@ impl Encoder {
         let (gw, gh) = (mcu_w * h2, mcu_h * v2);
         let (cw, chh) = (ceil_div(w, h2), ceil_div(h, v2));
 
-        // Full-resolution source planes: C, M, Y, K, or Y, Cb, Cr, K.
-        let mut planes: Vec<Vec<u8>> = vec![vec![0u8; w * h]; 4];
-        for (i, p) in cmyk.as_chunks::<4>().0.iter().enumerate() {
-            if ycck {
-                let (r, g, b) = (
-                    255.0 - p[0] as f32,
-                    255.0 - p[1] as f32,
-                    255.0 - p[2] as f32,
-                );
-                let q = |v: f32| v.round().clamp(0.0, 255.0) as u8;
-                planes[0][i] = q(0.299 * r + 0.587 * g + 0.114 * b);
-                planes[1][i] = q(-0.168736 * r - 0.331264 * g + 0.5 * b + 128.0);
-                planes[2][i] = q(0.5 * r - 0.418688 * g - 0.081312 * b + 128.0);
-            } else {
-                planes[0][i] = p[0];
-                planes[1][i] = p[1];
-                planes[2][i] = p[2];
+        // Channel i of C, M, Y, K, or of Y, Cb, Cr, K: made when it is
+        // coded and dropped after, so that only one is held at a time.
+        let plane = |i: usize| -> Vec<u8> {
+            let px = cmyk.as_chunks::<4>().0;
+            if !ycck || i == 3 {
+                return px.iter().map(|p| p[i]).collect();
             }
-            planes[3][i] = p[3];
-        }
+            let [wr, wg, wb, bias] = [
+                [0.299, 0.587, 0.114, 0.0],
+                [-0.168736, -0.331264, 0.5, 128.0],
+                [0.5, -0.418688, -0.081312, 128.0f32],
+            ][i];
+            px.iter()
+                .map(|p| {
+                    let [r, g, b] = [p[0], p[1], p[2]].map(|v| 255.0 - v as f32);
+                    let v = wr * r + wg * g + wb * b + bias;
+                    v.round().clamp(0.0, 255.0) as u8
+                })
+                .collect()
+        };
         // Box-averaged chroma for 4:2:0 YCCK.
         let chroma: Option<[Vec<f32>; 2]> = (h2 == 2).then(|| {
             core::array::from_fn(|k| {
-                let src = &planes[1 + k];
+                let src = plane(1 + k);
                 let mut out = vec![0f32; cw * chh];
                 for cy in 0..chh {
                     let (y0, y1) = ((cy * 2).min(h - 1), (cy * 2 + 1).min(h - 1));
@@ -268,108 +258,43 @@ impl Encoder {
             })
         });
 
-        let auto_hf = self.table_tweak == (1.0, 0.0) && self.quant == QuantPreset::Photo;
-        let beta_q = HF_BLEND_MAX * ((self.quality as f32 - 60.0) / 30.0).clamp(0.0, 1.0);
-        let full = |i: usize| {
-            let p = &planes[i];
-            move |x: usize, y: usize| p[y * w + x] as f32
-        };
         // Clipped-pixel deringing on the channels that carry the page:
         // which end is paper depends on the (uninterpreted) inversion
         // convention, so both ends are free.
         let mask = self.cmyk_dering.unwrap_or(CMYK_DERING_DEFAULT);
-        let build = |qt_l: &[u16; 64]| -> Vec<Component> {
-            let der = self.make_dering(qt_l).map(Dering::both_ends);
+        let comps: Vec<Component> = {
+            let der = self.make_dering(&qt_luma).map(Dering::both_ends);
             let der_for = |i: usize| der.as_ref().filter(|_| mask >> i & 1 == 1);
-            let recip_l = dequant_scale(qt_l);
+            let recip_l = dequant_scale(&qt_luma);
             let recip_c = dequant_scale(&qt_chroma);
             let hv = (h2 as u8, v2 as u8);
-            let mut comps = Vec::with_capacity(4);
-            if ycck {
-                comps.push(plane_component(
-                    full(0),
-                    w,
-                    h,
-                    gw,
-                    gh,
-                    hv,
-                    0,
-                    &recip_l,
-                    der_for(0),
-                ));
-                for k in 0..2 {
-                    let c = match &chroma {
-                        Some(ch) => {
-                            let p = &ch[k];
-                            plane_component(
-                                |x, y| p[y * cw + x],
-                                cw,
-                                chh,
-                                mcu_w,
-                                mcu_h,
-                                (1, 1),
-                                1,
-                                &recip_c,
-                                der_for(1 + k),
-                            )
-                        }
-                        None => plane_component(
-                            full(1 + k),
-                            w,
-                            h,
-                            gw,
-                            gh,
-                            hv,
-                            1,
-                            &recip_c,
-                            der_for(1 + k),
-                        ),
-                    };
-                    comps.push(c);
-                }
-            } else {
-                for i in 0..3 {
-                    comps.push(plane_component(
-                        full(i),
-                        w,
-                        h,
-                        gw,
-                        gh,
-                        hv,
-                        0,
-                        &recip_l,
+            let coded = |i: usize| {
+                // Cb and Cr use the second table.
+                let color = ycck && (i == 1 || i == 2);
+                let (tq, recip) = if color { (1, &recip_c) } else { (0, &recip_l) };
+                if let Some(half) = chroma.as_ref().filter(|_| color) {
+                    let p = &half[i - 1];
+                    let px = |x: usize, y: usize| p[y * cw + x];
+                    return plane_component(
+                        px,
+                        cw,
+                        chh,
+                        mcu_w,
+                        mcu_h,
+                        (1, 1),
+                        tq,
+                        recip,
                         der_for(i),
-                    ));
+                    );
                 }
-            }
-            comps.push(plane_component(
-                full(3),
-                w,
-                h,
-                gw,
-                gh,
-                hv,
-                0,
-                &recip_l,
-                der_for(3),
-            ));
-            comps
+                let p = plane(i);
+                let px = |x: usize, y: usize| p[y * w + x] as f32;
+                plane_component(px, w, h, gw, gh, hv, tq, recip, der_for(i))
+            };
+            (0..4).map(coded).collect()
         };
 
-        // The quality-adaptive luma table shape, gated on the
-        // luminance-like channel: Y for YCCK, K for plain CMYK.
-        let probe = if ycck { 0 } else { 3 };
-        let mut qt_used = if auto_hf && beta_q > 0.0 {
-            compress_luma_table(&qt_luma, beta_q)
-        } else {
-            qt_luma
-        };
-        let mut comps = build(&qt_used);
-        if auto_hf && beta_q > 0.0 && is_gradient(&comps[probe]) {
-            qt_used = qt_luma;
-            comps = build(&qt_used);
-        }
-        drop(planes);
+        drop(chroma);
 
         let mut markers = self.app_markers();
         if let Some(t) = adobe {
@@ -383,9 +308,9 @@ impl Encoder {
             });
         }
         let qts: &[[u16; 64]] = if ycck {
-            &[qt_used, qt_chroma]
+            &[qt_luma, qt_chroma]
         } else {
-            &[qt_used]
+            &[qt_luma]
         };
         let order = interleave_order(&comps, mcu_w, mcu_h);
         encode_document(
@@ -395,11 +320,10 @@ impl Encoder {
             width as u16,
             height as u16,
             &markers,
-            self.lambda.unwrap_or(crate::DEFAULT_LAMBDA),
+            self.lambda,
             self.chroma_scale(),
             0.0,
             self.progressive,
-            self.lambda.is_none(),
             self.deadzone,
             self.aq_lite,
             false,
@@ -535,8 +459,8 @@ mod tests {
     fn rejects_other_component_counts_and_garbage() {
         let rgb = vec![100u8; 16 * 16 * 3];
         let j = Encoder::new(80).encode_rgb(&rgb, 16, 16);
-        assert!(decode_cmyk(&j).is_none());
-        assert!(decode_cmyk(b"").is_none());
+        assert!(decode_cmyk(&j).is_err());
+        assert!(decode_cmyk(b"").is_err());
         let src = test_cmyk(24, 20);
         let j = Encoder::new(75).progressive(true).encode_cmyk(
             &src,
@@ -556,6 +480,21 @@ mod tests {
             let mut m = j.clone();
             m[i] ^= (seed >> 17) as u8 | 1;
             let _ = decode_cmyk(&m);
+        }
+    }
+
+    #[test]
+    fn an_app14_after_the_first_scan_does_not_count() {
+        let src = vec![90u8; 32 * 24 * 4];
+        for adobe in [None, Some(AdobeTransform::Cmyk), Some(AdobeTransform::Ycck)] {
+            let j = Encoder::new(85).encode_cmyk(&src, 32, 24, adobe);
+            for transform in [0, 2] {
+                let mut late = j[..j.len() - 2].to_vec();
+                late.extend_from_slice(b"\xFF\xEE\0\x0EAdobe\0\x64\0\0\0\0");
+                late.extend_from_slice(&[transform, 0xFF, 0xD9]);
+                let (a, b) = (decode_cmyk(&j).unwrap(), decode_cmyk(&late).unwrap());
+                assert_eq!((a.adobe, a.pixels), (b.adobe, b.pixels));
+            }
         }
     }
 }

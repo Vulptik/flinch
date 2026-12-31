@@ -77,7 +77,8 @@ pub(crate) fn dequant_scale(qt: &[u16; 64]) -> [f32; 64] {
         *v = if k == 0 {
             1.0
         } else {
-            std::f32::consts::SQRT_2 * (k as f32 * std::f32::consts::PI / 16.0).cos()
+            std::f32::consts::SQRT_2
+                * crate::math::cos((k as f32 * std::f32::consts::PI / 16.0) as f64) as f32
         };
     }
     let mut out = [0f32; 64];

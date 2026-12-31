@@ -276,7 +276,7 @@ mod tests {
     }
 
     fn parsed(d: &[u8]) -> Parsed {
-        parse_and_decode(d, false, &Limits::default()).unwrap()
+        parse_and_decode(d, &Limits::default()).unwrap()
     }
 
     fn boxed(d: &[u8]) -> Option<Vec<u8>> {
@@ -313,9 +313,7 @@ mod tests {
         }
         // With a profile, Exif and data after the end.
         let rgb = image(40, 24);
-        let mut icc = vec![0u8; 200];
-        icc[..4].copy_from_slice(&200u32.to_be_bytes());
-        icc[36..40].copy_from_slice(b"acsp");
+        let icc = super::super::icc::test_profile(b"RGB ", 300);
         let mut d = Encoder::new(70)
             .icc_profile(&icc)
             .exif(b"II*\0\x08\0\0\0\0\0\0\0\0\0")

@@ -41,7 +41,7 @@
 //! space conventions mainstream decoders use and their default
 //! interpolating chroma upsampling; [`decode_cmyk`] does the same for
 //! four-component files without color conversion (see below). Both take
-//! untrusted input and return `None` rather than panic.
+//! untrusted input and return an [`Error`] rather than panic.
 //!
 //! # Example
 //!
@@ -60,7 +60,7 @@
 //! assert!(small.len() < jpeg.len());
 //!
 //! // Shrink an existing JPEG without touching its pixels:
-//! if let Some(opt) = smallpeg::optimize_jpeg(&jpeg) {
+//! if let Ok(opt) = smallpeg::optimize_jpeg(&jpeg) {
 //!     assert!(opt.len() <= jpeg.len());
 //! }
 //! ```
@@ -82,7 +82,11 @@
 //! let img = smallpeg::decode_cmyk(&src).expect("a four-component JPEG");
 //! let (w, h) = (img.width / 2, img.height / 2);
 //! let small = smallpeg::resize_cmyk(&img.pixels, img.width, img.height, w, h);
-//! let jpeg = smallpeg::Encoder::new(85).encode_cmyk(&small, w, h, img.adobe);
+//! let mut enc = smallpeg::Encoder::new(85);
+//! if let Some(icc) = smallpeg::jpeg_icc_profile(&src) {
+//!     enc = enc.icc_profile(&icc);
+//! }
+//! let jpeg = enc.encode_cmyk(&small, w, h, img.adobe);
 //! # assert_eq!(smallpeg::decode_cmyk(&jpeg).unwrap().adobe, img.adobe);
 //! ```
 //!
@@ -94,9 +98,10 @@
 //! decoders then read it as sRGB. Pixels in another space (Display P3 is
 //! the usual case: iPhone photos, macOS screenshots and renders) come out
 //! with visibly shifted colors unless the source's profile is forwarded or
-//! the pixels are converted to sRGB first. Most image decoding crates hand
-//! back raw pixels and leave the profile aside, so it is easy to drop by
-//! accident. [`optimize_jpeg`] is unaffected: it keeps the input's APPn
+//! the pixels are converted to sRGB first. The decoders here, like most
+//! image decoding crates, hand back raw pixels and leave the profile aside,
+//! so it is easy to drop by accident; [`jpeg_icc_profile`] reads it from
+//! the source JPEG. [`optimize_jpeg`] is unaffected: it keeps the input's APPn
 //! segments as they are.
 //!
 //! # Panics
@@ -104,7 +109,7 @@
 //! The encoding and resizing entry points take the pixel buffer and its
 //! dimensions as separate arguments, and panic when they disagree — see the
 //! `# Panics` section on each. [`optimize_jpeg`], [`upright_jpeg`] and the
-//! decoders take untrusted bytes instead and never panic: they return `None` for anything
+//! decoders take untrusted bytes instead and never panic: they return an [`Error`] for anything
 //! they cannot handle safely. Memory follows the declared frame size,
 //! not the file size, so for untrusted input check [`jpeg_info`] or pass
 //! [`Limits`] with a pixel budget to the `_with` variants.
@@ -120,10 +125,13 @@ mod dct;
 mod decode;
 mod dering;
 mod document;
+mod error;
 mod huffman;
 #[cfg(feature = "jxl")]
 mod jxl;
+mod math;
 mod meta;
+mod mpf;
 mod optimize;
 mod parallel;
 mod progressive;
@@ -135,23 +143,27 @@ mod upright;
 
 pub use cmyk::{AdobeTransform, CmykImage, decode_cmyk, decode_cmyk_with};
 pub use decode::{DecodedImage, decode_jpeg, decode_jpeg_with};
+pub use error::Error;
 #[cfg(feature = "jxl")]
 pub use jxl::{JxlOptions, JxlOutput, jpeg_to_jxl, jpeg_to_jxl_with};
-pub use meta::{apply_orientation, strip_metadata};
+pub use meta::{apply_orientation, jpeg_icc_profile, strip_metadata};
 pub use optimize::{
     JpegInfo, Limits, jpeg_info, optimize_jpeg, optimize_jpeg_baseline,
     optimize_jpeg_baseline_with, optimize_jpeg_with,
 };
 pub use resize::{
     CropRect, crop, fit_within, resize_cmyk, resize_gray, resize_gray_linear, resize_rgb,
-    resize_rgb_linear,
+    resize_rgb_linear, resize_rgba,
 };
 pub use upright::{upright_jpeg, upright_jpeg_with};
 
-use crate::component::{Component, dct_quant, interleave_order};
+use crate::component::{Component, Halves, dct_block, interleave_order};
 use crate::dct::dequant_scale;
 use crate::document::encode_document;
-use crate::quant::{BASE_QT_CHROMA, BASE_QT_LUMA, BASE_QT_PHOTO, scaled_quant_table};
+use crate::quant::{
+    BASE_QT_CHROMA, BASE_QT_LUMA, BASE_QT_PHOTO_CHROMA, BASE_QT_PHOTO_LUMA, scaled_photo_table,
+    scaled_quant_table,
+};
 
 #[cfg(all(feature = "parallel", target_arch = "wasm32"))]
 compile_error!("feature \"parallel\" is not supported on wasm32 targets (no std threads)");
@@ -168,12 +180,11 @@ pub enum Sampling {
 /// Base quantization table preset (scaled by the `quality` setting).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum QuantPreset {
-    /// The ITU T.81 Annex K example tables. The better pick for
-    /// documents, scans, and noisy content at high quality.
+    /// The ITU T.81 Annex K example tables, as many other encoders use
+    /// them. Files come out larger than with `Photo` at equal quality.
     AnnexK,
-    /// One fine-grained table shared by luma and chroma (widely used
-    /// numeric data; provenance in THIRD_PARTY.md). Noticeably better on
-    /// photographs — smooth gradients and low quality especially.
+    /// Tables chosen by measurement (starting point in THIRD_PARTY.md).
+    /// The better pick for photographs, documents and scans alike.
     Photo,
 }
 
@@ -186,9 +197,7 @@ pub struct Encoder {
     quality: u8,
     sampling: Sampling,
     quant: QuantPreset,
-    /// None = default lambda with the per-image gradient gate enabled;
-    /// Some = fixed lambda, gate disabled (predictable for tuning).
-    lambda: Option<f32>,
+    lambda: f32,
     deadzone: (f32, f32),
     /// AQ-lite (ringing control): (flat pixel-variance threshold, strong
     /// threshold, lambda gain < 1 applied to at-risk blocks, lambda boost
@@ -235,61 +244,32 @@ const AQ_BOOST: f32 = 1.0;
 const DEADZONE_ALPHA: f32 = 0.0; // masking-direction boost lost to SSIM2; keep off
 const DEADZONE_CAP: f32 = 2.0;
 
-/// Quality-dependent luma high-frequency flattening (Photo preset
-/// only): at high quality the preset's steep HF steps are too coarse
-/// relative to its fine low band, and geometrically blending the table
-/// toward flat wins on textured and document content. Gradient-dominant
-/// images are exempt — measured per image from the quant-independent DCT
-/// energy split. Ramp: 0 at q<=60 up to HF_BLEND_MAX at q>=90.
-const HF_BLEND_MAX: f32 = 0.25;
-
-/// Gradient-vs-texture classifier for the HF-blend exemption: gradients
-/// concentrate pre-quant DCT energy in the first zigzag positions AND
-/// quantize to very few nonzero ACs; texture fails at least one of the two.
-/// Whether `is_gradient` will be consulted for this encoder's settings:
-/// the quality-adaptive HF blend is active (Photo preset, untweaked tables,
-/// quality above 60, i.e. a nonzero blend). Only then does the judged
-/// component need its energy split accumulated.
-fn tracks_gradient(e: &Encoder) -> bool {
-    e.table_tweak == (1.0, 0.0) && e.quant == QuantPreset::Photo && e.quality > 60
-}
-
-/// The share of AC energy in the lowest frequencies from which a component
-/// counts as a gradient.
-const GRADIENT_RATIO: f64 = 0.70;
-
-fn gradient_ratio(e_low: f64, e_all: f64) -> f64 {
-    e_low / e_all.max(f64::MIN_POSITIVE)
-}
-
-fn is_gradient(c: &Component) -> bool {
-    let ratio = gradient_ratio(c.e_low, c.e_all);
-    let nz: usize = c
-        .blocks
-        .iter()
-        .map(|b| b[1..].iter().filter(|&&v| v != 0).count())
-        .sum();
-    ratio >= GRADIENT_RATIO && nz as f64 / c.blocks.len() as f64 <= 6.0
-}
-
-/// Geometric blend of every step toward 16 — i.e. dynamic-range
-/// compression of the table, not a pure HF flatten: steps above 16 get
-/// finer, steps below 16 get coarser (reviewer's observation; measured a
-/// net win with the LF sacrifice included).
-fn compress_luma_table(qt: &[u16; 64], beta: f32) -> [u16; 64] {
-    let mut out = *qt;
-    for v in out.iter_mut() {
-        let blended = ((*v as f32).ln() * (1.0 - beta) + (16f32).ln() * beta).exp();
-        *v = (blended.round() as i32).clamp(1, 255) as u16;
-    }
-    out
+/// The coarsest DC step up to `step` with which flat white (DC 1016) decodes
+/// as 255, not 254 or less: paper keeps its color. All blocks share the
+/// step, so white around text stays the same white. At qualities up to 47
+/// (`Photo`) or 67 (`AnnexK`) this can make the DC step finer, with
+/// `both_ends` up to 52 or 70.
+///
+/// With `both_ends`, flat 0 (DC -1024) decodes as 0 too. CMYK needs that, as
+/// its paper can be at either end. Elsewhere 0 may come out as 1: nobody
+/// sees that, and the steps that suit both are fewer.
+pub(crate) fn exact_white(step: u16, both_ends: bool) -> u16 {
+    // Whether `dc` lies close enough to a level that decodes right. About
+    // halfway between two, the DC trellis is free to pick the wrong one.
+    let near = |dc: i32, least: i32, s: i32| {
+        let level = (dc + s / 2) / s * s;
+        level >= least && (level - dc).abs() * 5 <= s * 2
+    };
+    // A sample is the DC over 8, rounded, then clamped to 0..=255.
+    let exact = |s: i32| near(1016, 1013, s) && (!both_ends || near(1024, 1021, s));
+    (1..=step).rev().find(|&s| exact(s as i32)).unwrap_or(1)
 }
 
 /// Chroma trellis lambda scale per preset. Annex K's chroma steps are ~6x
 /// coarser than luma, so step-unit distortion undervalues the real pixel
 /// error of dropping a chroma coefficient — full-strength chroma trellis
-/// cost ~2 dB for ~2% there, hence the tiny scale. The Photo preset
-/// shares one fine-grained table across components, so its chroma trellis
+/// cost ~2 dB for ~2% there, hence the tiny scale. The Photo preset's
+/// chroma steps are about as fine as its luma steps, so its chroma trellis
 /// is safe at half strength — and at full strength once the distortion is
 /// frequency-weighted (`TRELLIS_FREQ_GAMMA_PHOTO`), which is how the RGB
 /// path runs it.
@@ -311,15 +291,16 @@ const CHROMA_SCALE_PHOTO_WEIGHTED: f32 = 1.0;
 /// Annex K, grayscale and CMYK keep plain step units (not measured).
 const TRELLIS_FREQ_GAMMA_PHOTO: f32 = 0.5;
 
-/// Chroma quant-step multiplier for the Photo preset at 4:4:4. Photo shares
-/// one fine table between luma and chroma, which is balanced at 4:2:0; at
-/// 4:4:4 chroma has four times the samples and that table overspends on
-/// it. Doubling the chroma steps was 5-10% smaller at equal SSIMULACRA2
+/// Chroma quant-step multiplier for the Photo preset at 4:4:4. Photo's
+/// chroma table is about as fine as its luma table, which is balanced at
+/// 4:2:0; at 4:4:4 chroma has four times the samples and that table
+/// overspends on it. Doubling the chroma steps was 5-10% smaller at equal SSIMULACRA2
 /// and 9-14% at equal butteraugli on photos held out from the choice of
 /// factor (CLIC 2020 mobile, Kodak), and neutral to slightly better on
 /// rendered documents. 2.5 and 3 won further at high quality but lost
 /// around SSIMULACRA2 70, documents included. Measured up to quality 95;
-/// above that it fades to 1 so quality 100 keeps all-1 tables.
+/// above that it fades to 1 so quality 100 keeps all-1 tables. (Measured
+/// with the tables used up to 0.20.)
 fn photo_444_chroma_factor(quality: u8) -> f32 {
     (1.0 + (100.0 - quality as f32) / 5.0).clamp(1.0, 2.0)
 }
@@ -339,29 +320,53 @@ const DERING_CAP_MAX: f32 = 64.0;
 const COEF_MAX: f32 = 1023.0;
 const DERING_SWEEPS: u32 = 10;
 
-#[cfg(test)]
-thread_local! {
-    /// Makes the RGB encoder take its one-band second pass regardless of
-    /// the energy it found, so tests can reach that path.
-    static FORCE_ONE_BAND: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-    /// The gradient energy (low, all) the RGB encoder last settled on.
-    static LAST_ENERGY: std::cell::Cell<(f64, f64)> = const { std::cell::Cell::new((0.0, 0.0)) };
-}
-
-fn force_one_band() -> bool {
-    #[cfg(test)]
-    return FORCE_ONE_BAND.with(|f| f.get());
-    #[cfg(not(test))]
-    false
-}
-
-/// Output slots for one band of MCU rows: (quantized, pre-rounding) blocks
-/// per component, and the gradient energy of each row.
+/// Output slots for one band of MCU rows, per component: its blocks and the
+/// counts of their AC symbols (see `dct_block`).
 struct RowsOut<'a> {
-    y: (&'a mut [[i16; 64]], &'a mut [[f32; 64]]),
-    cb: (&'a mut [[i16; 64]], &'a mut [[f32; 64]]),
-    cr: (&'a mut [[i16; 64]], &'a mut [[f32; 64]]),
-    energy: &'a mut [(f64, f64)],
+    raw: [Halves<'a>; 3],
+    ac_freq: &'a mut [[u32; 256]; 3],
+}
+
+// The lines below are functions of their own, not inlined: a WebAssembly
+// engine starts with quickly compiled code and moves to the optimized one
+// when a function is called again, so a loop over the whole image inside one
+// call would run slowly to its end.
+#[inline(always)]
+fn cbcr(p: &[u8]) -> (f32, f32) {
+    let (rr, gg, bb) = (p[0] as f32, p[1] as f32, p[2] as f32);
+    (
+        -0.168736 * rr - 0.331264 * gg + 0.5 * bb + 128.0,
+        0.5 * rr - 0.418688 * gg - 0.081312 * bb + 128.0,
+    )
+}
+
+#[inline(never)]
+fn luma_line(src: &[u8], dst: &mut [f32]) {
+    for (d, p) in dst.iter_mut().zip(src.as_chunks::<3>().0) {
+        *d = 0.299 * p[0] as f32 + 0.587 * p[1] as f32 + 0.114 * p[2] as f32;
+    }
+}
+
+#[inline(never)]
+fn chroma_line(src: &[u8], cb: &mut [f32], cr: &mut [f32]) {
+    for ((b, r), p) in cb.iter_mut().zip(cr).zip(src.as_chunks::<3>().0) {
+        (*b, *r) = cbcr(p);
+    }
+}
+
+#[inline(never)]
+fn half_chroma_line(top: &[u8], bottom: &[u8], cb: &mut [f32], cr: &mut [f32]) {
+    let w = top.len() / 3;
+    for (cx, (cb, cr)) in cb.iter_mut().zip(cr).enumerate() {
+        let x0 = (cx * 2).min(w - 1);
+        let x1 = (cx * 2 + 1).min(w - 1);
+        let (b00, r00) = cbcr(&top[x0 * 3..][..3]);
+        let (b01, r01) = cbcr(&top[x1 * 3..][..3]);
+        let (b10, r10) = cbcr(&bottom[x0 * 3..][..3]);
+        let (b11, r11) = cbcr(&bottom[x1 * 3..][..3]);
+        *cb = (b00 + b01 + b10 + b11) * 0.25;
+        *cr = (r00 + r01 + r10 + r11) * 0.25;
+    }
 }
 
 impl Encoder {
@@ -375,7 +380,7 @@ impl Encoder {
             quality: quality.clamp(1, 100),
             sampling: Sampling::S420,
             quant: QuantPreset::Photo,
-            lambda: None,
+            lambda: DEFAULT_LAMBDA,
             deadzone: (DEADZONE_ALPHA, DEADZONE_CAP),
             aq_lite: (AQ_FLAT_VAR, AQ_STRONG_VAR, AQ_GAIN, AQ_BOOST),
             table_tweak: (1.0, 0.0),
@@ -401,11 +406,26 @@ impl Encoder {
         self
     }
 
-    fn base_tables(&self) -> (&'static [u16; 64], &'static [u16; 64]) {
-        match self.quant {
-            QuantPreset::AnnexK => (&BASE_QT_LUMA, &BASE_QT_CHROMA),
-            QuantPreset::Photo => (&BASE_QT_PHOTO, &BASE_QT_PHOTO),
-        }
+    /// The luma and chroma tables at this quality.
+    fn quant_tables(&self) -> [[u16; 64]; 2] {
+        let q = self.quality;
+        let mut tables = match self.quant {
+            QuantPreset::AnnexK => {
+                [&BASE_QT_LUMA, &BASE_QT_CHROMA].map(|b| scaled_quant_table(b, q))
+            }
+            QuantPreset::Photo => {
+                let mut t =
+                    [&BASE_QT_PHOTO_LUMA, &BASE_QT_PHOTO_CHROMA].map(|b| scaled_photo_table(b, q));
+                if q < 100 {
+                    // A step of 1 would turn deringing off (see
+                    // `make_dering`), which costs text more than it gives.
+                    t[0] = t[0].map(|v| v.max(2));
+                }
+                t
+            }
+        };
+        tables[0][0] = exact_white(tables[0][0], false);
+        tables
     }
 
     /// Progressive output is the default: the scan script is optimized per
@@ -445,8 +465,9 @@ impl Encoder {
     ///
     /// ```
     /// # let (rgb, width, height) = (vec![0u8; 16 * 16 * 3], 16u32, 16u32);
-    /// // e.g. the profile your image decoder read from the source file
-    /// let source_icc: Option<Vec<u8>> = None;
+    /// # let source_jpeg: &[u8] = &[];
+    /// // or the profile your image decoder read from another kind of file
+    /// let source_icc = smallpeg::jpeg_icc_profile(source_jpeg);
     ///
     /// let mut enc = smallpeg::Encoder::new(85);
     /// if let Some(icc) = &source_icc {
@@ -500,12 +521,10 @@ impl Encoder {
     }
 
     /// Override the trellis rate-distortion lambda. Exposed for tuning;
-    /// the default is right for almost everyone. An explicit lambda also
-    /// disables the per-image gradient escalation, so measurements see
-    /// exactly the value they set.
+    /// the default is right for almost everyone.
     #[doc(hidden)]
     pub fn trellis_lambda(mut self, lambda: f32) -> Self {
-        self.lambda = Some(lambda.max(0.0));
+        self.lambda = lambda.max(0.0);
         self
     }
 
@@ -576,8 +595,7 @@ impl Encoder {
     /// range beyond 255, and at step 1 its coefficients can then exceed
     /// what baseline JPEG can code (AC size 10, |c| <= 1023). With every
     /// step at 2 or more, even the widest overshot block (range 255 plus
-    /// twice the cap) stays well inside. The ringing it removes is
-    /// negligible at those qualities anyway.
+    /// twice the cap) stays well inside.
     fn make_dering(&self, qt: &[u16; 64]) -> Option<dering::Dering> {
         if qt.iter().any(|&q| q < 2) {
             return None;
@@ -635,12 +653,10 @@ impl Encoder {
         height: u32,
         stop: impl Fn() -> bool + Sync,
     ) -> Option<Vec<u8>> {
-        assert_eq!(rgb.len(), width as usize * height as usize * 3);
+        assert_eq!(rgb.len() as u64, samples(width, height, 3));
         assert!(width > 0 && height > 0 && width <= 65535 && height <= 65535);
         let (w, h) = (width as usize, height as usize);
-        let (base_l, base_c) = self.base_tables();
-        let mut qt_luma = scaled_quant_table(base_l, self.quality);
-        let mut qt_chroma = scaled_quant_table(base_c, self.quality);
+        let [mut qt_luma, mut qt_chroma] = self.quant_tables();
         let (tw_c, tw_b) = self.table_tweak;
         // The tweak overrides the automatic 4:4:4 chroma scale, so tuning
         // runs see exactly the factor they set.
@@ -658,7 +674,7 @@ impl Encoder {
         }
         if tw_b > 0.0 {
             for v in qt_luma.iter_mut() {
-                let blended = ((*v as f32).ln() * (1.0 - tw_b) + (16f32).ln() * tw_b).exp();
+                let blended = math::exp(math::ln(*v as f32) * (1.0 - tw_b) + math::ln(16.0) * tw_b);
                 *v = (blended.round() as i32).clamp(1, 255) as u16;
             }
         }
@@ -672,13 +688,10 @@ impl Encoder {
         let lbw = mcu_w * h2;
         let (cw, chh) = (ceil_div(w, h2), ceil_div(h, v2)); // chroma sample dims
 
-        let auto_hf = self.table_tweak == (1.0, 0.0) && self.quant == QuantPreset::Photo;
-        let beta_q = HF_BLEND_MAX * ((self.quality as f32 - 60.0) / 30.0).clamp(0.0, 1.0);
-
-        let build = |qt_l: &[u16; 64], qt_c: &[u16; 64]| -> Vec<Component> {
-            let recip_l = dequant_scale(qt_l);
-            let recip_c = dequant_scale(qt_c);
-            let der = self.make_dering(qt_l);
+        let comps = {
+            let recip_l = dequant_scale(&qt_luma);
+            let recip_c = dequant_scale(&qt_chroma);
+            let der = self.make_dering(&qt_luma);
 
             // No blocks reserved here: they are allocated in place below,
             // whole, so that bands of rows can be written into them.
@@ -695,7 +708,6 @@ impl Encoder {
                 Component::with_grid(mcu_w, ceil_div(cw, 8), ceil_div(chh, 8), 1, 1, 1, 0),
                 Component::with_grid(mcu_w, ceil_div(cw, 8), ceil_div(chh, 8), 1, 1, 1, 0),
             ];
-            comps[0].energy = tracks_gradient(self);
 
             // Color-convert and DCT one MCU row at a time: the strips below are
             // the only pixel-domain buffers, so peak memory stays proportional
@@ -705,57 +717,37 @@ impl Encoder {
             //
             // MCU rows are independent, so bands of rows are encoded in
             // parallel, each writing its blocks in place.
-            //
-            // The gradient energy is one running sum over all blocks in
-            // order, and the sum's rounding depends on that order. A single
-            // band keeps it (`carry`: each row goes on from the one before).
-            // Several bands sum each row by itself, then the rows in order,
-            // which does not depend on how the rows were split but can
-            // round differently: enough to matter only when the result is
-            // at the threshold, and then the rows are done again as one band.
             let ypw = lbw * 8;
             let cpw = mcu_w * 8;
             let (luma_row, chroma_row) = (lbw * v2, mcu_w);
-            let track_energy = comps[0].energy;
-            for (c, row) in comps.iter_mut().zip([luma_row, chroma_row, chroma_row]) {
-                c.blocks = vec![[0; 64]; row * mcu_h];
-                c.raw = vec![[0.0; 64]; row * mcu_h];
+            // The `high` parts in a row, so that they leave one piece of free
+            // memory behind.
+            let rows = [luma_row, chroma_row, chroma_row];
+            for (c, row) in comps.iter_mut().zip(rows) {
+                c.raw.low = vec![[0; 64]; row * mcu_h];
             }
-            let mut row_energy = vec![(0f64, 0f64); mcu_h];
-            let encode_rows = |first: usize, out: RowsOut<'_>, carry: bool| {
-                let RowsOut { y, cb, cr, energy } = out;
+            for (c, row) in comps.iter_mut().zip(rows) {
+                c.raw.high = vec![[0; 64]; row * mcu_h];
+            }
+            let encode_rows = |first: usize, out: RowsOut<'_>| {
+                let RowsOut {
+                    raw: [y, mut cb, mut cr],
+                    ac_freq: [y_freq, cb_freq, cr_freq],
+                } = out;
                 let mut ystrip = vec![0f32; ypw * 8 * v2];
                 let mut cbstrip = vec![0f32; cpw * 8];
                 let mut crstrip = vec![0f32; cpw * 8];
                 let mut px = [0f32; 64];
-                for k in 0..energy.len() {
-                    if carry && k > 0 {
-                        energy[k] = energy[k - 1];
-                    }
-                    let e = &mut energy[k];
+                for k in 0..cb.0.len() / chroma_row {
                     let my = first + k;
                     for r in 0..8 * v2 {
                         let sy = (my * 8 * v2 + r).min(h - 1);
                         let src = &rgb[sy * w * 3..][..w * 3];
                         let dst = &mut ystrip[r * ypw..][..ypw];
-                        for x in 0..w {
-                            let (rr, gg, bb) = (
-                                src[x * 3] as f32,
-                                src[x * 3 + 1] as f32,
-                                src[x * 3 + 2] as f32,
-                            );
-                            dst[x] = 0.299 * rr + 0.587 * gg + 0.114 * bb;
-                        }
+                        luma_line(src, &mut dst[..w]);
                         let last = dst[w - 1];
                         dst[w..].fill(last);
                     }
-                    let cbcr = |p: &[u8]| -> (f32, f32) {
-                        let (rr, gg, bb) = (p[0] as f32, p[1] as f32, p[2] as f32);
-                        (
-                            -0.168736 * rr - 0.331264 * gg + 0.5 * bb + 128.0,
-                            0.5 * rr - 0.418688 * gg - 0.081312 * bb + 128.0,
-                        )
-                    };
                     if h2 == 2 {
                         // 4:2:0 — per-pixel conversion, then the same box average
                         // (identical arithmetic order to the old plane pipeline).
@@ -765,16 +757,12 @@ impl Encoder {
                             let cy = (my * 8 + r).min(chh - 1);
                             let y0 = (cy * 2).min(h - 1);
                             let y1 = (cy * 2 + 1).min(h - 1);
-                            for cx in 0..cw {
-                                let x0 = (cx * 2).min(w - 1);
-                                let x1 = (cx * 2 + 1).min(w - 1);
-                                let (b00, r00) = cbcr(&rgb[(y0 * w + x0) * 3..][..3]);
-                                let (b01, r01) = cbcr(&rgb[(y0 * w + x1) * 3..][..3]);
-                                let (b10, r10) = cbcr(&rgb[(y1 * w + x0) * 3..][..3]);
-                                let (b11, r11) = cbcr(&rgb[(y1 * w + x1) * 3..][..3]);
-                                cbstrip[r * cpw + cx] = (b00 + b01 + b10 + b11) * 0.25;
-                                crstrip[r * cpw + cx] = (r00 + r01 + r10 + r11) * 0.25;
-                            }
+                            half_chroma_line(
+                                &rgb[y0 * w * 3..][..w * 3],
+                                &rgb[y1 * w * 3..][..w * 3],
+                                &mut cbstrip[r * cpw..][..cw],
+                                &mut crstrip[r * cpw..][..cw],
+                            );
                             let (lb, lr) = (cbstrip[r * cpw + cw - 1], crstrip[r * cpw + cw - 1]);
                             cbstrip[r * cpw + cw..(r + 1) * cpw].fill(lb);
                             crstrip[r * cpw + cw..(r + 1) * cpw].fill(lr);
@@ -782,21 +770,19 @@ impl Encoder {
                     } else {
                         for r in 0..8 {
                             let sy = (my * 8 + r).min(h - 1);
-                            for x in 0..w {
-                                let (b, rr) = cbcr(&rgb[(sy * w + x) * 3..][..3]);
-                                cbstrip[r * cpw + x] = b;
-                                crstrip[r * cpw + x] = rr;
-                            }
+                            chroma_line(
+                                &rgb[sy * w * 3..][..w * 3],
+                                &mut cbstrip[r * cpw..][..w],
+                                &mut crstrip[r * cpw..][..w],
+                            );
                             let (lb, lr) = (cbstrip[r * cpw + w - 1], crstrip[r * cpw + w - 1]);
                             cbstrip[r * cpw + w..(r + 1) * cpw].fill(lb);
                             crstrip[r * cpw + w..(r + 1) * cpw].fill(lr);
                         }
                     }
-                    let (yb, yr) = (
-                        &mut y.0[k * luma_row..][..luma_row],
-                        &mut y.1[k * luma_row..][..luma_row],
-                    );
-                    let mut slot = 0;
+                    let mut slots = y.0[k * luma_row..][..luma_row]
+                        .iter_mut()
+                        .zip(&mut y.1[k * luma_row..][..luma_row]);
                     for br in 0..v2 {
                         for bx in 0..lbw {
                             for yy in 0..8 {
@@ -808,32 +794,17 @@ impl Encoder {
                             if let Some(d) = &der {
                                 d.apply(&mut px);
                             }
-                            dct_quant(
-                                &mut px,
-                                &recip_l,
-                                &mut yb[slot],
-                                &mut yr[slot],
-                                track_energy.then_some(&mut *e),
-                            );
-                            slot += 1;
+                            if let Some(slot) = slots.next() {
+                                dct_block(&mut px, &recip_l, slot, y_freq);
+                            }
                         }
                     }
-                    for (strip, (blocks, raw)) in [
-                        (
-                            &cbstrip,
-                            (
-                                &mut cb.0[k * chroma_row..][..chroma_row],
-                                &mut cb.1[k * chroma_row..][..chroma_row],
-                            ),
-                        ),
-                        (
-                            &crstrip,
-                            (
-                                &mut cr.0[k * chroma_row..][..chroma_row],
-                                &mut cr.1[k * chroma_row..][..chroma_row],
-                            ),
-                        ),
+                    for (strip, raw, freq) in [
+                        (&cbstrip, &mut cb, &mut *cb_freq),
+                        (&crstrip, &mut cr, &mut *cr_freq),
                     ] {
+                        let low = &mut raw.0[k * chroma_row..][..chroma_row];
+                        let high = &mut raw.1[k * chroma_row..][..chroma_row];
                         for bx in 0..mcu_w {
                             for yy in 0..8 {
                                 let row = &strip[yy * cpw + bx * 8..][..8];
@@ -841,102 +812,57 @@ impl Encoder {
                                     *d = sv - 128.0;
                                 }
                             }
-                            dct_quant(&mut px, &recip_c, &mut blocks[bx], &mut raw[bx], None);
+                            let slot = (&mut low[bx], &mut high[bx]);
+                            dct_block(&mut px, &recip_c, slot, freq);
                         }
                     }
                 }
             };
-            let mut run = |workers: usize, row_energy: &mut [(f64, f64)]| {
+            let blocks = (luma_row + 2 * chroma_row) * mcu_h;
+            let workers = parallel::threads(self.threads, blocks).min(mcu_h);
+            {
                 let [cy, ccb, ccr] = comps.as_mut_slice() else {
                     unreachable!("RGB encodes three components")
                 };
                 let band = mcu_h.div_ceil(workers);
-                let bands = cy
-                    .blocks
-                    .chunks_mut(band * luma_row)
-                    .zip(cy.raw.chunks_mut(band * luma_row))
-                    .zip(
-                        ccb.blocks
-                            .chunks_mut(band * chroma_row)
-                            .zip(ccb.raw.chunks_mut(band * chroma_row)),
-                    )
-                    .zip(
-                        ccr.blocks
-                            .chunks_mut(band * chroma_row)
-                            .zip(ccr.raw.chunks_mut(band * chroma_row)),
-                    )
-                    .zip(row_energy.chunks_mut(band))
+                let mut freqs = vec![[[0u32; 256]; 3]; workers];
+                let bands = (cy.raw.chunks_mut(band * luma_row))
+                    .zip(ccb.raw.chunks_mut(band * chroma_row))
+                    .zip(ccr.raw.chunks_mut(band * chroma_row))
+                    .zip(&mut freqs)
                     .enumerate()
-                    .map(|(i, ((((yb, yr), cb), cr), energy))| {
-                        (
-                            i * band,
-                            RowsOut {
-                                y: (yb, yr),
-                                cb,
-                                cr,
-                                energy,
-                            },
-                        )
+                    .map(|(i, (((y, cb), cr), ac_freq))| {
+                        let raw = [y, cb, cr];
+                        (i * band, RowsOut { raw, ac_freq })
                     });
-                parallel::for_each(bands, |(first, out)| encode_rows(first, out, band == mcu_h));
-            };
-            let blocks = (luma_row + 2 * chroma_row) * mcu_h;
-            let workers = parallel::threads(self.threads, blocks).min(mcu_h);
-            run(workers, &mut row_energy);
-            if track_energy {
-                // The margin is far above what the order of a sum of this
-                // many terms can change (about 1e-6 at the largest frame).
-                const MARGIN: f64 = 1e-4;
-                let mut total = row_energy[mcu_h - 1];
-                if workers > 1 {
-                    total = (0f64, 0f64);
-                    for (l, a) in &row_energy {
-                        total.0 += l;
-                        total.1 += a;
-                    }
-                    let ratio = gradient_ratio(total.0, total.1);
-                    if (ratio - GRADIENT_RATIO).abs() < MARGIN || force_one_band() {
-                        row_energy.fill((0.0, 0.0));
-                        run(1, &mut row_energy);
-                        total = row_energy[mcu_h - 1];
+                parallel::for_each(bands, |(first, out)| encode_rows(first, out));
+                for freq in &freqs {
+                    for (c, freq) in [&mut *cy, ccb, ccr].into_iter().zip(freq) {
+                        for (sum, n) in c.ac_freq.iter_mut().zip(freq) {
+                            *sum += n;
+                        }
                     }
                 }
-                (comps[0].e_low, comps[0].e_all) = total;
-                #[cfg(test)]
-                LAST_ENERGY.with(|e| e.set(total));
             }
             comps
         };
-
-        let mut qt_used = if auto_hf && beta_q > 0.0 {
-            compress_luma_table(&qt_luma, beta_q)
-        } else {
-            qt_luma
-        };
-        let mut comps = build(&qt_used, &qt_chroma);
-        if auto_hf && beta_q > 0.0 && is_gradient(&comps[0]) {
-            // Gradient-dominant image: the flattened HF only wastes
-            // bits here. Rebuild with the untouched preset shape.
-            qt_used = qt_luma;
-            comps = build(&qt_used, &qt_chroma);
-        }
         if stop() {
             return None;
         }
+
         let order = interleave_order(&comps, mcu_w, mcu_h);
         let (chroma_scale, freq_gamma) = self.rgb_trellis_tuning();
         encode_document(
             comps,
             &order,
-            &[qt_used, qt_chroma],
+            &[qt_luma, qt_chroma],
             width as u16,
             height as u16,
             &self.app_markers(),
-            self.lambda.unwrap_or(DEFAULT_LAMBDA),
+            self.lambda,
             chroma_scale,
             freq_gamma,
             self.progressive,
-            self.lambda.is_none(),
             self.deadzone,
             self.aq_lite,
             true,
@@ -952,17 +878,16 @@ impl Encoder {
     /// Panics if `gray.len()` is not exactly `width * height`, or if either
     /// dimension is 0 or above 65535 (the JPEG frame-header limit).
     pub fn encode_gray(&self, gray: &[u8], width: u32, height: u32) -> Vec<u8> {
-        assert_eq!(gray.len(), width as usize * height as usize);
+        assert_eq!(gray.len() as u64, samples(width, height, 1));
         assert!(width > 0 && height > 0 && width <= 65535 && height <= 65535);
         let (w, h) = (width as usize, height as usize);
-        let qt = scaled_quant_table(self.base_tables().0, self.quality);
+        let [qt, _] = self.quant_tables();
         let bw = ceil_div(w, 8);
         let bh = ceil_div(h, 8);
-        let build = |qt_l: &[u16; 64]| -> Component {
-            let recip = dequant_scale(qt_l);
-            let der = self.make_dering(qt_l);
+        let c = {
+            let recip = dequant_scale(&qt);
+            let der = self.make_dering(&qt);
             let mut c = Component::with_grid(bw, bw, bh, 1, 1, 0, bw * bh);
-            c.energy = tracks_gradient(self);
             let mut px = [0f32; 64];
             for by in 0..bh {
                 for bx in 0..bw {
@@ -990,31 +915,18 @@ impl Encoder {
             }
             c
         };
-        let auto_hf = self.table_tweak == (1.0, 0.0) && self.quant == QuantPreset::Photo;
-        let beta_q = HF_BLEND_MAX * ((self.quality as f32 - 60.0) / 30.0).clamp(0.0, 1.0);
-        let mut qt_used = if auto_hf && beta_q > 0.0 {
-            compress_luma_table(&qt, beta_q)
-        } else {
-            qt
-        };
-        let mut c = build(&qt_used);
-        if auto_hf && beta_q > 0.0 && is_gradient(&c) {
-            qt_used = qt;
-            c = build(&qt_used);
-        }
         let order: Vec<(usize, usize)> = (0..bw * bh).map(|i| (0, i)).collect();
         encode_document(
             vec![c],
             &order,
-            &[qt_used],
+            &[qt],
             width as u16,
             height as u16,
             &self.app_markers(),
-            self.lambda.unwrap_or(DEFAULT_LAMBDA),
+            self.lambda,
             self.chroma_scale(),
             0.0,
             self.progressive,
-            self.lambda.is_none(),
             self.deadzone,
             self.aq_lite,
             true,
@@ -1029,6 +941,12 @@ impl Encoder {
 
 fn ceil_div(a: usize, b: usize) -> usize {
     a.div_ceil(b)
+}
+
+/// How many samples an image of this size has. In `usize` the product can
+/// wrap around on 32-bit targets, to a length that a wrong buffer has.
+fn samples(width: u32, height: u32, channels: usize) -> u64 {
+    (width as u64 * height as u64).saturating_mul(channels as u64)
 }
 
 // ---------------------------------------------------------------- tests
@@ -1108,6 +1026,93 @@ mod tests {
     }
 
     #[test]
+    fn equal_quantization_tables_are_written_once() {
+        let (w, h) = (64u32, 48u32);
+        let rgb = test_image(w, h);
+        for progressive in [false, true] {
+            for (q, preset, tables) in [
+                (50, QuantPreset::Photo, 2),
+                (100, QuantPreset::Photo, 1),
+                (100, QuantPreset::AnnexK, 1),
+                (75, QuantPreset::AnnexK, 2),
+            ] {
+                let jpg = Encoder::new(q)
+                    .quant_preset(preset)
+                    .progressive(progressive)
+                    .encode_rgb(&rgb, w, h);
+                assert_eq!(dqt_tables(&jpg).len(), tables, "q{q}");
+                let img = image::load_from_memory(&jpg).unwrap().to_rgb8();
+                assert!(psnr(&rgb, &img) > 25.0, "q{q}");
+            }
+        }
+    }
+
+    /// On a page with ink, where the DC of a white block is not free of its
+    /// neighbors as on a blank one.
+    #[test]
+    fn white_paper_is_exact_at_every_quality() {
+        let (w, h) = (160usize, 64usize);
+        // Strokes in every third block; the others are all white.
+        let ink = |x: usize, y: usize| x / 8 % 3 == 1 && y / 8 % 2 == 1 && (x * 5 + y) % 7 < 3;
+        let page: Vec<u8> = (0..w * h)
+            .map(|i| if ink(i % w, i / w) { 20 } else { 255 })
+            .collect();
+        let rgb: Vec<u8> = page.iter().flat_map(|&v| [v; 3]).collect();
+        let cmyk: Vec<u8> = page.iter().flat_map(|&v| [255, 255, 255, v]).collect();
+        let (pw, ph) = (w as u32, h as u32);
+        let check = |px: &[u8], n: usize, what: &str| {
+            for (i, p) in px.chunks_exact(n).enumerate() {
+                if i / w / 8 % 2 == 0 {
+                    assert!(p.iter().all(|&v| v == 255), "{what} pixel {i}: {p:?}");
+                }
+            }
+        };
+        for q in 1..=100 {
+            for preset in [QuantPreset::Photo, QuantPreset::AnnexK] {
+                let e = Encoder::new(q)
+                    .quant_preset(preset)
+                    .sampling(Sampling::S444);
+                let what = format!("q{q} {preset:?}");
+                for j in [e.encode_rgb(&rgb, pw, ph), e.encode_gray(&page, pw, ph)] {
+                    let ours = decode_jpeg(&j).unwrap();
+                    check(&ours.pixels, ours.channels as usize, &what);
+                    let img = image::load_from_memory(&j).unwrap().to_rgb8();
+                    check(&img, 3, &what);
+                }
+                let j = e.encode_cmyk(&cmyk, pw, ph, Some(AdobeTransform::Cmyk));
+                check(&decode_cmyk(&j).unwrap().pixels, 4, &what);
+                // YCCK codes this paper as Y = 0; then paper stored as 0.
+                let j = e.encode_cmyk(&cmyk, pw, ph, Some(AdobeTransform::Ycck));
+                check(&decode_cmyk(&j).unwrap().pixels, 4, &what);
+                let ink: Vec<u8> = cmyk.iter().map(|v| 255 - v).collect();
+                let j = e.encode_cmyk(&ink, pw, ph, None);
+                let back = decode_cmyk(&j).unwrap().pixels;
+                check(&back.iter().map(|v| 255 - v).collect::<Vec<_>>(), 4, &what);
+            }
+        }
+    }
+
+    #[test]
+    fn photo_tables_keep_deringing_below_quality_100() {
+        for q in 1..100 {
+            let e = Encoder::new(q);
+            assert!(e.make_dering(&e.quant_tables()[0]).is_some(), "q{q}");
+        }
+        assert_eq!(Encoder::new(100).quant_tables(), [[1; 64]; 2]);
+    }
+
+    /// A higher quality never makes a step coarser.
+    #[test]
+    fn photo_tables_get_finer_with_quality() {
+        for q in 1..100 {
+            let (a, b) = (Encoder::new(q), Encoder::new(q + 1));
+            for (a, b) in a.quant_tables().iter().zip(&b.quant_tables()) {
+                assert!(a.iter().zip(b).all(|(a, b)| a >= b), "q{q}");
+            }
+        }
+    }
+
+    #[test]
     fn photo_444_doubles_chroma_steps() {
         let (w, h) = (64u32, 48u32);
         let rgb = test_image(w, h);
@@ -1117,7 +1122,8 @@ mod tests {
             let (t420, t444) = (tables(q, Sampling::S420), tables(q, Sampling::S444));
             assert_eq!(t420[0], t444[0], "luma unchanged at q{q}");
             for k in 0..64 {
-                assert_eq!(t444[1].1[k], (t420[1].1[k] * 2).min(255), "q{q} step {k}");
+                let chroma = t420.last().unwrap().1[k];
+                assert_eq!(t444[1].1[k], (chroma * 2).min(255), "q{q} step {k}");
             }
         }
         // Quality 100 keeps all-1 tables; AnnexK is untouched.
@@ -1303,65 +1309,18 @@ mod meta_tests {
                     let tag = format!("q{q} {preset:?} prog={prog}");
                     let g = mk().encode_gray(&gray, w, h);
                     assert_symbols_in_range(&g, &format!("gray {tag}"));
-                    assert!(optimize_jpeg(&g).is_some(), "gray {tag}");
+                    assert!(optimize_jpeg(&g).is_ok(), "gray {tag}");
                     let c = mk().sampling(Sampling::S444).encode_rgb(&rgb, w, h);
                     assert_symbols_in_range(&c, &format!("rgb {tag}"));
-                    assert!(optimize_jpeg(&c).is_some(), "rgb {tag}");
+                    assert!(optimize_jpeg(&c).is_ok(), "rgb {tag}");
                     for adobe in [None, Some(AdobeTransform::Ycck)] {
                         let k = mk().encode_cmyk(&cmyk, w, h, adobe);
                         assert_symbols_in_range(&k, &format!("cmyk {adobe:?} {tag}"));
-                        assert!(decode_cmyk(&k).is_some(), "cmyk {adobe:?} {tag}");
+                        assert!(decode_cmyk(&k).is_ok(), "cmyk {adobe:?} {tag}");
                     }
                 }
             }
         }
-    }
-}
-
-#[cfg(test)]
-mod parallel_tests {
-    use super::*;
-
-    /// The gradient energy is one running sum over the luma blocks in
-    /// order, term by term, whatever the number of bands: here against
-    /// that sum made block by block the plain way.
-    #[test]
-    fn gradient_energy_is_the_running_sum_over_blocks() {
-        let (w, h) = (320u32, 256u32); // whole blocks, enough for 3 workers
-        let rgb = image(w, h);
-        let mut plain = Component::with_grid(40, 40, 32, 1, 1, 0, 40 * 32);
-        plain.energy = true;
-        for by in 0..32 {
-            for bx in 0..40 {
-                let mut px = [0f32; 64];
-                for (i, v) in px.iter_mut().enumerate() {
-                    let p = &rgb[((by * 8 + i / 8) * w as usize + bx * 8 + i % 8) * 3..][..3];
-                    let (r, g, b) = (p[0] as f32, p[1] as f32, p[2] as f32);
-                    *v = 0.299 * r + 0.587 * g + 0.114 * b - 128.0;
-                }
-                plain.push_block(&mut px, &[1.0; 64]);
-            }
-        }
-        let want = (plain.e_low.to_bits(), plain.e_all.to_bits());
-        assert!(plain.e_all > 0.0);
-        let energy = |threads: usize, one_band: bool| {
-            LAST_ENERGY.with(|e| e.set((0.0, 0.0)));
-            FORCE_ONE_BAND.with(|f| f.set(one_band));
-            Encoder::new(90)
-                .sampling(Sampling::S444)
-                .deringing(false)
-                .threads(threads)
-                .encode_rgb(&rgb, w, h);
-            FORCE_ONE_BAND.with(|f| f.set(false));
-            let (low, all) = LAST_ENERGY.with(|e| e.get());
-            (low.to_bits(), all.to_bits())
-        };
-        assert_eq!(energy(1, false), want, "one band");
-        assert_eq!(energy(3, true), want, "one band after several");
-        // Several bands may round differently, but not by more than that.
-        let (low, all) = energy(3, false);
-        let near = |a: u64, b: u64| (f64::from_bits(a) / f64::from_bits(b) - 1.0).abs() < 1e-9;
-        assert!(near(low, want.0) && near(all, want.1));
     }
 
     /// Gradient + xorshift noise with flat panels, at odd sizes so MCU
@@ -1405,18 +1364,13 @@ mod parallel_tests {
                                 .encode_rgb(&rgb, w, h)
                         };
                         let one = enc(1);
-                        assert!(decode_jpeg(&one).is_some(), "{w}x{h} undecodable");
+                        assert!(decode_jpeg(&one).is_ok(), "{w}x{h} undecodable");
                         for t in [2, 3, 8, 0, usize::MAX] {
                             assert!(
                                 one == enc(t),
                                 "{w}x{h} {sampling:?} progressive={progressive} q{quality} differs at {t} threads"
                             );
                         }
-                        // The second pass an energy at the threshold takes.
-                        FORCE_ONE_BAND.with(|f| f.set(true));
-                        let again = enc(3);
-                        FORCE_ONE_BAND.with(|f| f.set(false));
-                        assert!(one == again, "{w}x{h} differs after the one-band pass");
                     }
                 }
             }

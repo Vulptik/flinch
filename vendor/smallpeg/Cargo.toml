@@ -13,7 +13,7 @@
 edition = "2024"
 rust-version = "1.88"
 name = "smallpeg"
-version = "0.17.0"
+version = "0.22.0"
 build = false
 include = [
     "/src/**",
@@ -37,6 +37,7 @@ keywords = [
     "encoder",
     "image",
     "compression",
+    "jxl",
 ]
 categories = [
     "multimedia::images",

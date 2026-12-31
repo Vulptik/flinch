@@ -25,7 +25,9 @@
 //!
 //! A minimum-curvature fill extends the neighboring slope into the clipped
 //! region, which is exactly the overshoot wanted; the cap bounds how far it
-//! goes, since a larger amplitude costs bits of its own. The program is
+//! goes, since a larger amplitude costs bits of its own. A faint edge leaves
+//! only a faint ripple, so for white the cap is also held to a share of the
+//! block's contrast: paper noise and pale lines need no more. The program is
 //! solved by projected successive over-relaxation: each clipped pixel in
 //! turn moves past its exact one-dimensional optimum by the relaxation
 //! factor, then back into its box. The stencil is local, so a sweep costs
@@ -47,6 +49,12 @@ const TOL: f32 = 0.05;
 /// 10 sweeps what plain coordinate descent (1.0) does not in 20; 1.9 is
 /// within noise of it.
 const OMEGA: f32 = 1.8;
+
+/// Largest overshoot past white as a share of the block's contrast, white
+/// to its darkest pixel. Measured on rendered pages, screens, simulated
+/// scans and photos at equal SSIMULACRA2: 0.18 saves a little more on
+/// average, but costs up to 3.5% on pale text, where 0.35 costs 0.6%.
+const CONTRAST_SHARE: f32 = 0.35;
 
 pub(crate) struct Dering {
     cap: f32,
@@ -127,6 +135,12 @@ impl Dering {
         }
         if k == 0 || n_hi == 64 || n_lo == 64 {
             return;
+        }
+        if !self.low {
+            // Every pixel in the list is clipped high.
+            let dark = px.iter().copied().fold(HI, f32::min);
+            let cap = self.cap.min(CONTRAST_SHARE * (HI - dark));
+            hi_b[..k].fill(HI + cap);
         }
         let idx = &idx[..k];
         for (s, &i) in idx.iter().enumerate() {
@@ -214,6 +228,24 @@ mod tests {
         assert!(px[2] > HI + 8.0);
         assert_eq!(px[6], LO);
         assert_eq!(px[7], LO);
+    }
+
+    #[test]
+    fn white_overshoots_in_proportion_to_contrast() {
+        // White paper beside a stroke `depth` darker than white.
+        let top = |depth: f32| {
+            let mut px: [f32; 64] = std::array::from_fn(|i| match i % 8 {
+                0..=4 => HI,
+                _ => HI - depth,
+            });
+            Dering::new(48.0, 60, false).apply(&mut px);
+            px.iter().copied().fold(LO, f32::max) - HI
+        };
+        for depth in [4.0, 20.0, 100.0] {
+            let over = top(depth);
+            assert!(over > 0.0 && over <= CONTRAST_SHARE * depth + 1e-3);
+        }
+        assert!(top(255.0) > 40.0 && top(255.0) <= 48.0);
     }
 
     #[test]

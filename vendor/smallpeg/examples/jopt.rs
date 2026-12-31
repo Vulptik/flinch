@@ -25,13 +25,13 @@ fn main() {
             smallpeg::optimize_jpeg(&data)
         };
         match opt {
-            Some(o) => {
+            Ok(o) => {
                 let dst = format!("{out_dir}/{name}.opt.jpg");
                 std::fs::write(&dst, &o).unwrap();
                 let pct = 100.0 * (1.0 - o.len() as f64 / data.len() as f64);
                 println!("{f},{},{},{pct:.2},ok", data.len(), o.len());
             }
-            None => println!("{f},{},,,unsupported", data.len()),
+            Err(e) => println!("{f},{},,,{e}", data.len()),
         }
     }
 }

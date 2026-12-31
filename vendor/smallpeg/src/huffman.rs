@@ -41,28 +41,31 @@ fn code_sizes(freq_in: &[u32; 256]) -> [usize; 257] {
     let mut codesize = [0usize; 257];
     let mut others = [-1i32; 257];
 
-    loop {
-        // Find the two lowest-frequency nonzero entries (ties -> larger index).
-        let (mut v1, mut v2) = (-1i32, -1i32);
-        let mut c1 = i64::MAX;
-        for (i, &fr) in freq.iter().enumerate() {
-            if fr > 0 && fr <= c1 {
-                c1 = fr;
-                v1 = i as i32;
+    // The symbols in use, in order: an image uses a few dozen of the 257.
+    let mut live = [0u16; 257];
+    let mut n = 0;
+    for (i, &f) in freq.iter().enumerate() {
+        live[n] = i as u16;
+        n += (f > 0) as usize;
+    }
+
+    while n > 1 {
+        // Find the two lowest-frequency entries (ties -> larger index).
+        let (mut a1, mut a2) = (0, 0); // places in `live`
+        let (mut c1, mut c2) = (i64::MAX, i64::MAX);
+        for (at, &i) in live[..n].iter().enumerate() {
+            let fr = freq[i as usize];
+            if fr <= c1 {
+                (a2, c2) = (a1, c1);
+                (a1, c1) = (at, fr);
+            } else if fr <= c2 {
+                (a2, c2) = (at, fr);
             }
         }
-        let mut c2 = i64::MAX;
-        for (i, &fr) in freq.iter().enumerate() {
-            if fr > 0 && fr <= c2 && i as i32 != v1 {
-                c2 = fr;
-                v2 = i as i32;
-            }
-        }
-        if v2 < 0 {
-            break; // one tree left — done
-        }
-        freq[v1 as usize] += freq[v2 as usize];
-        freq[v2 as usize] = 0;
+        let (v1, v2) = (live[a1] as i32, live[a2] as i32);
+        freq[v1 as usize] = c1 + c2;
+        live.copy_within(a2 + 1..n, a2);
+        n -= 1;
 
         codesize[v1 as usize] += 1;
         let mut i = v1 as usize;
@@ -112,12 +115,18 @@ fn finish_table(codesize: [usize; 257]) -> HuffTable {
     bits[1..=16].copy_from_slice(&bits_long[1..=16]);
 
     // Symbol values sorted by code length, then by symbol value.
-    let mut values = Vec::new();
-    for len in 1..=32 {
-        for (sym, &cs) in codesize.iter().enumerate().take(256) {
-            if cs == len {
-                values.push(sym as u8);
-            }
+    let mut at = [0usize; 34]; // where the next value of each length goes
+    for &cs in codesize.iter().take(256).filter(|&&cs| cs > 0) {
+        at[cs + 1] += 1;
+    }
+    for len in 1..at.len() {
+        at[len] += at[len - 1];
+    }
+    let mut values = vec![0u8; at[33]];
+    for (sym, &cs) in codesize.iter().enumerate().take(256) {
+        if cs > 0 {
+            values[at[cs]] = sym as u8;
+            at[cs] += 1;
         }
     }
 
@@ -221,6 +230,82 @@ pub(crate) fn emit_dht(out: &mut Vec<u8>, class: u8, dest: u8, t: &HuffTable) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// [`code_sizes`] as T.81 writes it, looking through all 257 symbols
+    /// for each step.
+    fn plain_code_sizes(freq_in: &[u32; 256]) -> [usize; 257] {
+        let mut freq = [0i64; 257];
+        for (i, &f) in freq_in.iter().enumerate() {
+            freq[i] = f as i64;
+        }
+        freq[256] = 1; // reserved: guarantees no all-ones code
+
+        let mut codesize = [0usize; 257];
+        let mut others = [-1i32; 257];
+
+        loop {
+            // Find the two lowest-frequency nonzero entries (ties -> larger index).
+            let (mut v1, mut v2) = (-1i32, -1i32);
+            let mut c1 = i64::MAX;
+            for (i, &fr) in freq.iter().enumerate() {
+                if fr > 0 && fr <= c1 {
+                    c1 = fr;
+                    v1 = i as i32;
+                }
+            }
+            let mut c2 = i64::MAX;
+            for (i, &fr) in freq.iter().enumerate() {
+                if fr > 0 && fr <= c2 && i as i32 != v1 {
+                    c2 = fr;
+                    v2 = i as i32;
+                }
+            }
+            if v2 < 0 {
+                break; // one tree left — done
+            }
+            freq[v1 as usize] += freq[v2 as usize];
+            freq[v2 as usize] = 0;
+
+            codesize[v1 as usize] += 1;
+            let mut i = v1 as usize;
+            while others[i] >= 0 {
+                i = others[i] as usize;
+                codesize[i] += 1;
+            }
+            others[i] = v2;
+            codesize[v2 as usize] += 1;
+            let mut i = v2 as usize;
+            while others[i] >= 0 {
+                i = others[i] as usize;
+                codesize[i] += 1;
+            }
+        }
+        codesize
+    }
+
+    #[test]
+    fn code_sizes_match_the_plain_search() {
+        let mut r = 1u32;
+        let mut next = || {
+            r = r.wrapping_mul(1664525).wrapping_add(1013904223);
+            r >> 8
+        };
+        for round in 0..2000 {
+            // Few or many symbols, with few or many equal counts.
+            let (used, most) = (1 + next() % 256, 1 + (next() >> (round % 24)));
+            let mut freq: [u32; 256] = std::array::from_fn(|_| match next() % 256 < used {
+                true => next() % most,
+                false => 0,
+            });
+            freq[next() as usize % 256] += 1; // a table has a symbol
+            let sizes = code_sizes(&freq);
+            assert_eq!(sizes, plain_code_sizes(&freq));
+            // The values: by code length, then by symbol.
+            let mut values: Vec<u8> = (0..=255).filter(|&s| freq[s as usize] > 0).collect();
+            values.sort_by_key(|&s| (sizes[s as usize], s));
+            assert_eq!(build_huff_table(&freq).values, values);
+        }
+    }
 
     /// Lengths of a table: Kraft sum at most 1, nothing over 16, every used
     /// symbol coded.
